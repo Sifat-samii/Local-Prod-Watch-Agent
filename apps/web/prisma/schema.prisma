@@ -1,0 +1,187 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  passwordHash String
+  role         String
+  createdAt    DateTime @default(now())
+}
+
+model Shift {
+  id        String   @id @default(cuid())
+  name      String
+  startHour Int
+  endHour   Int
+  orders    Order[]
+}
+
+model Order {
+  id               String   @id @default(cuid())
+  folderName       String
+  folderPath       String   @unique
+  status           String   @default("not_started")
+  avgEditMinutes   Float
+  totalImageCount  Int      @default(0)
+  registeredAt     DateTime @default(now())
+  registeredById   String?
+  shiftId          String?
+  shift            Shift?   @relation(fields: [shiftId], references: [id])
+  readyToDeliverAt DateTime?
+
+  assignedDesigners   OrderAssignedDesigner[]
+  discoveredDesigners OrderDiscoveredDesigner[]
+  workflowItems       WorkflowItem[]
+  workflowFolders     WorkflowFolder[]
+  fileEvents          FileEvent[]
+  fileFlags           FileFlag[]
+  hourlyPerformance   HourlyPerformance[]
+}
+
+model OrderAssignedDesigner {
+  id           String   @id @default(cuid())
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  shiftId      String
+  designerName String
+  assignedAt   DateTime @default(now())
+
+  @@index([orderId])
+}
+
+model OrderDiscoveredDesigner {
+  id           String   @id @default(cuid())
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  folderName   String
+  discoveredAt DateTime @default(now())
+
+  @@unique([orderId, folderName])
+}
+
+model WorkflowItem {
+  id                   String    @id @default(cuid())
+  orderId              String
+  order                Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  baseName             String
+  rawFileName          String
+  rawRelativePath      String
+  extension            String
+  status               String    @default("not_started")
+  designerName         String?
+  qcName               String?
+  claimedAt            DateTime?
+  inProgressAt         DateTime?
+  needQcAt             DateTime?
+  inQcAt               DateTime?
+  qcInProgressAt       DateTime?
+  completedAt          DateTime?
+  editDurationSeconds  Int?
+  qcDurationSeconds    Int?
+  durationInferred     Boolean   @default(false)
+  needQcFileName       String?
+  completedFileName    String?
+
+  fileInstances FileInstance[]
+  fileEvents    FileEvent[]
+  fileFlags     FileFlag[]
+
+  @@unique([orderId, baseName])
+  @@index([orderId, status])
+}
+
+model FileInstance {
+  id             String       @id @default(cuid())
+  workflowItemId String
+  workflowItem   WorkflowItem @relation(fields: [workflowItemId], references: [id], onDelete: Cascade)
+  fileName       String
+  relativePath   String
+  folderType     String
+  statusAtDetect String
+  designerName   String?
+  qcName         String?
+  detectedAt     DateTime     @default(now())
+
+  @@index([workflowItemId])
+}
+
+model WorkflowFolder {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  folderName String
+  folderType String
+  employeeName String?
+  relativePath String
+  createdAt DateTime @default(now())
+
+  @@unique([orderId, relativePath])
+}
+
+model FileEvent {
+  id             String        @id @default(cuid())
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workflowItemId String?
+  workflowItem   WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  shiftId        String
+  eventType      String
+  filePath       String
+  fileName       String
+  fromPath       String?
+  toPath         String?
+  metadata       String?
+  occurredAt     DateTime      @default(now())
+
+  @@index([orderId, occurredAt])
+  @@index([shiftId, occurredAt])
+}
+
+model FileFlag {
+  id             String        @id @default(cuid())
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workflowItemId String?
+  workflowItem   WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  flagType       String
+  details        String
+  fileName       String?
+  createdAt      DateTime      @default(now())
+
+  @@index([orderId])
+}
+
+model HourlyPerformance {
+  id                  String   @id @default(cuid())
+  orderId             String?
+  order               Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  shiftId             String
+  designerName        String
+  hourStart           DateTime
+  filesCompleted      Int      @default(0)
+  totalAvgMinutes     Float    @default(0)
+  totalInProgressMin  Float    @default(0)
+  status              String
+  complexEditExcused  Boolean  @default(false)
+  fileDetails         String?
+  errorCount          Int      @default(0)
+  computedAt          DateTime @default(now())
+
+  @@unique([shiftId, designerName, hourStart])
+  @@index([shiftId, hourStart])
+}
+
+model AgentWatch {
+  id        String   @id @default(cuid())
+  orderId   String   @unique
+  folderPath String
+  active    Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+}

@@ -1,0 +1,178 @@
+@import "tailwindcss/base";
+@import "tailwindcss/components";
+@import "tailwindcss/utilities";
+
+:root {
+  --background: #0a0e14;
+  --foreground: #e8eaed;
+  --card: #121820;
+  --card-hover: #161e28;
+  --border: #1e2a38;
+  --border-subtle: #162030;
+  --primary: #3b9eff;
+  --primary-hover: #5aafff;
+  --primary-muted: rgba(59, 158, 255, 0.12);
+  --success: #34d399;
+  --success-muted: rgba(52, 211, 153, 0.12);
+  --warning: #fbbf24;
+  --warning-muted: rgba(251, 191, 36, 0.12);
+  --danger: #f87171;
+  --danger-muted: rgba(248, 113, 113, 0.12);
+  --muted: #8899aa;
+  --muted-foreground: #6b7c8f;
+  --ring: rgba(59, 158, 255, 0.45);
+  --sidebar: #0d1219;
+  --radius: 0.625rem;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    color: var(--foreground);
+    background: var(--background);
+    min-height: 100vh;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -20%, rgba(59, 158, 255, 0.08), transparent),
+      radial-gradient(ellipse 60% 40% at 100% 100%, rgba(52, 211, 153, 0.04), transparent);
+  }
+
+  ::selection {
+    background: rgba(59, 158, 255, 0.3);
+    color: var(--foreground);
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--muted-foreground);
+  }
+}
+
+@layer components {
+  .input-base {
+    @apply w-full bg-background border border-border rounded-lg px-3.5 py-2.5 text-sm
+      placeholder:text-muted-foreground
+      transition-colors duration-150
+      focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring;
+    background-color: color-mix(in srgb, var(--background) 60%, transparent);
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium
+      transition-all duration-150
+      focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background
+      disabled:opacity-50 disabled:pointer-events-none;
+  }
+
+  .btn-primary {
+    @apply btn text-white;
+    background-color: var(--primary);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--primary) 20%, transparent);
+  }
+
+  .btn-primary:hover {
+    background-color: var(--primary-hover);
+  }
+
+  .btn-primary:active {
+    transform: scale(0.98);
+  }
+
+  .btn-secondary {
+    @apply btn bg-card border border-border text-foreground;
+  }
+
+  .btn-secondary:hover {
+    @apply bg-card-hover;
+  }
+
+  .btn-secondary:active {
+    transform: scale(0.98);
+  }
+
+  .btn-ghost {
+    @apply btn text-muted;
+  }
+
+  .btn-ghost:hover {
+    @apply text-foreground;
+    background-color: color-mix(in srgb, var(--border) 40%, transparent);
+  }
+
+  .btn-danger {
+    @apply btn text-white;
+    background-color: var(--danger);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--danger) 20%, transparent);
+  }
+
+  .btn-danger:hover {
+    background-color: color-mix(in srgb, var(--danger) 90%, black);
+  }
+
+  .btn-danger:active {
+    transform: scale(0.98);
+  }
+
+  .btn-sm {
+    @apply px-3 py-1.5 text-xs rounded-md;
+  }
+
+  .card {
+    @apply border border-border rounded-xl bg-card;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  }
+
+  .card-interactive {
+    @apply card transition-all duration-150;
+  }
+
+  .card-interactive:hover {
+    border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+    @apply bg-card-hover;
+  }
+
+  .table-base {
+    @apply w-full text-sm;
+  }
+
+  .table-base thead tr {
+    @apply border-b border-border text-left;
+  }
+
+  .table-base th {
+    @apply px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground;
+  }
+
+  .table-base tbody tr {
+    @apply border-b transition-colors duration-100;
+    border-color: color-mix(in srgb, var(--border) 40%, transparent);
+  }
+
+  .table-base tbody tr:hover {
+    background-color: color-mix(in srgb, var(--card-hover) 50%, transparent);
+  }
+
+  .table-base td {
+    @apply px-3 py-2.5;
+  }
+}

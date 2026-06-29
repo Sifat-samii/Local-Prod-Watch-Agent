@@ -1,0 +1,9 @@
+node_modules
+.next
+dist
+.env
+.env.local
+*.db
+*.db-journal
+apps/watch-agent/.queue
+.DS_Store
