@@ -1,5 +1,5 @@
 import { prisma } from "./db";
-
+import { getExtension } from "./folder-utils";
 export const RESET_WORKFLOW_ITEM = {
   status: "not_started",
   designerName: null,
@@ -15,7 +15,32 @@ export const RESET_WORKFLOW_ITEM = {
   needQcFileName: null,
   completedFileName: null,
   durationInferred: false,
+  isReverted: false,
 } as const;
+
+const REVERTED_FROM_DESIGNER_STATUSES = new Set(["claimed", "in_progress"]);
+
+export function shouldMarkRevertedFromDesignerWorkflow(status: string): boolean {
+  return REVERTED_FROM_DESIGNER_STATUSES.has(status);
+}
+
+/**
+ * Order-root revert rules:
+ * - in_progress: matching file extension required.
+ * - claimed (or other designer workflow): always revert.
+ */
+export function shouldRevertAtOrderRoot(
+  item: { status: string; extension: string },
+  fileName: string
+): boolean {
+  const extMatch = getExtension(fileName).toLowerCase() === item.extension.toLowerCase();
+
+  if (item.status === "in_progress") {
+    return extMatch;
+  }
+
+  return shouldMarkRevertedFromDesignerWorkflow(item.status);
+}
 
 export async function recalculateOrderStatus(orderId: string) {
   const order = await prisma.order.findUnique({
@@ -49,7 +74,7 @@ export async function recalculateOrderStatus(orderId: string) {
 export async function resetWorkflowItemToNotStarted(
   orderId: string,
   itemId: string,
-  options?: { rawFileName?: string; rawRelativePath?: string; extension?: string }
+  options?: { rawFileName?: string; rawRelativePath?: string; extension?: string; reverted?: boolean }
 ) {
   await prisma.fileInstance.deleteMany({ where: { workflowItemId: itemId } });
   await prisma.workflowItem.update({
@@ -59,6 +84,7 @@ export async function resetWorkflowItemToNotStarted(
       ...(options?.rawFileName ? { rawFileName: options.rawFileName } : {}),
       ...(options?.rawRelativePath ? { rawRelativePath: options.rawRelativePath } : {}),
       ...(options?.extension ? { extension: options.extension } : {}),
+      isReverted: options?.reverted ?? false,
     },
   });
   await recalculateOrderStatus(orderId);

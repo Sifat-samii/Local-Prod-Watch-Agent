@@ -5,11 +5,15 @@ import {
   baseNameMatch,
   classifyRootFolder,
   isNeedQcFolder,
+  isPipelineRootFolder,
   isValidAssignmentFormat,
   parseDesignerFolder,
   parseQcFolder,
   designerKeysMatch,
 } from "@/lib/folder-utils";
+import { pickAuthoritativeFileLocation } from "@/lib/file-location";
+import { detectDesignerCopyRead, detectDesignerModify } from "../../../../watch-agent/src/copy-detect";
+import { isOutsideOrderTree } from "@/lib/path-utils";
 import { evaluateHourlyStatus, perFileArrow } from "@/lib/performance";
 
 describe("folder-utils", () => {
@@ -30,6 +34,8 @@ describe("folder-utils", () => {
     expect(isNeedQcFolder("Need_QC")).toBe(true);
     expect(isNeedQcFolder("need qc")).toBe(true);
     expect(classifyRootFolder("NEED QC")).toBe("need_qc");
+    expect(isPipelineRootFolder("Asif_2312")).toBe(true);
+    expect(isPipelineRootFolder("RandomFolder")).toBe(false);
   });
 
   it("matches basenames ignoring extension", () => {
@@ -55,6 +61,30 @@ describe("folder-utils", () => {
   });
 });
 
+describe("file-location", () => {
+  it("prefers designer over order root when basename exists in both", () => {
+    const picked = pickAuthoritativeFileLocation([
+      { kind: "root", path: "photo.jpg" },
+      { kind: "designer", path: "Asif_2312/photo.psd" },
+    ]);
+    expect(picked?.kind).toBe("designer");
+  });
+
+  it("prefers need_qc over designer and root", () => {
+    const picked = pickAuthoritativeFileLocation([
+      { kind: "root", path: "a.jpg" },
+      { kind: "designer", path: "Asif_2312/a.psd" },
+      { kind: "need_qc", path: "Need_QC/a.png" },
+    ]);
+    expect(picked?.kind).toBe("need_qc");
+  });
+
+  it("uses order root when it is the only copy", () => {
+    const picked = pickAuthoritativeFileLocation([{ kind: "root", path: "photo.jpg" }]);
+    expect(picked?.kind).toBe("root");
+  });
+});
+
 describe("performance", () => {
   it("marks slow when avg below 55", () => {
     expect(evaluateHourlyStatus(50, 60)).toBe("slow");
@@ -75,6 +105,29 @@ describe("performance", () => {
   it("per-file arrow up when faster", () => {
     expect(perFileArrow(20, 15)).toBe("up");
     expect(perFileArrow(20, 25)).toBe("down");
+  });
+});
+
+describe("copy-detect (watch agent)", () => {
+  it("detects copy when atime advances without large mtime change", () => {
+    const prev = { atimeMs: 1_000, mtimeMs: 5_000 };
+    expect(detectDesignerCopyRead(prev, 2_000, 5_000)).toBe(true);
+    expect(detectDesignerCopyRead(prev, 2_000, 6_000)).toBe(true);
+    expect(detectDesignerCopyRead(prev, 2_000, 8_000)).toBe(false);
+  });
+
+  it("detects modify when mtime advances", () => {
+    const prev = { atimeMs: 1_000, mtimeMs: 5_000 };
+    expect(detectDesignerModify(prev, 1_500, 6_000)).toBe(true);
+    expect(detectDesignerModify(prev, 2_000, 5_100)).toBe(false);
+  });
+});
+
+describe("path-utils", () => {
+  it("detects paths outside the order tree", () => {
+    const orderPath = "E:\\Orders\\Batch1";
+    expect(isOutsideOrderTree(orderPath, "D:\\Work\\photo.psd")).toBe(true);
+    expect(isOutsideOrderTree(orderPath, `${orderPath}\\Asif_2312\\photo.psd`)).toBe(false);
   });
 });
 
@@ -116,6 +169,15 @@ describe("event-router refresh tiers", () => {
       )
     ).toBe("instant");
     expect(classifyAgentEventRefreshTier(payload({ eventType: "file_access_changed" }), orderPath)).toBe("instant");
+    expect(
+      classifyAgentEventRefreshTier(
+        payload({
+          eventType: "file_removed_from_designer",
+          fromPath: `${orderPath}\\Asif_2312\\photo.psd`,
+        }),
+        orderPath
+      )
+    ).toBe("instant");
   });
 
   it("deferred for Need QC paste", () => {

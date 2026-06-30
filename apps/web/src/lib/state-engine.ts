@@ -1,6 +1,6 @@
 import fs from "fs/promises";
 import path from "path";
-import type { FileAccessKind, ScanFileEntry } from "@production-tracker/shared-types";
+import type { AgentEventPayload, FileAccessKind, ScanFileEntry } from "@production-tracker/shared-types";
 import {
   classifyRootFolder,
   designerKeysMatch,
@@ -11,6 +11,7 @@ import {
   isImageFile,
   isNeedQcFolder,
   isOrderRootFile,
+  isPipelineRootFolder,
   isReadyToDeliverFolder,
   isUnderExcludedFolder,
   isValidAssignmentFormat,
@@ -19,8 +20,13 @@ import {
   resolveDesignerLabel,
 } from "./folder-utils";
 import { prisma } from "./db";
-import { getShiftForTimestamp, type ShiftInfo } from "./performance";
-import { recalculateOrderStatus, resetWorkflowItemToNotStarted } from "./workflow-reset";
+import { evaluateHourlyStatus, getShiftForTimestamp, perFileArrow, type ShiftInfo } from "./performance";
+import {
+  recalculateOrderStatus,
+  resetWorkflowItemToNotStarted,
+  shouldRevertAtOrderRoot,
+} from "./workflow-reset";
+import { recordFileRevert } from "./revert-log";
 
 async function getShifts(): Promise<ShiftInfo[]> {
   const shifts = await prisma.shift.findMany();
@@ -282,13 +288,86 @@ export async function processFolderDeleted(
   });
 }
 
+async function findImageByBaseNameInDir(dir: string, baseName: string): Promise<boolean> {
+  return !!(await findImagePathByBaseNameInDir(dir, baseName));
+}
+
+async function findImagePathByBaseNameInDir(dir: string, baseName: string): Promise<string | null> {
+  let entries;
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const baseLower = baseName.toLowerCase();
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      const nested = await findImagePathByBaseNameInDir(full, baseName);
+      if (nested) return nested;
+    } else if (entry.isFile() && isImageFile(entry.name) && getBaseName(entry.name).toLowerCase() === baseLower) {
+      return full;
+    }
+  }
+  return null;
+}
+
+/** True when the same basename also exists in a pipeline folder (designer/QC/etc.). */
+async function hasPipelineCopyForBaseName(orderPath: string, baseName: string): Promise<boolean> {
+  let entries;
+  try {
+    entries = await fs.readdir(orderPath, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !isPipelineRootFolder(entry.name)) continue;
+    if (await findImageByBaseNameInDir(path.join(orderPath, entry.name), baseName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function syncClaimFromDesignerFolder(
+  orderId: string,
+  orderPath: string,
+  baseName: string,
+  occurredAt: Date
+) {
+  let entries;
+  try {
+    entries = await fs.readdir(orderPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !parseDesignerFolder(entry.name)) continue;
+    const filePath = await findImagePathByBaseNameInDir(path.join(orderPath, entry.name), baseName);
+    if (!filePath) continue;
+    await processFileInDesignerFolder(
+      orderId,
+      orderPath,
+      filePath,
+      path.basename(filePath),
+      entry.name,
+      occurredAt
+    );
+    return;
+  }
+}
+
 /** Any image in the order root is inventory-only — always not_started. */
 export async function processFileAtOrderRoot(
   orderId: string,
   orderPath: string,
   filePath: string,
   fileName: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options?: { ignorePipelineCopies?: boolean; fromPath?: string }
 ) {
   const shifts = await getShifts();
   const shift = getShiftForTimestamp(occurredAt, shifts);
@@ -300,14 +379,49 @@ export async function processFileAtOrderRoot(
   const existing = await findWorkflowItemForFile(orderId, fileName);
 
   if (existing) {
-    await resetWorkflowItemToNotStarted(orderId, existing.id, {
-      rawFileName: fileName,
-      rawRelativePath: rel,
-      extension,
-    });
-    await logEvent(orderId, shiftId, "returned_to_root", filePath, fileName, existing.id, undefined, filePath, {
-      resetTo: "not_started",
-    });
+    if (shouldRevertAtOrderRoot(existing, fileName)) {
+      await recordFileRevert({
+        orderId,
+        workflowItemId: existing.id,
+        fileName,
+        baseName: existing.baseName,
+        revertedByDesigner: existing.designerName,
+        previousStatus: existing.status,
+        filePath,
+        fromPath: options?.fromPath,
+        occurredAt,
+      });
+      await resetWorkflowItemToNotStarted(orderId, existing.id, {
+        rawFileName: fileName,
+        rawRelativePath: rel,
+        extension,
+        reverted: true,
+      });
+      return;
+    }
+
+    if (existing.status === "claimed" || existing.status === "in_progress") {
+      return;
+    }
+
+    if (existing.status !== "not_started") {
+      await resetWorkflowItemToNotStarted(orderId, existing.id, {
+        rawFileName: fileName,
+        rawRelativePath: rel,
+        extension,
+      });
+      await logEvent(orderId, shiftId, "returned_to_root", filePath, fileName, existing.id, undefined, filePath, {
+        resetTo: "not_started",
+        previousStatus: existing.status,
+      });
+      return;
+    }
+
+    if (!options?.ignorePipelineCopies && (await hasPipelineCopyForBaseName(orderPath, baseName))) {
+      await syncClaimFromDesignerFolder(orderId, orderPath, baseName, occurredAt);
+      return;
+    }
+
     return;
   }
 
@@ -322,14 +436,9 @@ export async function processFileAtOrderRoot(
     },
   });
 
-  const order = await prisma.order.findUnique({ where: { id: orderId } });
-  await prisma.order.update({
-    where: { id: orderId },
-    data: { totalImageCount: (order?.totalImageCount ?? 0) + 1 },
-  });
-
   await logEvent(orderId, shiftId, "file_added_to_root", filePath, fileName, undefined, undefined, undefined, {
     baseName,
+    inventoryFrozen: true,
   });
 }
 
@@ -406,6 +515,11 @@ export async function processFileDeleted(
   }
 }
 
+function movedFromPipelineFolder(orderPath: string, fromPath: string): boolean {
+  const fromSub = getRootSubfolder(orderPath, fromPath);
+  return !!(fromSub && isPipelineRootFolder(fromSub));
+}
+
 export async function processFileMoved(
   orderId: string,
   orderPath: string,
@@ -415,7 +529,10 @@ export async function processFileMoved(
   occurredAt: Date
 ) {
   if (isOrderRootFile(orderPath, toPath)) {
-    await processFileAtOrderRoot(orderId, orderPath, toPath, fileName, occurredAt);
+    await processFileAtOrderRoot(orderId, orderPath, toPath, fileName, occurredAt, {
+      ignorePipelineCopies: movedFromPipelineFolder(orderPath, fromPath),
+      fromPath,
+    });
     return;
   }
 
@@ -456,6 +573,86 @@ async function findWorkflowItemForFile(orderId: string, fileName: string) {
     items.find((i) => i.rawFileName.toLowerCase() === fileName.toLowerCase()) ??
     null
   );
+}
+
+async function promoteClaimedToInProgress(
+  orderId: string,
+  shiftId: string,
+  itemId: string,
+  filePath: string,
+  fileName: string,
+  occurredAt: Date
+) {
+  const item = await prisma.workflowItem.findUnique({ where: { id: itemId } });
+  if (!item || item.status !== "claimed" || !item.claimedAt) return;
+
+  await prisma.workflowItem.update({
+    where: { id: itemId },
+    data: { status: "in_progress", inProgressAt: occurredAt },
+  });
+  await logEvent(orderId, shiftId, "in_progress", filePath, fileName, itemId, undefined, undefined, {
+    reason: "copied_from_designer",
+  });
+}
+
+/** Promote every claimed designer file in one batch (multi-select Ctrl+C). */
+export async function processDesignerCopyReadBatch(
+  orderId: string,
+  orderPath: string,
+  payloads: AgentEventPayload[]
+): Promise<{ promoted: number }> {
+  if (payloads.length === 0) return { promoted: 0 };
+
+  const shifts = await getShifts();
+  const shift = getShiftForTimestamp(new Date(payloads[0]!.occurredAt), shifts);
+  const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
+
+  const toPromote: Array<{
+    id: string;
+    filePath: string;
+    fileName: string;
+    occurredAt: Date;
+  }> = [];
+  const seenItemIds = new Set<string>();
+
+  for (const payload of payloads) {
+    const filePath = payload.filePath;
+    const fileName = payload.fileName;
+    const occurredAt = new Date(payload.occurredAt);
+    const rootSub = getRootSubfolder(orderPath, filePath);
+    if (!rootSub) continue;
+    const parsed = parseDesignerFolder(rootSub);
+    if (!parsed) continue;
+
+    const item = await findWorkflowItemForFile(orderId, fileName);
+    if (!item || item.status !== "claimed" || !item.claimedAt) continue;
+    if (!item.designerName || !designerKeysMatch(item.designerName, parsed.folderName)) continue;
+    if (seenItemIds.has(item.id)) continue;
+    seenItemIds.add(item.id);
+
+    toPromote.push({ id: item.id, filePath, fileName, occurredAt });
+  }
+
+  if (toPromote.length === 0) return { promoted: 0 };
+
+  await prisma.$transaction(async (tx) => {
+    for (const p of toPromote) {
+      const item = await tx.workflowItem.findUnique({ where: { id: p.id } });
+      if (!item || item.status !== "claimed" || !item.claimedAt) continue;
+      await tx.workflowItem.update({
+        where: { id: p.id },
+        data: { status: "in_progress", inProgressAt: p.occurredAt },
+      });
+    }
+  });
+
+  for (const p of toPromote) {
+    await logEvent(orderId, shiftId, "in_progress", p.filePath, p.fileName, p.id, undefined, undefined, {
+      reason: "copied_from_designer",
+    });
+  }
+
+  return { promoted: toPromote.length };
 }
 
 export async function processFileInDesignerFolder(
@@ -513,20 +710,27 @@ export async function processFileInDesignerFolder(
       status: "claimed",
       designerName: designerLabel,
       claimedAt: occurredAt,
+      inProgressAt: null,
+      isReverted: false,
     },
   });
 
-  await prisma.fileInstance.create({
-    data: {
-      workflowItemId: item.id,
-      fileName,
-      relativePath: rel,
-      folderType: "designer",
-      statusAtDetect: "claimed",
-      designerName: designerLabel,
-      detectedAt: occurredAt,
-    },
+  const existingInstance = await prisma.fileInstance.findFirst({
+    where: { workflowItemId: item.id, folderType: "designer", relativePath: rel },
   });
+  if (!existingInstance) {
+    await prisma.fileInstance.create({
+      data: {
+        workflowItemId: item.id,
+        fileName,
+        relativePath: rel,
+        folderType: "designer",
+        statusAtDetect: "claimed",
+        designerName: designerLabel,
+        detectedAt: occurredAt,
+      },
+    });
+  }
 
   const order = await prisma.order.findUnique({ where: { id: orderId } });
   if (order?.status === "not_started") {
@@ -536,25 +740,6 @@ export async function processFileInDesignerFolder(
   await logEvent(orderId, shiftId, "file_claimed", filePath, fileName, item.id);
 }
 
-async function markDesignerWorkStarted(
-  orderId: string,
-  shiftId: string,
-  itemId: string,
-  filePath: string,
-  fileName: string,
-  occurredAt: Date,
-  reason: "copy_off_order" | "moved_off_order"
-) {
-  await prisma.workflowItem.update({
-    where: { id: itemId },
-    data: { status: "in_progress", inProgressAt: occurredAt },
-  });
-  await logEvent(orderId, shiftId, "in_progress", filePath, fileName, itemId, undefined, undefined, {
-    reason,
-  });
-}
-
-/** Cut/move out of designer folder (e.g. to local C: drive) — work started off order tree. */
 export async function processFileRemovedFromDesigner(
   orderId: string,
   orderPath: string,
@@ -566,23 +751,34 @@ export async function processFileRemovedFromDesigner(
   const parsed = parseDesignerFolder(designerFolderName);
   if (!parsed) return;
 
-  const item = await findWorkflowItemForFile(orderId, fileName);
-  if (!item || item.status !== "claimed") return;
-  if (!item.designerName || !designerKeysMatch(item.designerName, parsed.folderName)) return;
+  let item = await findWorkflowItemForFile(orderId, fileName);
+  if (!item || item.status === "in_progress") return;
 
-  const shifts = await getShifts();
-  const shift = getShiftForTimestamp(occurredAt, shifts);
-  const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
-
-  await markDesignerWorkStarted(
-    orderId,
-    shiftId,
-    item.id,
-    filePath,
-    fileName,
-    occurredAt,
-    "moved_off_order"
+  const assigned = await prisma.orderAssignedDesigner.findMany({ where: { orderId } });
+  const designerLabel = resolveDesignerLabel(
+    parsed.folderName,
+    assigned.map((a) => a.designerName)
   );
+
+  if (item.status === "not_started") {
+    await discoverDesigner(orderId, designerLabel);
+    await checkAssignment(orderId, designerLabel);
+    await prisma.workflowItem.update({
+      where: { id: item.id },
+      data: {
+        status: "claimed",
+        designerName: designerLabel,
+        claimedAt: occurredAt,
+        inProgressAt: null,
+        isReverted: false,
+      },
+    });
+    item = await findWorkflowItemForFile(orderId, fileName);
+  }
+
+  if (!item || item.status !== "claimed") return;
+  if (!item.designerName || !designerKeysMatch(item.designerName, designerLabel)) return;
+  // Cut/remove from designer folder does not start work — copy-only via file_access_changed read.
 }
 
 export async function processFileAccessChanged(
@@ -598,25 +794,31 @@ export async function processFileAccessChanged(
   const item = await findWorkflowItemForFile(orderId, fileName);
   if (!item) return;
 
-  const shifts = await getShifts();
-  const shift = getShiftForTimestamp(occurredAt, shifts);
-  const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
+  if (folderType === "designer" && item.status === "claimed" && accessKind === "read") {
+    const parsed = parseDesignerFolder(folderName);
+    if (!parsed || !item.designerName || !designerKeysMatch(item.designerName, parsed.folderName)) {
+      return;
+    }
+    const shifts = await getShifts();
+    const shift = getShiftForTimestamp(occurredAt, shifts);
+    const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
+    await promoteClaimedToInProgress(orderId, shiftId, item.id, filePath, fileName, occurredAt);
+    return;
+  }
 
   if (folderType === "designer" && item.status === "claimed") {
-    // Copy off order drive reads the source file (atime); in-folder saves are modify-only.
-    if (accessKind === "modify") return;
-    await markDesignerWorkStarted(
-      orderId,
-      shiftId,
-      item.id,
-      filePath,
-      fileName,
-      occurredAt,
-      "copy_off_order"
-    );
+    return;
+  }
+
+  if (folderType === "designer" && item.status === "not_started" && accessKind !== "modify") {
+    await processFileInDesignerFolder(orderId, orderPath, filePath, fileName, folderName, occurredAt);
+    return;
   }
 
   if (folderType === "qc" && (item.status === "in_qc" || item.status === "qc_in_progress")) {
+    const shifts = await getShifts();
+    const shift = getShiftForTimestamp(occurredAt, shifts);
+    const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
     if (item.status === "in_qc") {
       await prisma.workflowItem.update({
         where: { id: item.id },
@@ -881,8 +1083,6 @@ export async function recomputeHourlyPerformance(
   });
 
   if (completedItems.length === 0 && activeItems.length === 0) return;
-
-  const { evaluateHourlyStatus, perFileArrow } = await import("./performance");
 
   let totalAvg = 0;
   let totalInProgress = 0;

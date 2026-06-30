@@ -72,6 +72,11 @@ export function classifyRootFolder(folderName: string): FolderType {
   return "unknown";
 }
 
+/** Root-level pipeline folder (designer, QC, Need QC, RTD). */
+export function isPipelineRootFolder(folderName: string): boolean {
+  return classifyRootFolder(folderName) !== "unknown";
+}
+
 export function isValidAssignmentFormat(name: string): boolean {
   return DESIGNER_REGEX.test(name.trim());
 }
@@ -131,6 +136,12 @@ export function getRootSubfolder(orderPath: string, filePath: string): string | 
   const parts = rel.split("/");
   if (parts.length < 2) return null;
   return parts[0];
+}
+
+/** File path is inside a designer folder under the order root. */
+export function isDesignerFilePath(orderPath: string, filePath: string): boolean {
+  const rootSub = getRootSubfolder(orderPath, filePath);
+  return !!(rootSub && parseDesignerFolder(rootSub));
 }
 
 /** Prefer assigned spelling when folder casing differs. */

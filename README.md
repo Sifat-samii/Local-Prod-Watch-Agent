@@ -2,11 +2,17 @@
 
 On-prem image editing production workflow tracker. Monitors order folders on a local/network drive, tracks every file through the designer → Need QC → QC → Ready to Deliver pipeline, and provides Shift Incharge + Admin dashboards.
 
+**For AI agents / Codex:** start with [AGENTS.md](AGENTS.md), then [docs/](docs/).
+
 ## Stack
 
-- **apps/web** — Next.js 15 + Prisma + SQLite (MVP) dashboards & API
-- **apps/watch-agent** — Node.js file watcher (chokidar + access-time polling)
-- **packages/shared-types** — shared enums/types
+| Package | Tech | Role |
+|---------|------|------|
+| **apps/web** | Next.js 15 + Prisma + SQLite | Dashboards, API, state engine |
+| **apps/watch-agent** | Node.js + chokidar | File watcher, desktop monitoring |
+| **packages/shared-types** | TypeScript | Shared enums and event payloads |
+
+> Original plan used .NET agent + PostgreSQL. MVP uses Node watch-agent + SQLite. See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md).
 
 ## Quick start
 
@@ -30,7 +36,18 @@ Seeded users (password: `password`):
 | admin 1, admin 2 | admin |
 | shift incharge 1 … 6 | shift_incharge |
 
-### 3. Run web app
+### 3. Configure environment
+
+Copy `apps/web/.env.example` to `apps/web/.env`. Defaults work for local dev.
+
+Optional `apps/watch-agent/.env`:
+
+```
+API_URL=http://localhost:3000
+AGENT_API_KEY=dev-agent-key
+```
+
+### 4. Run web app
 
 ```bash
 pnpm dev
@@ -38,13 +55,13 @@ pnpm dev
 
 Open http://localhost:3000
 
-### 4. Run watch agent (separate terminal)
+### 5. Run watch agent (separate terminal)
 
 ```bash
 pnpm dev:agent
 ```
 
-Set `API_URL` and `AGENT_API_KEY` in `apps/watch-agent/.env` if needed (defaults to localhost + `dev-agent-key`).
+Both processes must run for live file tracking.
 
 ## MVP test workflow
 
@@ -54,11 +71,11 @@ Set `API_URL` and `AGENT_API_KEY` in `apps/watch-agent/.env` if needed (defaults
 4. Paste path, set avg edit time, add designers (`Asif_2312`), **Push to Production**
 5. Simulate designer workflow on the drive:
    - Create `Asif_2312` folder, cut images into it
-   - Copy locally (access time polled → `in_progress`)
+   - Copy locally (`file_access_changed` read on designer folder → `in_progress`)
    - Create `Need_QC`, paste edited files (new extension OK, same basename)
    - Create `Zubair_1522_QC` at order root, cut from Need QC
    - Create `Ready to Deliver`, paste final files (same extension as Need QC)
-6. View dashboards — hourly report, order progress, flags
+6. View dashboards — order progress, flags, shift hourly report, and admin analysis
 
 ## Order folder layout
 
@@ -79,15 +96,18 @@ Per designer per clock hour (Need QC pastes only, excludes name errors):
 - **Pro-active** if `total_in_progress > 70`
 - **Active** otherwise
 
-## Environment
+Hourly UI is on **Shift Incharge → Hourly Report** and **Admin → Shifts**. Shift incharge can mark slow hours as Complex Edit excused.
 
-`apps/web/.env`:
+## Documentation
 
-```
-DATABASE_URL="file:./dev.db"
-SESSION_SECRET="..."
-AGENT_API_KEY="dev-agent-key"
-```
+| Doc | Purpose |
+|-----|---------|
+| [AGENTS.md](AGENTS.md) | Agent/Codex onboarding |
+| [docs/WORKFLOW.md](docs/WORKFLOW.md) | Business rules and state machine |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design and modules |
+| [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) | Done / partial / missing |
+| [docs/AUDIT-GUIDE.md](docs/AUDIT-GUIDE.md) | How to verify the system |
+| [docs/plans/production-tracker-mvp.md](docs/plans/production-tracker-mvp.md) | MVP spec and todos |
 
 ## Scripts
 
@@ -95,8 +115,10 @@ AGENT_API_KEY="dev-agent-key"
 |---------|-------------|
 | `pnpm dev` | Web app |
 | `pnpm dev:agent` | Watch agent |
-| `pnpm build` | Production build |
-| `pnpm test` | Unit tests |
+| `pnpm build` | Production build (web) |
+| `pnpm lint` | ESLint (web) |
+| `pnpm test` | Vitest (run `db:seed` first) |
+| `pnpm db:push` | Apply schema |
 | `pnpm db:seed` | Seed users & shifts |
 
 ## Shifts

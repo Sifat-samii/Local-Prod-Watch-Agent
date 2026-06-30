@@ -46,6 +46,7 @@ export async function getOrderStats(orderId: string) {
     include: {
       workflowItems: { orderBy: { baseName: "asc" } },
       fileFlags: { orderBy: { createdAt: "desc" } },
+      fileRevertLogs: { orderBy: { occurredAt: "desc" } },
       assignedDesigners: true,
       discoveredDesigners: true,
       workflowFolders: true,
@@ -62,6 +63,7 @@ export async function getOrderStats(orderId: string) {
     progress,
     workflowItems: order.workflowItems,
     fileFlags: order.fileFlags,
+    fileRevertLogs: order.fileRevertLogs,
   };
 }
 

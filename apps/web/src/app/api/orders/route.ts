@@ -11,7 +11,6 @@ import { registerWatch } from "@/lib/event-router";
 import { getCurrentShift } from "@/lib/analytics";
 import { publishEvent } from "@/lib/realtime";
 import { designerKeysMatch, isValidAssignmentFormat } from "@/lib/folder-utils";
-import { reconcileAllOrdersFromDisk } from "@/lib/order-reconcile";
 
 async function addDesignersToOrder(orderId: string, shiftId: string, rawNames: string[]) {
   const existing = await prisma.orderAssignedDesigner.findMany({ where: { orderId } });
@@ -37,11 +36,6 @@ export async function GET(req: NextRequest) {
   try {
     await requireSession(["shift_incharge", "admin"]);
     const status = req.nextUrl.searchParams.get("status");
-    const sync = req.nextUrl.searchParams.get("sync") === "1";
-
-    if (sync) {
-      await reconcileAllOrdersFromDisk();
-    }
 
     const orders = await prisma.order.findMany({
       where: status ? { status } : undefined,
@@ -55,6 +49,15 @@ export async function GET(req: NextRequest) {
             status: true,
             designerName: true,
             qcName: true,
+            isReverted: true,
+            revertLogs: {
+              select: {
+                revertedByDesigner: true,
+                occurredAt: true,
+              },
+              orderBy: { occurredAt: "desc" },
+              take: 1,
+            },
           },
           orderBy: { baseName: "asc" },
         },

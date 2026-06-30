@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Card,
   CardHeader,
@@ -24,17 +24,28 @@ export default function ShiftDashboardPage() {
   } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const initialLoadRef = useRef(true);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const isInitial = initialLoadRef.current;
+    if (isInitial) setLoading(true);
+    else setRefreshing(true);
+
     const res = await fetch("/api/analytics/shift");
     if (!res.ok) {
       setError("Failed to load shift data");
-      setLoading(false);
+      if (isInitial) setLoading(false);
+      else setRefreshing(false);
       return;
     }
     setData(await res.json());
-    setLoading(false);
+    if (isInitial) {
+      setLoading(false);
+      initialLoadRef.current = false;
+    } else {
+      setRefreshing(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -54,8 +65,10 @@ export default function ShiftDashboardPage() {
         description={`Current shift: ${data.currentShift?.name ?? "Unknown"}`}
         badge={
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-success-muted text-success border border-success/20">
-            <span className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
-            Live
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-success ${refreshing ? "animate-ping" : "animate-pulse"}`}
+            />
+            {refreshing ? "Updating…" : "Live"}
           </span>
         }
       />

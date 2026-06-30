@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
+  Button,
   Card,
   EmptyState,
   LoadingState,
@@ -39,12 +40,23 @@ interface FileFlag {
   details: string;
 }
 
+interface FileRevertLog {
+  id: string;
+  fileName: string;
+  baseName: string;
+  revertedByDesigner: string | null;
+  previousStatus: string;
+  occurredAt: string;
+  reviewed: boolean;
+}
+
 interface OrderDetail {
   order: OrderListItem & { folderPath: string; fileFlags?: FileFlag[] };
   workflowItems: WorkflowItem[];
   completed: number;
   progress: number;
   fileFlags: FileFlag[];
+  fileRevertLogs: FileRevertLog[];
 }
 
 export default function AdminOrdersPage() {
@@ -67,6 +79,20 @@ export default function AdminOrdersPage() {
     setSelectedId(id);
   }, []);
 
+  const markRevertReviewed = useCallback(
+    async (id: string) => {
+      const res = await fetch(`/api/reverts/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviewed: true }),
+      });
+      if (res.ok && selectedId) {
+        await loadDetail(selectedId);
+      }
+    },
+    [loadDetail, selectedId]
+  );
+
   useEffect(() => {
     loadOrders();
   }, [loadOrders]);
@@ -79,6 +105,7 @@ export default function AdminOrdersPage() {
   if (loading) return <LoadingState />;
 
   const flags = detail?.fileFlags ?? detail?.order?.fileFlags ?? [];
+  const revertLogs = detail?.fileRevertLogs ?? [];
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -129,6 +156,56 @@ export default function AdminOrdersPage() {
                   <ProgressBar value={detail.progress} />
                 </div>
               </div>
+
+              {revertLogs.length > 0 && (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-medium">Revert log</h3>
+                  <p className="text-xs text-muted-foreground">
+                    Files returned to the order folder from claimed or in-progress work — pending review.
+                  </p>
+                  <div className="overflow-x-auto border border-border/60 rounded-lg">
+                    <table className="table-base text-xs">
+                      <thead>
+                        <tr>
+                          <th>File</th>
+                          <th>Reverted by</th>
+                          <th>Was</th>
+                          <th>When</th>
+                          <th>Review</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {revertLogs.map((log) => (
+                          <tr key={log.id}>
+                            <td className="font-mono">{log.fileName}</td>
+                            <td>{log.revertedByDesigner ?? "—"}</td>
+                            <td>
+                              <StatusBadge status={log.previousStatus} />
+                            </td>
+                            <td className="whitespace-nowrap">
+                              {new Date(log.occurredAt).toLocaleString()}
+                            </td>
+                            <td>
+                              <StatusBadge status={log.reviewed ? "completed" : "reverted"} />
+                              {!log.reviewed && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  className="ml-2"
+                                  onClick={() => markRevertReviewed(log.id)}
+                                >
+                                  Review
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {flags.length > 0 && (
                 <div className="space-y-2">

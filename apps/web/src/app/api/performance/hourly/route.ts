@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
 import { getCurrentShift, getHourlyReportForShift } from "@/lib/analytics";
 import { prisma } from "@/lib/db";
+import { publishEvent } from "@/lib/realtime";
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,6 +28,7 @@ export async function PATCH(req: NextRequest) {
       where: { id },
       data: { complexEditExcused: !!complexEditExcused },
     });
+    publishEvent("order_updated", { hourlyPerformanceId: updated.id });
     return NextResponse.json({ updated });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";

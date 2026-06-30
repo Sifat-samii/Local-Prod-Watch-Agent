@@ -24,9 +24,12 @@ const REALTIME_EVENT_TYPES = new Set([
   "order_deleted",
 ]);
 
-const REFRESH_DEBOUNCE_MS = 400;
+const INSTANT_REFRESH_DEBOUNCE_MS = 150;
+const DEFERRED_REFRESH_DEBOUNCE_MS = 450;
+const SSE_RECONNECT_MS = 1500;
+const REALTIME_POLL_MS = 3000;
 
-function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs = REFRESH_DEBOUNCE_MS) {
+function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: number) {
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -70,11 +73,14 @@ function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs =
 }
 
 function useSseRefresh(onRefresh: () => void | Promise<void>, eventTypes: Set<string>) {
-  const scheduleRefresh = useDebouncedRefresh(onRefresh);
+  const scheduleInstant = useDebouncedRefresh(onRefresh, INSTANT_REFRESH_DEBOUNCE_MS);
+  const scheduleDeferred = useDebouncedRefresh(onRefresh, DEFERRED_REFRESH_DEBOUNCE_MS);
+  const schedulePoll = useDebouncedRefresh(onRefresh, 0);
 
   useEffect(() => {
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
     let closed = false;
 
     const connect = () => {
@@ -84,8 +90,11 @@ function useSseRefresh(onRefresh: () => void | Promise<void>, eventTypes: Set<st
       es.onmessage = (e) => {
         try {
           const data = JSON.parse(e.data) as { type?: string };
-          if (data.type && eventTypes.has(data.type)) {
-            scheduleRefresh();
+          if (!data.type || !eventTypes.has(data.type)) return;
+          if (data.type === "activity_deferred") {
+            scheduleDeferred();
+          } else {
+            scheduleInstant();
           }
         } catch {
           /* ignore malformed SSE payloads */
@@ -95,19 +104,23 @@ function useSseRefresh(onRefresh: () => void | Promise<void>, eventTypes: Set<st
         es?.close();
         es = null;
         if (!closed) {
-          reconnectTimer = setTimeout(connect, 3000);
+          reconnectTimer = setTimeout(connect, SSE_RECONNECT_MS);
         }
       };
     };
 
     connect();
+    pollTimer = setInterval(() => {
+      if (!document.hidden) schedulePoll();
+    }, REALTIME_POLL_MS);
 
     return () => {
       closed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pollTimer) clearInterval(pollTimer);
       es?.close();
     };
-  }, [eventTypes, scheduleRefresh]);
+  }, [eventTypes, scheduleDeferred, scheduleInstant, schedulePoll]);
 }
 
 /** SSE-only refresh for all workflow and order changes (no polling). */
@@ -126,20 +139,39 @@ export function usePolling() {
 }
 
 const STATUS_STYLES: Record<string, string> = {
-  not_started: "bg-muted/20 text-muted border-muted/30",
-  claimed: "bg-primary-muted text-primary border-primary/20",
-  in_progress: "bg-primary-muted text-primary border-primary/30",
-  need_qc: "bg-warning-muted text-warning border-warning/30",
-  in_qc: "bg-purple-500/15 text-purple-300 border-purple-500/25",
-  qc_in_progress: "bg-purple-500/15 text-purple-300 border-purple-500/25",
-  completed: "bg-success-muted text-success border-success/30",
-  error_file_name: "bg-danger-muted text-danger border-danger/30",
-  critical_error: "bg-danger-muted text-danger border-danger/30",
-  slow: "bg-danger-muted text-danger border-danger/30",
-  active: "bg-success-muted text-success border-success/30",
-  pro_active: "bg-primary-muted text-primary border-primary/30",
-  in_progress_order: "bg-warning-muted text-warning border-warning/30",
-  ready_to_deliver: "bg-success-muted text-success border-success/30",
+  not_started: "bg-[#64748b]/15 text-[#94a3b8] border-[#64748b]/30",
+  claimed: "bg-[#2563eb]/15 text-[#60a5fa] border-[#2563eb]/35",
+  in_progress: "bg-[#0891b2]/15 text-[#22d3ee] border-[#0891b2]/35",
+  need_qc: "bg-[#d97706]/15 text-[#fbbf24] border-[#d97706]/35",
+  in_qc: "bg-[#7c3aed]/15 text-[#a78bfa] border-[#7c3aed]/35",
+  qc_in_progress: "bg-[#c026d3]/15 text-[#f0abfc] border-[#c026d3]/35",
+  completed: "bg-[#059669]/15 text-[#34d399] border-[#059669]/35",
+  error_file_name: "bg-[#e11d48]/15 text-[#fb7185] border-[#e11d48]/35",
+  critical_error: "bg-[#dc2626]/15 text-[#fca5a5] border-[#dc2626]/35",
+  reverted: "bg-[#ea580c]/15 text-[#fdba74] border-[#ea580c]/35",
+  slow: "bg-[#be123c]/15 text-[#f43f5e] border-[#be123c]/35",
+  active: "bg-[#16a34a]/15 text-[#4ade80] border-[#16a34a]/35",
+  pro_active: "bg-[#0284c7]/15 text-[#38bdf8] border-[#0284c7]/35",
+  ready_to_deliver: "bg-[#65a30d]/15 text-[#bef264] border-[#65a30d]/35",
+  unknown_folder: "bg-[#ca8a04]/15 text-[#fde047] border-[#ca8a04]/35",
+  unassigned_worker: "bg-[#9333ea]/15 text-[#c084fc] border-[#9333ea]/35",
+  invalid_assignment_format: "bg-[#db2777]/15 text-[#f9a8d4] border-[#db2777]/35",
+  count_mismatch: "bg-[#f97316]/15 text-[#fed7aa] border-[#f97316]/35",
+  folder_created: "bg-[#0d9488]/15 text-[#5eead4] border-[#0d9488]/35",
+  folder_deleted: "bg-[#b91c1c]/15 text-[#f87171] border-[#b91c1c]/35",
+  file_created: "bg-[#15803d]/15 text-[#86efac] border-[#15803d]/35",
+  file_deleted: "bg-[#991b1b]/15 text-[#fecaca] border-[#991b1b]/35",
+  file_moved: "bg-[#0369a1]/15 text-[#7dd3fc] border-[#0369a1]/35",
+  file_access_changed: "bg-[#4338ca]/15 text-[#818cf8] border-[#4338ca]/35",
+  file_removed_from_designer: "bg-[#a16207]/15 text-[#facc15] border-[#a16207]/35",
+  reconciliation: "bg-[#475569]/15 text-[#cbd5e1] border-[#475569]/35",
+  returned_to_root: "bg-[#c2410c]/15 text-[#fb923c] border-[#c2410c]/35",
+  file_added_to_root: "bg-[#0f766e]/15 text-[#99f6e4] border-[#0f766e]/35",
+  reverted_from_need_qc: "bg-[#b45309]/15 text-[#fcd34d] border-[#b45309]/35",
+  reverted_from_qc: "bg-[#a21caf]/15 text-[#e879f9] border-[#a21caf]/35",
+  reverted_from_rtd: "bg-[#4d7c0f]/15 text-[#d9f99d] border-[#4d7c0f]/35",
+  file_claimed: "bg-[#1d4ed8]/15 text-[#93c5fd] border-[#1d4ed8]/35",
+  file_reverted: "bg-[#9a3412]/15 text-[#ffedd5] border-[#9a3412]/35",
 };
 
 export function StatusBadge({ status }: { status: string }) {

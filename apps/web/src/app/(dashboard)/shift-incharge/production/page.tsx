@@ -34,6 +34,8 @@ interface WorkflowItem {
   status: string;
   designerName: string | null;
   qcName: string | null;
+  isReverted: boolean;
+  revertLogs?: { revertedByDesigner: string | null; occurredAt: string }[];
 }
 
 interface Order {
@@ -55,8 +57,9 @@ type WorkflowFilters = {
 };
 
 const WORKFLOW_STATUS_ORDER = [
-  "not_started",
   "claimed",
+  "not_started",
+  "reverted",
   "in_progress",
   "need_qc",
   "in_qc",
@@ -81,13 +84,16 @@ function itemMatchesSearch(item: WorkflowItem, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
 
+  const revertedByDesigner = latestRevertedByDesigner(item);
   const parts = [
     item.rawFileName,
     item.baseName,
     item.designerName,
     item.qcName,
+    revertedByDesigner,
     employeeIdFromLabel(item.designerName),
     employeeIdFromLabel(item.qcName),
+    employeeIdFromLabel(revertedByDesigner),
   ]
     .filter(Boolean)
     .map((p) => String(p).toLowerCase());
@@ -95,10 +101,31 @@ function itemMatchesSearch(item: WorkflowItem, query: string): boolean {
   return parts.some((p) => p.includes(q));
 }
 
+function isRevertedNotStarted(item: WorkflowItem): boolean {
+  return item.isReverted && item.status === "not_started";
+}
+
+function latestRevertedByDesigner(item: WorkflowItem): string | null {
+  return item.revertLogs?.[0]?.revertedByDesigner ?? null;
+}
+
 function filterWorkflowItems(items: WorkflowItem[], filters: WorkflowFilters): WorkflowItem[] {
   return items.filter((item) => {
-    if (filters.status && item.status !== filters.status) return false;
-    if (filters.designer && !nameFilterMatch(item.designerName, filters.designer)) return false;
+    if (filters.status) {
+      if (filters.status === "reverted") {
+        if (!isRevertedNotStarted(item)) return false;
+      } else if (item.status !== filters.status) {
+        return false;
+      }
+    }
+
+    if (
+      filters.designer &&
+      !nameFilterMatch(item.designerName, filters.designer) &&
+      !nameFilterMatch(latestRevertedByDesigner(item), filters.designer)
+    ) {
+      return false;
+    }
     if (filters.qc && !nameFilterMatch(item.qcName, filters.qc)) return false;
     if (!itemMatchesSearch(item, filters.search)) return false;
     return true;
@@ -122,6 +149,7 @@ export default function ProductionPage() {
   const [success, setSuccess] = useState("");
   const [registeredOrders, setRegisteredOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadWarning, setLoadWarning] = useState("");
   const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>({
     search: "",
@@ -130,22 +158,65 @@ export default function ProductionPage() {
     qc: "",
   });
 
-  const loadOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ orders?: Order[] }>("/api/orders?sync=1");
+  const fetchOrders = useCallback(async () => {
+    const result = await clientFetchJson<{ orders?: Order[] }>("/api/orders");
     if (result.ok) {
       setRegisteredOrders(result.data.orders ?? []);
       setLoadWarning("");
     } else {
       setLoadWarning(result.error);
     }
-    setLoading(false);
   }, []);
 
-  useEffect(() => {
-    void loadOrders();
-  }, [loadOrders]);
+  const reconcileOrders = useCallback(
+    async (orderId?: string) => {
+      setRefreshing(true);
+      try {
+        const result = await clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(orderId ? { orderId } : {}),
+        });
+        if (result.ok) {
+          await fetchOrders();
+        } else {
+          setLoadWarning(result.error);
+        }
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [fetchOrders]
+  );
 
-  useRealtime(loadOrders);
+  const loadOrdersInitial = useCallback(async () => {
+    setLoading(true);
+    await fetchOrders();
+    setLoading(false);
+    void reconcileOrders();
+  }, [fetchOrders, reconcileOrders]);
+
+  const loadOrdersLive = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await fetchOrders();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [fetchOrders]);
+
+  const loadOrdersWithSync = useCallback(
+    async (orderId?: string) => {
+      await reconcileOrders(orderId);
+    },
+    [reconcileOrders]
+  );
+
+  useEffect(() => {
+    void loadOrdersInitial();
+  }, [loadOrdersInitial]);
+
+  useRealtime(loadOrdersLive);
 
   const activeFileCount = useMemo(
     () =>
@@ -164,7 +235,10 @@ export default function ProductionPage() {
     for (const order of registeredOrders) {
       for (const item of order.workflowItems) {
         statuses.add(item.status);
+        if (isRevertedNotStarted(item)) statuses.add("reverted");
         if (item.designerName) designers.add(item.designerName);
+        const revertedByDesigner = latestRevertedByDesigner(item);
+        if (revertedByDesigner) designers.add(revertedByDesigner);
         if (item.qcName) qcs.add(item.qcName);
       }
     }
@@ -252,7 +326,7 @@ export default function ProductionPage() {
     setFolderName("");
     setDesigners([]);
     setScan(null);
-    loadOrders();
+    loadOrdersWithSync();
   }
 
   async function removeAssignment(orderId: string, assignmentId: string) {
@@ -261,7 +335,7 @@ export default function ProductionPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ assignmentId }),
     });
-    if (res.ok) loadOrders();
+    if (res.ok) loadOrdersWithSync(orderId);
   }
 
   async function assignToExisting(orderId: string, names: string[]) {
@@ -270,7 +344,7 @@ export default function ProductionPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ existingOrderId: orderId, designerNames: names }),
     });
-    loadOrders();
+    loadOrdersWithSync(orderId);
   }
 
   return (
@@ -278,12 +352,63 @@ export default function ProductionPage() {
       <PageHeader
         title="Production Control"
         description="Register orders and track every file in real time"
+        badge={
+          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-success-muted text-success border border-success/20">
+            <span
+              className={`w-1.5 h-1.5 rounded-full bg-success ${refreshing ? "animate-ping" : "animate-pulse"}`}
+            />
+            {refreshing ? "Updating…" : "Live"}
+          </span>
+        }
       />
       {loadWarning && (
         <p className="text-warning text-xs -mt-4">
           Could not refresh data: {loadWarning}. Will retry on next event…
         </p>
       )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Live Workflow</CardTitle>
+          <p className="text-xs text-muted-foreground mt-1">
+            Updates instantly when folders are created, files are claimed, edited, or moved through QC
+            {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
+          </p>
+        </CardHeader>
+        {loading ? (
+          <LoadingState message="Loading workflow…" />
+        ) : registeredOrders.length === 0 ? (
+          <EmptyState message="No orders registered yet" />
+        ) : (
+          <>
+            <WorkflowFilterBar
+              filters={workflowFilters}
+              options={filterOptions}
+              onChange={setWorkflowFilters}
+              resultCount={totalFilteredItems}
+              orderCount={filteredOrderCount}
+              filtersActive={hasActiveFilters(workflowFilters)}
+            />
+            <div className="space-y-6 mt-5">
+              {registeredOrders.map((order) => {
+                const items = filterWorkflowItems(order.workflowItems, workflowFilters);
+                if (hasActiveFilters(workflowFilters) && items.length === 0) return null;
+                return (
+                  <LiveOrderWorkflow
+                    key={order.id}
+                    order={order}
+                    items={items}
+                    filtersActive={hasActiveFilters(workflowFilters)}
+                  />
+                );
+              })}
+              {hasActiveFilters(workflowFilters) && totalFilteredItems === 0 && (
+                <EmptyState message="No files match the current filters" />
+              )}
+            </div>
+          </>
+        )}
+      </Card>
 
       {registeredOrders.length > 0 && (
         <Card>
@@ -297,7 +422,7 @@ export default function ProductionPage() {
                 order={o}
                 onAssign={assignToExisting}
                 onRemoveAssignment={removeAssignment}
-                onDeleted={loadOrders}
+                onDeleted={loadOrdersWithSync}
               />
             ))}
           </div>
@@ -382,49 +507,6 @@ export default function ProductionPage() {
         >
           {pushing ? "Pushing…" : "Push to Production"}
         </Button>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Live Workflow</CardTitle>
-          <p className="text-xs text-muted-foreground mt-1">
-            Updates instantly when folders are created, files are claimed, edited, or moved through QC
-            {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
-          </p>
-        </CardHeader>
-        {loading ? (
-          <LoadingState message="Loading workflow…" />
-        ) : registeredOrders.length === 0 ? (
-          <EmptyState message="No orders registered yet" />
-        ) : (
-          <>
-            <WorkflowFilterBar
-              filters={workflowFilters}
-              options={filterOptions}
-              onChange={setWorkflowFilters}
-              resultCount={totalFilteredItems}
-              orderCount={filteredOrderCount}
-              filtersActive={hasActiveFilters(workflowFilters)}
-            />
-            <div className="space-y-6 mt-5">
-              {registeredOrders.map((order) => {
-                const items = filterWorkflowItems(order.workflowItems, workflowFilters);
-                if (hasActiveFilters(workflowFilters) && items.length === 0) return null;
-                return (
-                  <LiveOrderWorkflow
-                    key={order.id}
-                    order={order}
-                    items={items}
-                    filtersActive={hasActiveFilters(workflowFilters)}
-                  />
-                );
-              })}
-              {hasActiveFilters(workflowFilters) && totalFilteredItems === 0 && (
-                <EmptyState message="No files match the current filters" />
-              )}
-            </div>
-          </>
-        )}
       </Card>
     </div>
   );
@@ -543,6 +625,12 @@ function LiveOrderWorkflow({
     acc[w.status] = (acc[w.status] ?? 0) + 1;
     return acc;
   }, {});
+  const revertedCount = displayItems.filter(isRevertedNotStarted).length;
+
+  const sortedStatuses = [
+    ...WORKFLOW_STATUS_ORDER.filter((status) => statusCounts[status]),
+    ...Object.keys(statusCounts).filter((status) => !WORKFLOW_STATUS_ORDER.includes(status)),
+  ];
 
   return (
     <div className="border border-border/60 rounded-lg overflow-hidden">
@@ -561,12 +649,18 @@ function LiveOrderWorkflow({
           </span>
         </div>
         <div className="flex flex-wrap gap-2 mt-2">
-          {Object.entries(statusCounts).map(([status, count]) => (
+          {sortedStatuses.map((status) => (
             <span key={status} className="text-xs flex items-center gap-1">
               <StatusBadge status={status} />
-              <span className="text-muted-foreground">×{count}</span>
+              <span className="text-muted-foreground">×{statusCounts[status]}</span>
             </span>
           ))}
+          {revertedCount > 0 && (
+            <span className="text-xs flex items-center gap-1">
+              <StatusBadge status="reverted" />
+              <span className="text-muted-foreground">×{revertedCount}</span>
+            </span>
+          )}
           {filtersActive && displayItems.length !== order.workflowItems.length && (
             <span className="text-xs text-muted-foreground self-center">
               ({displayItems.length} of {order.workflowItems.length} shown)
@@ -588,18 +682,29 @@ function LiveOrderWorkflow({
             </tr>
           </thead>
           <tbody>
-            {displayItems.map((item) => (
-              <tr key={item.id}>
-                <td className="font-mono text-xs max-w-[200px] truncate" title={item.rawFileName}>
-                  {item.rawFileName}
-                </td>
-                <td>
-                  <StatusBadge status={item.status} />
-                </td>
-                <td className="text-xs">{item.designerName ?? "—"}</td>
-                <td className="text-xs">{item.qcName ?? "—"}</td>
-              </tr>
-            ))}
+            {displayItems.map((item) => {
+              const revertedByDesigner = latestRevertedByDesigner(item);
+              const designerLabel =
+                isRevertedNotStarted(item) && revertedByDesigner
+                  ? `${revertedByDesigner} (before revert)`
+                  : item.designerName ?? "—";
+
+              return (
+                <tr key={item.id}>
+                  <td className="font-mono text-xs max-w-[200px] truncate" title={item.rawFileName}>
+                    {item.rawFileName}
+                  </td>
+                  <td>
+                    <div className="flex flex-wrap gap-1">
+                      <StatusBadge status={item.status} />
+                      {isRevertedNotStarted(item) && <StatusBadge status="reverted" />}
+                    </div>
+                  </td>
+                  <td className="text-xs">{designerLabel}</td>
+                  <td className="text-xs">{item.qcName ?? "—"}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         )}

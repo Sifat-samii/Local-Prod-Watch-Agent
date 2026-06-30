@@ -4,7 +4,7 @@ import path from "path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { routeAgentEvent } from "@/lib/event-router";
-import { registerOrderInventory } from "@/lib/state-engine";
+import { processDesignerCopyReadBatch, registerOrderInventory } from "@/lib/state-engine";
 import type { AgentEventPayload } from "@production-tracker/shared-types";
 
 describe("workflow integration", () => {
@@ -19,6 +19,7 @@ describe("workflow integration", () => {
 
   afterEach(async () => {
     for (const { orderId, dir } of cleanup.splice(0)) {
+      await prisma.fileRevertLog.deleteMany({ where: { orderId } });
       await prisma.fileInstance.deleteMany({ where: { workflowItem: { orderId } } });
       await prisma.fileEvent.deleteMany({ where: { orderId } });
       await prisma.fileFlag.deleteMany({ where: { orderId } });
@@ -146,7 +147,7 @@ describe("workflow integration", () => {
     expect(after?.claimedAt?.getTime()).toBe(firstClaimedAt?.getTime());
   });
 
-  it("file_access_changed with read (copy off order) → in_progress", async () => {
+  it("file_access_changed with read on claimed file → in_progress", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
     const designerFile = path.join(dir, "Asif_2312", "photo.psd");
     await fs.mkdir(path.dirname(designerFile), { recursive: true });
@@ -175,6 +176,118 @@ describe("workflow integration", () => {
     });
     expect(item?.status).toBe("in_progress");
     expect(item?.inProgressAt).toBeTruthy();
+  });
+
+  it("batch copy read on multiple claimed files → all in_progress", async () => {
+    const { order, dir } = await setupOrder(["a.jpg", "b.jpg", "c.jpg"], ["Asif_2312"]);
+    const designerDir = path.join(dir, "Asif_2312");
+    await fs.mkdir(designerDir, { recursive: true });
+
+    const files = [
+      { base: "a", path: path.join(designerDir, "a.psd") },
+      { base: "b", path: path.join(designerDir, "b.psd") },
+      { base: "c", path: path.join(designerDir, "c.psd") },
+    ];
+
+    for (const f of files) {
+      await fs.writeFile(f.path, "edited");
+      await routeAgentEvent(
+        agentEvent(order.id, dir, {
+          eventType: "file_created",
+          filePath: f.path,
+          fileName: path.basename(f.path),
+        })
+      );
+    }
+
+    const copyEvents = files.map((f) =>
+      agentEvent(order.id, dir, {
+        eventType: "file_access_changed",
+        filePath: f.path,
+        fileName: path.basename(f.path),
+        accessKind: "read",
+      })
+    );
+
+    await Promise.all(copyEvents.map((event) => routeAgentEvent(event)));
+
+    for (const f of files) {
+      const item = await prisma.workflowItem.findUnique({
+        where: { orderId_baseName: { orderId: order.id, baseName: f.base } },
+      });
+      expect(item?.status).toBe("in_progress");
+      expect(item?.inProgressAt).toBeTruthy();
+    }
+  });
+
+  it("batch copy read via processDesignerCopyReadBatch promotes all 6 files", async () => {
+    const bases = ["a", "b", "c", "d", "e", "f"];
+    const { order, dir } = await setupOrder(
+      bases.map((b) => `${b}.jpg`),
+      ["Asif_2312"]
+    );
+    const designerDir = path.join(dir, "Asif_2312");
+    await fs.mkdir(designerDir, { recursive: true });
+
+    const files = bases.map((base) => ({
+      base,
+      path: path.join(designerDir, `${base}.psd`),
+    }));
+
+    for (const f of files) {
+      await fs.writeFile(f.path, "edited");
+      await routeAgentEvent(
+        agentEvent(order.id, dir, {
+          eventType: "file_created",
+          filePath: f.path,
+          fileName: path.basename(f.path),
+        })
+      );
+    }
+
+    const copyEvents = files.map((f) =>
+      agentEvent(order.id, dir, {
+        eventType: "file_access_changed",
+        filePath: f.path,
+        fileName: path.basename(f.path),
+        accessKind: "read",
+      })
+    );
+
+    const { promoted } = await processDesignerCopyReadBatch(order.id, dir, copyEvents);
+    expect(promoted).toBe(6);
+
+    for (const f of files) {
+      const item = await prisma.workflowItem.findUnique({
+        where: { orderId_baseName: { orderId: order.id, baseName: f.base } },
+      });
+      expect(item?.status).toBe("in_progress");
+    }
+  });
+
+  it("file_access_changed with read syncs a missed designer claim without starting work", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    const result = await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_access_changed",
+        filePath: designerFile,
+        fileName: "photo.psd",
+        accessKind: "read",
+      })
+    );
+
+    expect(result.refreshTier).toBe("instant");
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("claimed");
+    expect(item?.designerName).toBe("Asif_2312");
+    expect(item?.claimedAt).toBeTruthy();
+    expect(item?.inProgressAt).toBeNull();
   });
 
   it("file_access_changed with modify (edit in folder) stays claimed", async () => {
@@ -208,7 +321,7 @@ describe("workflow integration", () => {
     expect(item?.inProgressAt).toBeNull();
   });
 
-  it("file_removed_from_designer (cut off order) → in_progress", async () => {
+  it("file_removed_from_designer on claimed file stays claimed (copy-only rule)", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
     const designerFile = path.join(dir, "Asif_2312", "photo.psd");
     await fs.mkdir(path.dirname(designerFile), { recursive: true });
@@ -235,8 +348,93 @@ describe("workflow integration", () => {
     const item = await prisma.workflowItem.findUnique({
       where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
     });
-    expect(item?.status).toBe("in_progress");
-    expect(item?.inProgressAt).toBeTruthy();
+    expect(item?.status).toBe("claimed");
+    expect(item?.inProgressAt).toBeNull();
+  });
+
+  it("file_removed_from_designer syncs a missed designer claim without starting work", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+
+    const result = await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_removed_from_designer",
+        filePath: designerFile,
+        fileName: "photo.psd",
+        fromPath: designerFile,
+      })
+    );
+
+    expect(result.refreshTier).toBe("instant");
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("claimed");
+    expect(item?.designerName).toBe("Asif_2312");
+    expect(item?.claimedAt).toBeTruthy();
+    expect(item?.inProgressAt).toBeNull();
+  });
+
+  it("file_access_changed modify on claimed file stays claimed", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_access_changed",
+        filePath: designerFile,
+        fileName: "photo.psd",
+        accessKind: "modify",
+      })
+    );
+
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("claimed");
+    expect(item?.inProgressAt).toBeNull();
+  });
+
+  it("file moved from designer folder outside order stays claimed (copy-only rule)", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    const externalFile = "D:\\Work\\photo.psd";
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        filePath: externalFile,
+        fileName: "photo.psd",
+        fromPath: designerFile,
+        toPath: externalFile,
+      })
+    );
+
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("claimed");
+    expect(item?.inProgressAt).toBeNull();
   });
 
   it("Need QC paste → deferred tier and need_qc status", async () => {
@@ -423,7 +621,7 @@ describe("workflow integration", () => {
     expect(folder).toBeNull();
   });
 
-  it("new file at order root → not_started and count increases", async () => {
+  it("new file at order root → not_started while frozen inventory count is preserved", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
     const newFile = path.join(dir, "extra.jpg");
     await fs.writeFile(newFile, "new");
@@ -442,7 +640,7 @@ describe("workflow integration", () => {
     });
     expect(item?.status).toBe("not_started");
     const updated = await prisma.order.findUnique({ where: { id: order.id } });
-    expect(updated?.totalImageCount).toBe(2);
+    expect(updated?.totalImageCount).toBe(1);
   });
 
   it("file moved back to order root → always not_started", async () => {
@@ -475,11 +673,168 @@ describe("workflow integration", () => {
       where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
     });
     expect(item?.status).toBe("not_started");
+    expect(item?.isReverted).toBe(true);
     expect(item?.designerName).toBeNull();
     expect(item?.claimedAt).toBeNull();
+
+    const revertLog = await prisma.fileRevertLog.findFirst({
+      where: { orderId: order.id, baseName: "photo" },
+    });
+    expect(revertLog?.fileName).toBe("photo.jpg");
+    expect(revertLog?.revertedByDesigner).toBe("Asif_2312");
+    expect(revertLog?.previousStatus).toBe("claimed");
+    expect(revertLog?.reviewed).toBe(false);
+
+    const revertEvent = await prisma.fileEvent.findFirst({
+      where: { orderId: order.id, eventType: "file_reverted", workflowItemId: item!.id },
+    });
+    expect(revertEvent).toBeTruthy();
   });
 
-  it("reconciliation syncs claimed file back to not_started when at order root", async () => {
+  it("in_progress file returned to order root with matching extension → reverted", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    const rootFile = path.join(dir, "photo.jpg");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_access_changed",
+        filePath: designerFile,
+        fileName: "photo.psd",
+        accessKind: "read",
+      })
+    );
+
+    let item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("in_progress");
+
+    const result = await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        filePath: rootFile,
+        fileName: "photo.jpg",
+        fromPath: designerFile,
+        toPath: rootFile,
+      })
+    );
+
+    expect(result.refreshTier).toBe("instant");
+    item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("not_started");
+    expect(item?.isReverted).toBe(true);
+    expect(item?.designerName).toBeNull();
+    expect(item?.inProgressAt).toBeNull();
+
+    const revertLog = await prisma.fileRevertLog.findFirst({
+      where: { orderId: order.id, baseName: "photo" },
+    });
+    expect(revertLog?.revertedByDesigner).toBe("Asif_2312");
+    expect(revertLog?.previousStatus).toBe("in_progress");
+  });
+
+  it("in_progress returned to order root with different extension stays in_progress", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    const rootFile = path.join(dir, "photo.png");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_access_changed",
+        filePath: designerFile,
+        fileName: "photo.psd",
+        accessKind: "read",
+      })
+    );
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: rootFile,
+        fileName: "photo.png",
+      })
+    );
+
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("in_progress");
+    expect(item?.isReverted).toBe(false);
+  });
+
+  it("reverted file claimed again when moved to another designer folder", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312", "Zubair_1522"]);
+    const asifFile = path.join(dir, "Asif_2312", "photo.psd");
+    const zubairDir = path.join(dir, "Zubair_1522");
+    const zubairFile = path.join(zubairDir, "photo.psd");
+    const rootFile = path.join(dir, "photo.jpg");
+    await fs.mkdir(path.dirname(asifFile), { recursive: true });
+    await fs.writeFile(asifFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: asifFile,
+        fileName: "photo.psd",
+      })
+    );
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        filePath: rootFile,
+        fileName: "photo.jpg",
+        fromPath: asifFile,
+        toPath: rootFile,
+      })
+    );
+
+    let item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("not_started");
+    expect(item?.isReverted).toBe(true);
+
+    await fs.mkdir(zubairDir, { recursive: true });
+    await fs.writeFile(zubairFile, "taken by zubair");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: zubairFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("claimed");
+    expect(item?.isReverted).toBe(false);
+    expect(item?.designerName).toBe("Zubair_1522");
+  });
+
+  it("reconciliation keeps claimed when raw copy remains at order root", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
     const designerFile = path.join(dir, "Asif_2312", "photo.psd");
     await fs.mkdir(path.dirname(designerFile), { recursive: true });
@@ -506,7 +861,35 @@ describe("workflow integration", () => {
     item = await prisma.workflowItem.findUnique({
       where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
     });
+    expect(item?.status).toBe("claimed");
+    expect(item?.designerName).toBe("Asif_2312");
+  });
+
+  it("reconciliation resets to not_started when file exists only at order root", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    await fs.rm(designerFile);
+    await fs.writeFile(path.join(dir, "photo.jpg"), "only at root");
+
+    const { reconcileOrderFromDisk } = await import("@/lib/order-reconcile");
+    await reconcileOrderFromDisk(order.id, dir);
+
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
     expect(item?.status).toBe("not_started");
+    expect(item?.isReverted).toBe(true);
     expect(item?.designerName).toBeNull();
   });
 
@@ -538,6 +921,39 @@ describe("workflow integration", () => {
     const item = await prisma.workflowItem.findUnique({
       where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
     });
-    expect(item?.status).toBe("not_started");
+    expect(item?.status).toBe("claimed");
+    expect(item?.designerName).toBe("Asif_2312");
+  });
+
+  it("reconciliation preserves in_progress designer files", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Asif_2312"]);
+    const designerFile = path.join(dir, "Asif_2312", "photo.psd");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    await prisma.workflowItem.update({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+      data: { status: "in_progress", inProgressAt: new Date() },
+    });
+
+    const { reconcileOrderFromDisk } = await import("@/lib/order-reconcile");
+    await reconcileOrderFromDisk(order.id, dir);
+
+    const item = await prisma.workflowItem.findUnique({
+      where: { orderId_baseName: { orderId: order.id, baseName: "photo" } },
+    });
+    expect(item?.status).toBe("in_progress");
+    expect(item?.claimedAt).toBeTruthy();
+    expect(item?.inProgressAt).toBeTruthy();
   });
 });
+
+

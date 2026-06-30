@@ -17,6 +17,7 @@ import type { SessionUser } from "@/lib/session-types";
 const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   "/shift-incharge/production": ClipboardList,
   "/shift-incharge/shift": LayoutDashboard,
+  "/shift-incharge/hourly": Clock,
   "/admin/shifts": Clock,
   "/admin/orders": Package,
   "/admin/employees": Users,
@@ -35,6 +36,7 @@ export function DashboardShell({
   const shiftLinks = [
     { href: "/shift-incharge/production", label: "Production Control" },
     { href: "/shift-incharge/shift", label: "Shift Dashboard" },
+    { href: "/shift-incharge/hourly", label: "Hourly Report" },
   ];
 
   const adminLinks = [

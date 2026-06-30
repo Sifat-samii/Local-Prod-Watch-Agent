@@ -8,16 +8,23 @@ import {
   isImageFile,
   isNeedQcFolder,
   isOrderRootFile,
+  isPipelineRootFolder,
   isReadyToDeliverFolder,
   parseDesignerFolder,
   parseQcFolder,
   resolveDesignerLabel,
 } from "./folder-utils";
 import { prisma } from "./db";
-import { recalculateOrderStatus, resetWorkflowItemToNotStarted } from "./workflow-reset";
+import { pickAuthoritativeFileLocation, type FileLocKind } from "./file-location";
+import {
+  recalculateOrderStatus,
+  resetWorkflowItemToNotStarted,
+  shouldRevertAtOrderRoot,
+} from "./workflow-reset";
+import { recordFileRevert } from "./revert-log";
 import { processFolderCreated, processFolderDeleted } from "./state-engine";
 
-type LocKind = "root" | "designer" | "need_qc" | "qc" | "ready_to_deliver" | "unknown";
+type LocKind = FileLocKind;
 
 interface LocatedFile {
   relativePath: string;
@@ -54,10 +61,11 @@ function classifyLocatedFile(orderPath: string, fullPath: string, fileName: stri
   return { relativePath, fileName, baseName, kind: "unknown", rootFolder: root };
 }
 
+/** Scan order root files and pipeline folders only — skip unrelated directories. */
 async function scanAllLocatedFiles(orderPath: string): Promise<LocatedFile[]> {
   const results: LocatedFile[] = [];
 
-  async function walk(dir: string) {
+  async function walkPipeline(dir: string) {
     let entries;
     try {
       entries = await fs.readdir(dir, { withFileTypes: true });
@@ -67,14 +75,29 @@ async function scanAllLocatedFiles(orderPath: string): Promise<LocatedFile[]> {
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        await walk(full);
+        await walkPipeline(full);
       } else if (entry.isFile() && isImageFile(entry.name)) {
         results.push(classifyLocatedFile(orderPath, full, entry.name));
       }
     }
   }
 
-  await walk(orderPath);
+  let entries;
+  try {
+    entries = await fs.readdir(orderPath, { withFileTypes: true });
+  } catch {
+    return results;
+  }
+
+  for (const entry of entries) {
+    const full = path.join(orderPath, entry.name);
+    if (entry.isFile() && isImageFile(entry.name)) {
+      results.push(classifyLocatedFile(orderPath, full, entry.name));
+    } else if (entry.isDirectory() && isPipelineRootFolder(entry.name)) {
+      await walkPipeline(full);
+    }
+  }
+
   return results;
 }
 
@@ -90,16 +113,7 @@ function groupByBaseName(files: LocatedFile[]): Map<string, LocatedFile[]> {
 }
 
 function pickLocation(locs: LocatedFile[]): LocatedFile | null {
-  if (locs.length === 0) return null;
-  const root = locs.find((l) => l.kind === "root");
-  if (root) return root;
-
-  const priority: LocKind[] = ["ready_to_deliver", "qc", "need_qc", "designer", "unknown"];
-  for (const kind of priority) {
-    const match = locs.find((l) => l.kind === kind);
-    if (match) return match;
-  }
-  return locs[0] ?? null;
+  return pickAuthoritativeFileLocation(locs);
 }
 
 async function syncRootFoldersFromDisk(orderId: string, orderPath: string, occurredAt: Date) {
@@ -110,16 +124,22 @@ async function syncRootFoldersFromDisk(orderId: string, orderPath: string, occur
     return;
   }
 
+  const dbFolders = await prisma.workflowFolder.findMany({ where: { orderId } });
+  const dbRootNames = new Set(
+    dbFolders
+      .filter((f) => !f.relativePath.includes("/") && !f.relativePath.includes("\\"))
+      .map((f) => f.folderName)
+  );
+
   const diskNames = new Set<string>();
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     diskNames.add(entry.name);
-    const folderPath = path.join(orderPath, entry.name);
-    await processFolderCreated(orderId, orderPath, entry.name, entry.name, occurredAt);
-    void folderPath;
+    if (!dbRootNames.has(entry.name)) {
+      await processFolderCreated(orderId, orderPath, entry.name, entry.name, occurredAt);
+    }
   }
 
-  const dbFolders = await prisma.workflowFolder.findMany({ where: { orderId } });
   for (const folder of dbFolders) {
     const isRootLevel = !folder.relativePath.includes("/") && !folder.relativePath.includes("\\");
     if (isRootLevel && !diskNames.has(folder.folderName)) {
@@ -157,18 +177,31 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     const loc = pickLocation(locs);
 
     if (!loc) {
-      if (item.status === "claimed") {
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: { status: "in_progress", inProgressAt: item.inProgressAt ?? occurredAt },
-        });
-        changed = true;
-      }
       continue;
     }
 
     if (loc.kind === "root") {
-      if (item.status !== "not_started" || item.designerName || item.qcName) {
+      if (shouldRevertAtOrderRoot(item, loc.fileName)) {
+        await recordFileRevert({
+          orderId,
+          workflowItemId: item.id,
+          fileName: loc.fileName,
+          baseName: item.baseName,
+          revertedByDesigner: item.designerName,
+          previousStatus: item.status,
+          filePath: path.join(orderPath, loc.relativePath),
+          occurredAt,
+        });
+        await resetWorkflowItemToNotStarted(orderId, item.id, {
+          rawFileName: loc.fileName,
+          rawRelativePath: loc.relativePath,
+          extension: getExtension(loc.fileName),
+          reverted: true,
+        });
+        changed = true;
+      } else if (item.status === "claimed" || item.status === "in_progress") {
+        /* active designer work — only revert when extension rules match */
+      } else if (item.status !== "not_started" || item.designerName || item.qcName) {
         await resetWorkflowItemToNotStarted(orderId, item.id, {
           rawFileName: loc.fileName,
           rawRelativePath: loc.relativePath,
@@ -191,11 +224,23 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
     if (loc.kind === "designer" && loc.rootFolder) {
       const designerLabel = resolveDesignerLabel(loc.rootFolder, assignedNames);
-      const nextStatus = item.status === "in_progress" ? "in_progress" : "claimed";
+
+      // Reconcile never promotes claimed -> in_progress. Work-start is event-driven
+      // when a designer copies a file out of their folder.
+      let nextStatus: "claimed" | "in_progress" = "claimed";
+      let nextInProgressAt: Date | null = null;
+
+      if (item.status === "in_progress" && item.inProgressAt) {
+        nextStatus = "in_progress";
+        nextInProgressAt = item.inProgressAt;
+      }
+
       const needsUpdate =
         item.status !== nextStatus ||
         !item.designerName ||
-        !designerKeysMatch(item.designerName, designerLabel);
+        !designerKeysMatch(item.designerName, designerLabel) ||
+        (nextStatus === "claimed" && item.inProgressAt !== null) ||
+        (nextStatus === "in_progress" && item.inProgressAt?.getTime() !== nextInProgressAt?.getTime());
 
       if (needsUpdate) {
         await prisma.fileInstance.deleteMany({ where: { workflowItemId: item.id } });
@@ -206,7 +251,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
             designerName: designerLabel,
             qcName: null,
             claimedAt: item.claimedAt ?? occurredAt,
-            inProgressAt: nextStatus === "in_progress" ? item.inProgressAt ?? occurredAt : null,
+            inProgressAt: nextInProgressAt,
+            isReverted: false,
             needQcAt: null,
             needQcFileName: null,
             inQcAt: null,
@@ -307,26 +353,25 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   }
 
   if (changed) {
-    const order = await prisma.order.findUnique({ where: { id: orderId } });
-    const count = await prisma.workflowItem.count({ where: { orderId } });
-    if (order && order.totalImageCount !== count) {
-      await prisma.order.update({
-        where: { id: orderId },
-        data: { totalImageCount: count },
-      });
-    }
     await recalculateOrderStatus(orderId);
   }
 
   return changed;
 }
 
+const RECONCILE_CONCURRENCY = 3;
+
 export async function reconcileAllOrdersFromDisk(): Promise<number> {
   const orders = await prisma.order.findMany({ select: { id: true, folderPath: true } });
+  if (orders.length === 0) return 0;
+
   let synced = 0;
-  for (const order of orders) {
-    const changed = await reconcileOrderFromDisk(order.id, order.folderPath);
-    if (changed) synced += 1;
+  for (let i = 0; i < orders.length; i += RECONCILE_CONCURRENCY) {
+    const batch = orders.slice(i, i + RECONCILE_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((order) => reconcileOrderFromDisk(order.id, order.folderPath))
+    );
+    synced += results.filter(Boolean).length;
   }
   return synced;
 }

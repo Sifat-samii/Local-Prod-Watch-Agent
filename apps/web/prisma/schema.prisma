@@ -42,6 +42,7 @@ model Order {
   workflowFolders     WorkflowFolder[]
   fileEvents          FileEvent[]
   fileFlags           FileFlag[]
+  fileRevertLogs      FileRevertLog[]
   hourlyPerformance   HourlyPerformance[]
 }
 
@@ -88,10 +89,12 @@ model WorkflowItem {
   durationInferred     Boolean   @default(false)
   needQcFileName       String?
   completedFileName    String?
+  isReverted           Boolean   @default(false)
 
   fileInstances FileInstance[]
   fileEvents    FileEvent[]
   fileFlags     FileFlag[]
+  revertLogs    FileRevertLog[]
 
   @@unique([orderId, baseName])
   @@index([orderId, status])
@@ -156,6 +159,26 @@ model FileFlag {
   createdAt      DateTime      @default(now())
 
   @@index([orderId])
+}
+
+model FileRevertLog {
+  id                 String        @id @default(cuid())
+  orderId            String
+  order              Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workflowItemId     String?
+  workflowItem       WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  fileName           String
+  baseName           String
+  revertedByDesigner String?
+  previousStatus     String
+  filePath           String
+  fromPath           String?
+  occurredAt         DateTime      @default(now())
+  reviewed           Boolean       @default(false)
+  reviewedAt         DateTime?
+
+  @@index([orderId, occurredAt])
+  @@index([reviewed])
 }
 
 model HourlyPerformance {
