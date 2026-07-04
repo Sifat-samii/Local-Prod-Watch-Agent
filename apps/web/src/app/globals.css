@@ -3,25 +3,25 @@
 @import "tailwindcss/utilities";
 
 :root {
-  --background: #0a0e14;
-  --foreground: #e8eaed;
-  --card: #121820;
-  --card-hover: #161e28;
-  --border: #1e2a38;
-  --border-subtle: #162030;
-  --primary: #3b9eff;
-  --primary-hover: #5aafff;
-  --primary-muted: rgba(59, 158, 255, 0.12);
-  --success: #34d399;
-  --success-muted: rgba(52, 211, 153, 0.12);
-  --warning: #fbbf24;
-  --warning-muted: rgba(251, 191, 36, 0.12);
-  --danger: #f87171;
-  --danger-muted: rgba(248, 113, 113, 0.12);
-  --muted: #8899aa;
-  --muted-foreground: #6b7c8f;
-  --ring: rgba(59, 158, 255, 0.45);
-  --sidebar: #0d1219;
+  --background: #f7f9fc;
+  --foreground: #172033;
+  --card: #ffffff;
+  --card-hover: #f1f5f9;
+  --border: #d8e0ea;
+  --border-subtle: #e8eef5;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-muted: rgba(37, 99, 235, 0.1);
+  --success: #047857;
+  --success-muted: rgba(4, 120, 87, 0.1);
+  --warning: #b45309;
+  --warning-muted: rgba(180, 83, 9, 0.12);
+  --danger: #dc2626;
+  --danger-muted: rgba(220, 38, 38, 0.1);
+  --muted: #64748b;
+  --muted-foreground: #8492a6;
+  --ring: rgba(37, 99, 235, 0.28);
+  --sidebar: #ffffff;
   --radius: 0.625rem;
 }
 
@@ -40,12 +40,12 @@
     background: var(--background);
     min-height: 100vh;
     background-image:
-      radial-gradient(ellipse 80% 50% at 50% -20%, rgba(59, 158, 255, 0.08), transparent),
-      radial-gradient(ellipse 60% 40% at 100% 100%, rgba(52, 211, 153, 0.04), transparent);
+      radial-gradient(ellipse 80% 50% at 50% -20%, rgba(37, 99, 235, 0.06), transparent),
+      radial-gradient(ellipse 60% 40% at 100% 100%, rgba(4, 120, 87, 0.04), transparent);
   }
 
   ::selection {
-    background: rgba(59, 158, 255, 0.3);
+    background: rgba(37, 99, 235, 0.18);
     color: var(--foreground);
   }
 
@@ -74,7 +74,7 @@
       placeholder:text-muted-foreground
       transition-colors duration-150
       focus:outline-none focus:border-primary focus:ring-2 focus:ring-ring;
-    background-color: color-mix(in srgb, var(--background) 60%, transparent);
+    background-color: var(--card);
   }
 
   .btn {
@@ -139,7 +139,7 @@
 
   .card {
     @apply border border-border rounded-xl bg-card;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04);
   }
 
   .card-interactive {

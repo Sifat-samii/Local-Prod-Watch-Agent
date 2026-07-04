@@ -1,19 +1,40 @@
 import path from "path";
 import { IMAGE_EXTENSIONS, type FolderType } from "@production-tracker/shared-types";
 
-const NEED_QC_NAMES = new Set(["need qc", "need_qc"]);
-const READY_NAMES = new Set(["ready to deliver"]);
+const NEED_QC_NAMES = new Set(["need qc"]);
+const NEED_CORRECTION_NAMES = new Set(["need correction"]);
+const READY_NAMES = new Set(["ready to deliver", "done"]);
 
-/** Name_ID — letters and digits, any casing (e.g. asif_2312, ASIF_2312). */
-const DESIGNER_REGEX = /^([A-Za-z]+)_(\d+)$/i;
-const QC_REGEX = /^([A-Za-z]+)_(\d+)_QC$/i;
+/** Name_ID with optional role suffix, any casing (e.g. Abul Kalam_1474). */
+const EMPLOYEE_FOLDER_REGEX = /^(.+?)_(\d+)(?:_(.+))?$/i;
+const SPECIAL_ACCESS_DESIGNATIONS = new Set([
+  "team leader",
+  "shift incharge",
+  "shift operation manager",
+]);
+
+function normalizeEmployeeFolderText(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[_\-.()]/g, " ")
+    .replace(/\s+/g, " ");
+}
+
+function isSpecialAccessSuffix(value: string | undefined): boolean {
+  return !!value && SPECIAL_ACCESS_DESIGNATIONS.has(normalizeEmployeeFolderText(value));
+}
 
 export function normalizeFolderKey(name: string): string {
-  return name.trim().toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");
+  return name.trim().toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
 }
 
 export function isNeedQcFolder(name: string): boolean {
   return NEED_QC_NAMES.has(normalizeFolderKey(name));
+}
+
+export function isNeedCorrectionFolder(name: string): boolean {
+  return NEED_CORRECTION_NAMES.has(normalizeFolderKey(name));
 }
 
 export function isReadyToDeliverFolder(name: string): boolean {
@@ -23,9 +44,10 @@ export function isReadyToDeliverFolder(name: string): boolean {
 export type ParsedDesignerFolder = {
   name: string;
   id: string;
+  designation?: string;
   /** Folder / assignment label as provided (preserves casing). */
   folderName: string;
-  /** Lowercase name_id for case-insensitive matching. */
+  /** Employee ID for case-insensitive/spacing-insensitive matching. */
   canonicalKey: string;
 };
 
@@ -40,35 +62,52 @@ export function designerKeysMatch(a: string, b: string): boolean {
   return !!ka && ka === kb;
 }
 
+export function qcKeysMatch(a: string, b: string): boolean {
+  const ka = parseQcFolder(a)?.canonicalKey;
+  const kb = parseQcFolder(b)?.canonicalKey;
+  return !!ka && ka === kb;
+}
+
 export function parseDesignerFolder(name: string): ParsedDesignerFolder | null {
   const trimmed = name.trim();
-  const m = trimmed.match(DESIGNER_REGEX);
+  const m = trimmed.match(EMPLOYEE_FOLDER_REGEX);
   if (!m) return null;
+  const designation = m[3]?.trim();
+  if (designation && !isSpecialAccessSuffix(designation)) return null;
   return {
-    name: m[1],
+    name: m[1].trim(),
     id: m[2],
+    designation,
     folderName: trimmed,
-    canonicalKey: `${m[1].toLowerCase()}_${m[2]}`,
+    canonicalKey: m[2],
   };
 }
 
-export function parseQcFolder(name: string): { name: string; id: string; folderName: string; canonicalKey: string } | null {
+export function parseQcFolder(name: string): { name: string; id: string; designation: string; folderName: string; canonicalKey: string } | null {
   const trimmed = name.trim();
-  const m = trimmed.match(QC_REGEX);
+  const m = trimmed.match(EMPLOYEE_FOLDER_REGEX);
   if (!m) return null;
+  const designation = m[3]?.trim();
+  if (!designation) return null;
+  const normalizedDesignation = normalizeEmployeeFolderText(designation);
+  if (normalizedDesignation !== "qc" && !isSpecialAccessSuffix(designation)) return null;
   return {
-    name: m[1],
+    name: m[1].trim(),
     id: m[2],
+    designation,
     folderName: trimmed,
-    canonicalKey: `${m[1].toLowerCase()}_${m[2]}`,
+    canonicalKey: m[2],
   };
 }
 
 export function classifyRootFolder(folderName: string): FolderType {
   if (isNeedQcFolder(folderName)) return "need_qc";
+  if (isNeedCorrectionFolder(folderName)) return "need_correction";
   if (isReadyToDeliverFolder(folderName)) return "ready_to_deliver";
-  if (parseQcFolder(folderName)) return "qc";
+  const qcFolder = parseQcFolder(folderName);
+  if (qcFolder && normalizeEmployeeFolderText(qcFolder.designation) === "qc") return "qc";
   if (parseDesignerFolder(folderName)) return "designer";
+  if (qcFolder) return "qc";
   return "unknown";
 }
 
@@ -78,7 +117,11 @@ export function isPipelineRootFolder(folderName: string): boolean {
 }
 
 export function isValidAssignmentFormat(name: string): boolean {
-  return DESIGNER_REGEX.test(name.trim());
+  return !!parseDesignerFolder(name);
+}
+
+export function isValidQcAssignmentFormat(name: string): boolean {
+  return !!parseQcFolder(name);
 }
 
 export function getBaseName(fileName: string): string {
@@ -116,6 +159,25 @@ export function getRelativePathFromOrder(orderPath: string, fullPath: string): s
   return rel.split(path.sep).join("/");
 }
 
+export function getRelativePathPartsFromOrder(orderPath: string, fullPath: string): string[] {
+  return getRelativePathFromOrder(orderPath, fullPath).split("/").filter(Boolean);
+}
+
+export function getNestedQcFolderFromParts(parts: string[]): string | null {
+  if (parts.length < 3) return null;
+  if (!isNeedQcFolder(parts[0])) return null;
+  return parseQcFolder(parts[1])?.folderName ?? null;
+}
+
+export function getNestedQcFolderFromPath(orderPath: string, filePath: string): string | null {
+  return getNestedQcFolderFromParts(getRelativePathPartsFromOrder(orderPath, filePath));
+}
+
+export function isDirectNeedQcFilePath(orderPath: string, filePath: string): boolean {
+  const parts = getRelativePathPartsFromOrder(orderPath, filePath);
+  return parts.length === 2 && isNeedQcFolder(parts[0]);
+}
+
 export function getFolderNameFromPath(filePath: string): string {
   return path.basename(path.dirname(filePath));
 }
@@ -132,8 +194,7 @@ export function isOrderRootFile(orderPath: string, filePath: string): boolean {
 }
 
 export function getRootSubfolder(orderPath: string, filePath: string): string | null {
-  const rel = getRelativePathFromOrder(orderPath, filePath);
-  const parts = rel.split("/");
+  const parts = getRelativePathPartsFromOrder(orderPath, filePath);
   if (parts.length < 2) return null;
   return parts[0];
 }

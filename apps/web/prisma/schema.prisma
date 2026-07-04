@@ -15,6 +15,18 @@ model User {
   createdAt    DateTime @default(now())
 }
 
+model Employee {
+  id          String   @id @default(cuid())
+  employeeId  String   @unique
+  name        String
+  designation String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([name])
+  @@index([designation])
+}
+
 model Shift {
   id        String   @id @default(cuid())
   name      String
@@ -27,6 +39,8 @@ model Order {
   id               String   @id @default(cuid())
   folderName       String
   folderPath       String   @unique
+  clientName       String?
+  imageCategory    String?
   status           String   @default("not_started")
   avgEditMinutes   Float
   totalImageCount  Int      @default(0)
@@ -37,13 +51,31 @@ model Order {
   readyToDeliverAt DateTime?
 
   assignedDesigners   OrderAssignedDesigner[]
+  assignedQcs         OrderAssignedQc[]
   discoveredDesigners OrderDiscoveredDesigner[]
   workflowItems       WorkflowItem[]
   workflowFolders     WorkflowFolder[]
   fileEvents          FileEvent[]
   fileFlags           FileFlag[]
   fileRevertLogs      FileRevertLog[]
+  correctionLogs      CorrectionLog[]
   hourlyPerformance   HourlyPerformance[]
+}
+
+model ClientCategoryTargetTime {
+  id                    String   @id @default(cuid())
+  clientName            String   @map("client_name")
+  imageCategory         String   @map("image_category")
+  clientNameKey         String   @map("client_name_key")
+  imageCategoryKey      String   @map("image_category_key")
+  targetMinutesPerImage Float    @map("target_minutes_per_image")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@unique([clientNameKey, imageCategoryKey])
+  @@index([clientName])
+  @@index([imageCategory])
+  @@map("client_category_target_times")
 }
 
 model OrderAssignedDesigner {
@@ -53,6 +85,17 @@ model OrderAssignedDesigner {
   shiftId      String
   designerName String
   assignedAt   DateTime @default(now())
+
+  @@index([orderId])
+}
+
+model OrderAssignedQc {
+  id         String   @id @default(cuid())
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  shiftId    String
+  qcName     String
+  assignedAt DateTime @default(now())
 
   @@index([orderId])
 }
@@ -75,6 +118,8 @@ model WorkflowItem {
   rawFileName          String
   rawRelativePath      String
   extension            String
+  imageCategory        String?
+  targetEditMinutes    Float?
   status               String    @default("not_started")
   designerName         String?
   qcName               String?
@@ -90,11 +135,19 @@ model WorkflowItem {
   needQcFileName       String?
   completedFileName    String?
   isReverted           Boolean   @default(false)
+  hasWrongFolderStatus Boolean   @default(false)
+  wrongFolderDetails   String?
+  wrongFolderAt        DateTime?
+  localWorkPath        String?
+  openedByProcess      String?
+  workstationName      String?
+  windowsUsername      String?
 
   fileInstances FileInstance[]
   fileEvents    FileEvent[]
   fileFlags     FileFlag[]
   revertLogs    FileRevertLog[]
+  correctionLogs CorrectionLog[]
 
   @@unique([orderId, baseName])
   @@index([orderId, status])
@@ -171,14 +224,38 @@ model FileRevertLog {
   baseName           String
   revertedByDesigner String?
   previousStatus     String
+  revertType         String        @default("designer")
   filePath           String
   fromPath           String?
   occurredAt         DateTime      @default(now())
+  reclaimedBy        String?
+  reclaimedAt        DateTime?
+  revertDurationSeconds Int?
   reviewed           Boolean       @default(false)
   reviewedAt         DateTime?
 
   @@index([orderId, occurredAt])
   @@index([reviewed])
+}
+
+model CorrectionLog {
+  id             String        @id @default(cuid())
+  orderId        String
+  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workflowItemId String?
+  workflowItem   WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  fileName       String
+  baseName       String
+  correctionNumber Int
+  designerName   String?
+  qcName         String?
+  filePath       String
+  occurredAt     DateTime      @default(now())
+  reclaimedByDesigner String?
+  reclaimedAt    DateTime?
+  correctionDurationSeconds Int?
+
+  @@index([orderId, occurredAt])
 }
 
 model HourlyPerformance {

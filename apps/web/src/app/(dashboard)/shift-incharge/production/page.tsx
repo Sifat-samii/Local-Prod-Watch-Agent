@@ -1,52 +1,88 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Button,
   Card,
   CardHeader,
   CardTitle,
   EmptyState,
-  ErrorState,
   Input,
   Label,
   LoadingState,
   PageHeader,
   ProgressBar,
   StatusBadge,
-  SuccessAlert,
   useRealtime,
 } from "@/components/ui";
+import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { designerKeysMatch } from "@/lib/folder-utils";
-import { DeleteOrderButton } from "@/components/delete-order-dialog";
-
-interface ScanResult {
-  imageCount: number;
-  files: { fileName: string; relativePath: string }[];
-  truncated?: boolean;
-}
 
 interface WorkflowItem {
   id: string;
   baseName: string;
   rawFileName: string;
   status: string;
+  imageCategory: string | null;
+  targetEditMinutes: number | null;
   designerName: string | null;
   qcName: string | null;
   isReverted: boolean;
+  hasWrongFolderStatus: boolean;
+  wrongFolderDetails: string | null;
+  wrongFolderAt: string | null;
+  fileFlags?: FileFlag[];
   revertLogs?: { revertedByDesigner: string | null; occurredAt: string }[];
+}
+
+interface FileFlag {
+  id: string;
+  flagType: string;
+  details: string;
+  fileName: string | null;
+}
+
+interface FileRevertLog {
+  id: string;
+  fileName: string;
+  baseName: string;
+  revertedByDesigner: string | null;
+  previousStatus: string;
+  revertType: string;
+  occurredAt: string;
+  reclaimedBy: string | null;
+  reclaimedAt: string | null;
+  revertDurationSeconds: number | null;
+}
+
+interface CorrectionLog {
+  id: string;
+  fileName: string;
+  baseName: string;
+  correctionNumber: number;
+  designerName: string | null;
+  qcName: string | null;
+  occurredAt: string;
+  reclaimedByDesigner: string | null;
+  reclaimedAt: string | null;
+  correctionDurationSeconds: number | null;
 }
 
 interface Order {
   id: string;
   folderName: string;
   folderPath: string;
+  clientName: string | null;
+  imageCategory: string | null;
   status: string;
   avgEditMinutes: number;
   totalImageCount: number;
   assignedDesigners: { id: string; designerName: string }[];
+  assignedQcs: { id: string; qcName: string }[];
   workflowItems: WorkflowItem[];
+  fileRevertLogs: FileRevertLog[];
+  correctionLogs: CorrectionLog[];
 }
 
 type WorkflowFilters = {
@@ -57,21 +93,21 @@ type WorkflowFilters = {
 };
 
 const WORKFLOW_STATUS_ORDER = [
-  "claimed",
   "not_started",
   "reverted",
   "in_progress",
   "need_qc",
-  "in_qc",
   "qc_in_progress",
+  "need_correction",
   "completed",
+  "wrong_folder",
   "error_file_name",
   "critical_error",
 ];
 
 function employeeIdFromLabel(name: string | null): string | null {
   if (!name) return null;
-  const m = name.match(/_(\d+)(?:_QC)?$/i);
+  const m = name.match(/_(\d+)(?:_.*)?$/i);
   return m?.[1] ?? null;
 }
 
@@ -109,11 +145,31 @@ function latestRevertedByDesigner(item: WorkflowItem): string | null {
   return item.revertLogs?.[0]?.revertedByDesigner ?? null;
 }
 
+function itemHasFlag(item: WorkflowItem, flagType: string): boolean {
+  return !!item.fileFlags?.some((flag) => flag.flagType === flagType);
+}
+
+function itemFlag(item: WorkflowItem, flagType: string): FileFlag | undefined {
+  return item.fileFlags?.find((flag) => flag.flagType === flagType);
+}
+
+function formatDateTime(value: string | null): string {
+  if (!value) return "-";
+  return new Date(value).toLocaleString();
+}
+
+function formatMinutes(seconds: number | null): string {
+  if (seconds == null) return "-";
+  return `${Math.round((seconds / 60) * 10) / 10}`;
+}
+
 function filterWorkflowItems(items: WorkflowItem[], filters: WorkflowFilters): WorkflowItem[] {
   return items.filter((item) => {
     if (filters.status) {
       if (filters.status === "reverted") {
         if (!isRevertedNotStarted(item)) return false;
+      } else if (filters.status === "wrong_folder") {
+        if (!item.hasWrongFolderStatus) return false;
       } else if (item.status !== filters.status) {
         return false;
       }
@@ -137,16 +193,6 @@ function hasActiveFilters(filters: WorkflowFilters): boolean {
 }
 
 export default function ProductionPage() {
-  const [folderName, setFolderName] = useState("");
-  const [folderPath, setFolderPath] = useState("");
-  const [avgEditMinutes, setAvgEditMinutes] = useState(15);
-  const [designerInput, setDesignerInput] = useState("");
-  const [designers, setDesigners] = useState<string[]>([]);
-  const [scan, setScan] = useState<ScanResult | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [pushing, setPushing] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
   const [registeredOrders, setRegisteredOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -205,13 +251,6 @@ export default function ProductionPage() {
     }
   }, [fetchOrders]);
 
-  const loadOrdersWithSync = useCallback(
-    async (orderId?: string) => {
-      await reconcileOrders(orderId);
-    },
-    [reconcileOrders]
-  );
-
   useEffect(() => {
     void loadOrdersInitial();
   }, [loadOrdersInitial]);
@@ -236,6 +275,7 @@ export default function ProductionPage() {
       for (const item of order.workflowItems) {
         statuses.add(item.status);
         if (isRevertedNotStarted(item)) statuses.add("reverted");
+        if (item.hasWrongFolderStatus) statuses.add("wrong_folder");
         if (item.designerName) designers.add(item.designerName);
         const revertedByDesigner = latestRevertedByDesigner(item);
         if (revertedByDesigner) designers.add(revertedByDesigner);
@@ -270,88 +310,11 @@ export default function ProductionPage() {
     [registeredOrders, workflowFilters]
   );
 
-  function handlePathChange(path: string) {
-    setFolderPath(path);
-    const base = path.split(/[/\\]/).filter(Boolean).pop();
-    if (base && !folderName) {
-      setFolderName(base);
-    }
-  }
-
-  async function handleScan() {
-    setScanning(true);
-    setError("");
-    const res = await fetch("/api/orders/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folderPath }),
-    });
-    const data = await res.json();
-    setScanning(false);
-    if (!res.ok) {
-      setError(data.error);
-      return;
-    }
-    setScan(data);
-    if (data.folderName && !folderName) {
-      setFolderName(data.folderName);
-    }
-  }
-
-  function addDesigner() {
-    const name = designerInput.trim();
-    if (name && !designers.includes(name)) {
-      setDesigners([...designers, name]);
-      setDesignerInput("");
-    }
-  }
-
-  async function handlePush() {
-    setPushing(true);
-    setError("");
-    setSuccess("");
-    const res = await fetch("/api/orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folderPath, folderName, avgEditMinutes, designerNames: designers }),
-    });
-    const data = await res.json();
-    setPushing(false);
-    if (!res.ok) {
-      setError(data.error);
-      return;
-    }
-    setSuccess(`Order "${data.order.folderName}" pushed to production`);
-    setFolderPath("");
-    setFolderName("");
-    setDesigners([]);
-    setScan(null);
-    loadOrdersWithSync();
-  }
-
-  async function removeAssignment(orderId: string, assignmentId: string) {
-    const res = await fetch(`/api/orders/${orderId}/assignments`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ assignmentId }),
-    });
-    if (res.ok) loadOrdersWithSync(orderId);
-  }
-
-  async function assignToExisting(orderId: string, names: string[]) {
-    await fetch("/api/orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ existingOrderId: orderId, designerNames: names }),
-    });
-    loadOrdersWithSync(orderId);
-  }
-
   return (
-    <div className="space-y-8 animate-fade-in">
+    <div className="w-full space-y-8 animate-fade-in">
       <PageHeader
-        title="Production Control"
-        description="Register orders and track every file in real time"
+        title="Live Workflow"
+        description="Track every file in real time as it moves through production"
         badge={
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-success-muted text-success border border-success/20">
             <span
@@ -367,11 +330,11 @@ export default function ProductionPage() {
         </p>
       )}
 
-      <Card>
+      <Card className="w-full">
         <CardHeader>
           <CardTitle>Live Workflow</CardTitle>
           <p className="text-xs text-muted-foreground mt-1">
-            Updates instantly when folders are created, files are claimed, edited, or moved through QC
+            Updates instantly when folders are created, files enter progress, or files move through QC
             {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
           </p>
         </CardHeader>
@@ -410,104 +373,6 @@ export default function ProductionPage() {
         )}
       </Card>
 
-      {registeredOrders.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Registered Orders</CardTitle>
-          </CardHeader>
-          <div className="space-y-3">
-            {registeredOrders.map((o) => (
-              <InProgressOrderCard
-                key={o.id}
-                order={o}
-                onAssign={assignToExisting}
-                onRemoveAssignment={removeAssignment}
-                onDeleted={loadOrdersWithSync}
-              />
-            ))}
-          </div>
-        </Card>
-      )}
-
-      <Card className="space-y-5">
-        <CardHeader>
-          <CardTitle>New Order</CardTitle>
-        </CardHeader>
-        {error && <ErrorState message={error} />}
-        {success && <SuccessAlert message={success} />}
-        <div>
-          <Label hint="Display name for this order (e.g. client batch name)">Order folder name</Label>
-          <Input
-            value={folderName}
-            onChange={(e) => setFolderName(e.target.value)}
-            placeholder="FN_Summer_2026"
-          />
-        </div>
-        <div>
-          <Label>Order folder path</Label>
-          <Input
-            className="font-mono"
-            value={folderPath}
-            onChange={(e) => handlePathChange(e.target.value)}
-            placeholder="E:\Production\FN_Summer_2026"
-          />
-        </div>
-        <div>
-          <Button
-            variant="secondary"
-            onClick={handleScan}
-            disabled={!folderPath || scanning}
-            loading={scanning}
-          >
-            {scanning ? "Scanning…" : "Preview scan"}
-          </Button>
-        </div>
-        {scan && (
-          <div className="text-sm text-muted px-3 py-2 rounded-lg bg-primary-muted border border-primary/15">
-            Found <strong className="text-foreground">{scan.imageCount}</strong> image files
-            {scan.truncated && " (showing first 100)"}
-          </div>
-        )}
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <Label hint="Target pace per image">Average edit time (minutes)</Label>
-            <Input
-              type="number"
-              min={1}
-              className="w-32"
-              value={avgEditMinutes}
-              onChange={(e) => setAvgEditMinutes(Number(e.target.value))}
-            />
-          </div>
-        </div>
-        <div>
-          <Label>Assigned designers (Name_ID format)</Label>
-          <div className="flex gap-2">
-            <Input
-              className="flex-1"
-              value={designerInput}
-              onChange={(e) => setDesignerInput(e.target.value)}
-              placeholder="Asif_2312"
-              onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), addDesigner())}
-            />
-            <Button type="button" variant="secondary" onClick={addDesigner}>
-              Add
-            </Button>
-          </div>
-          <div className="flex flex-wrap gap-2 mt-2">
-            {designers.map((d) => (
-              <DesignerTag key={d} name={d} onRemove={() => setDesigners(designers.filter((x) => x !== d))} />
-            ))}
-          </div>
-        </div>
-        <Button
-          onClick={handlePush}
-          disabled={!folderPath || !folderName.trim()}
-          loading={pushing}
-        >
-          {pushing ? "Pushing…" : "Push to Production"}
-        </Button>
-      </Card>
     </div>
   );
 }
@@ -537,7 +402,7 @@ function WorkflowFilterBar({
         <Input
           value={filters.search}
           onChange={(e) => onChange({ ...filters, search: e.target.value })}
-          placeholder="Search files, Asif, 2312, asif_2312…"
+          placeholder="Search files, Abul Kalam, 1474, abul kalam_1474…"
         />
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -617,6 +482,7 @@ function LiveOrderWorkflow({
   items: WorkflowItem[];
   filtersActive: boolean;
 }) {
+  const [openLog, setOpenLog] = useState<"revert" | "correction" | null>(null);
   const displayItems = filtersActive ? items : order.workflowItems;
   const completed = order.workflowItems.filter((w) => w.status === "completed").length;
   const progress = order.totalImageCount > 0 ? Math.round((completed / order.totalImageCount) * 100) : 0;
@@ -626,6 +492,9 @@ function LiveOrderWorkflow({
     return acc;
   }, {});
   const revertedCount = displayItems.filter(isRevertedNotStarted).length;
+  const newlyAddedCount = displayItems.filter((item) => itemHasFlag(item, "newly_added")).length;
+  const qcRevertCount = displayItems.filter((item) => itemHasFlag(item, "qc_revert")).length;
+  const wrongFolderCount = displayItems.filter((item) => item.hasWrongFolderStatus).length;
 
   const sortedStatuses = [
     ...WORKFLOW_STATUS_ORDER.filter((status) => statusCounts[status]),
@@ -640,7 +509,10 @@ function LiveOrderWorkflow({
             <div className="font-medium">{order.folderName}</div>
             <div className="text-xs text-muted-foreground font-mono truncate">{order.folderPath}</div>
           </div>
-          <StatusBadge status={order.status} />
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <OrderTargetBadges order={order} />
+            <StatusBadge status={order.status} />
+          </div>
         </div>
         <div className="mt-2 flex items-center gap-3">
           <ProgressBar value={progress} />
@@ -661,6 +533,30 @@ function LiveOrderWorkflow({
               <span className="text-muted-foreground">×{revertedCount}</span>
             </span>
           )}
+          {newlyAddedCount > 0 && (
+            <span className="text-xs flex items-center gap-1">
+              <StatusBadge status="newly_added" />
+              <span className="text-muted-foreground">x{newlyAddedCount}</span>
+            </span>
+          )}
+          {qcRevertCount > 0 && (
+            <span className="text-xs flex items-center gap-1">
+              <StatusBadge status="qc_revert" />
+              <span className="text-muted-foreground">x{qcRevertCount}</span>
+            </span>
+          )}
+          {wrongFolderCount > 0 && (
+            <span className="text-xs flex items-center gap-1">
+              <StatusBadge status="wrong_folder" />
+              <span className="text-muted-foreground">x{wrongFolderCount}</span>
+            </span>
+          )}
+          <Button type="button" size="sm" variant="ghost" onClick={() => setOpenLog("revert")}>
+            Revert Log
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setOpenLog("correction")}>
+            Correction Log
+          </Button>
           {filtersActive && displayItems.length !== order.workflowItems.length && (
             <span className="text-xs text-muted-foreground self-center">
               ({displayItems.length} of {order.workflowItems.length} shown)
@@ -692,7 +588,26 @@ function LiveOrderWorkflow({
               return (
                 <tr key={item.id}>
                   <td className="font-mono text-xs max-w-[200px] truncate" title={item.rawFileName}>
-                    {item.rawFileName}
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span>{item.rawFileName}</span>
+                      {itemHasFlag(item, "newly_added") && <StatusBadge status="newly_added" />}
+                      {itemHasFlag(item, "missing_target_time") && (
+                        <span title={itemFlag(item, "missing_target_time")?.details}>
+                          <StatusBadge status="missing_target_time" />
+                        </span>
+                      )}
+                      {item.hasWrongFolderStatus && (
+                        <span title={item.wrongFolderDetails ?? undefined}>
+                          <StatusBadge status="wrong_folder" />
+                        </span>
+                      )}
+                      {itemHasFlag(item, "qc_revert") && <StatusBadge status="qc_revert" />}
+                      {itemFlag(item, "correction") && (
+                        <span title={itemFlag(item, "correction")?.details}>
+                          <StatusBadge status={itemFlag(item, "correction")?.details ?? "correction"} />
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td>
                     <div className="flex flex-wrap gap-1">
@@ -709,84 +624,110 @@ function LiveOrderWorkflow({
         </table>
         )}
       </div>
+      {openLog === "revert" && <RevertLogModal order={order} onClose={() => setOpenLog(null)} />}
+      {openLog === "correction" && <CorrectionLogModal order={order} onClose={() => setOpenLog(null)} />}
     </div>
   );
 }
 
-function DesignerTag({ name, onRemove }: { name: string; onRemove: () => void }) {
+function RevertLogModal({ order, onClose }: { order: Order; onClose: () => void }) {
+  const designerLogs = order.fileRevertLogs.filter((log) => log.revertType !== "qc");
+  const qcLogs = order.fileRevertLogs.filter((log) => log.revertType === "qc");
   return (
-    <span className="px-2.5 py-1 bg-primary-muted text-primary border border-primary/20 rounded-md text-sm inline-flex items-center gap-1.5">
-      {name}
-      <button
-        type="button"
-        onClick={onRemove}
-        className="w-4 h-4 rounded-full hover:bg-primary/20 flex items-center justify-center text-xs leading-none transition-colors"
-        aria-label={`Remove ${name}`}
-      >
-        ×
-      </button>
-    </span>
+    <LogModal title={`Revert Log - ${order.folderName}`} onClose={onClose}>
+      <LogTable logs={designerLogs} empty="No designer revert records" />
+      <div className="mt-5">
+        <h4 className="text-sm font-medium mb-2">QC Revert Log</h4>
+        <LogTable logs={qcLogs} empty="No QC revert records" />
+      </div>
+    </LogModal>
   );
 }
 
-function InProgressOrderCard({
-  order,
-  onAssign,
-  onRemoveAssignment,
-  onDeleted,
-}: {
-  order: Order;
-  onAssign: (id: string, names: string[]) => void;
-  onRemoveAssignment: (orderId: string, assignmentId: string) => void;
-  onDeleted: () => void;
-}) {
-  const [name, setName] = useState("");
+function LogTable({ logs, empty }: { logs: FileRevertLog[]; empty: string }) {
+  if (logs.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
-    <div className="border border-border/60 rounded-lg p-4 bg-background/40 flex flex-wrap items-center justify-between gap-3 transition-colors hover:border-border">
-      <div className="flex-1 min-w-0">
-        <div className="font-medium">{order.folderName}</div>
-        <div className="text-xs text-muted-foreground font-mono truncate mt-0.5">{order.folderPath}</div>
-        <div className="text-xs mt-2 flex flex-wrap items-center gap-2">
-          <span className="text-muted">{order.totalImageCount} images</span>
-          <StatusBadge status={order.status} />
-        </div>
-        <div className="mt-2.5">
-          <span className="text-xs text-muted-foreground">Assigned:</span>
-          {order.assignedDesigners.length === 0 ? (
-            <span className="text-xs text-muted-foreground ml-1">—</span>
-          ) : (
-            <div className="flex flex-wrap gap-1.5 mt-1.5">
-              {order.assignedDesigners.map((d) => (
-                <DesignerTag
-                  key={d.id}
-                  name={d.designerName}
-                  onRemove={() => onRemoveAssignment(order.id, d.id)}
-                />
+    <div className="overflow-x-auto">
+      <table className="table-base text-sm">
+        <thead>
+          <tr>
+            <th>File</th>
+            <th>Reverted by</th>
+            <th>Revert at</th>
+            <th>Reclaimed by</th>
+            <th>Reclaimed at</th>
+            <th>In revert duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          {logs.map((log) => (
+            <tr key={log.id}>
+              <td className="font-mono text-xs">{log.fileName}</td>
+              <td>{log.revertedByDesigner ?? "-"}</td>
+              <td>{formatDateTime(log.occurredAt)}</td>
+              <td>{log.reclaimedBy ?? "-"}</td>
+              <td>{formatDateTime(log.reclaimedAt)}</td>
+              <td>{formatMinutes(log.revertDurationSeconds)} min</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function CorrectionLogModal({ order, onClose }: { order: Order; onClose: () => void }) {
+  return (
+    <LogModal title={`Correction Log - ${order.folderName}`} onClose={onClose}>
+      {order.correctionLogs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No correction records</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="table-base text-sm">
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Correction</th>
+                <th>QC</th>
+                <th>Correction at</th>
+                <th>Reclaimed by</th>
+                <th>Reclaimed at</th>
+                <th>Duration</th>
+              </tr>
+            </thead>
+            <tbody>
+              {order.correctionLogs.map((log) => (
+                <tr key={log.id}>
+                  <td className="font-mono text-xs">{log.fileName}</td>
+                  <td>
+                    <StatusBadge status={`correction x ${log.correctionNumber}`} />
+                  </td>
+                  <td>{log.qcName ?? "-"}</td>
+                  <td>{formatDateTime(log.occurredAt)}</td>
+                  <td>{log.reclaimedByDesigner ?? "-"}</td>
+                  <td>{formatDateTime(log.reclaimedAt)}</td>
+                  <td>{formatMinutes(log.correctionDurationSeconds)} min</td>
+                </tr>
               ))}
-            </div>
-          )}
+            </tbody>
+          </table>
         </div>
-      </div>
-      <div className="flex gap-2 items-center shrink-0">
-        <Input
-          className="w-36"
-          placeholder="Add designer"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={() => {
-            if (name.trim()) {
-              onAssign(order.id, [name.trim()]);
-              setName("");
-            }
-          }}
-        >
-          Assign
-        </Button>
-        <DeleteOrderButton orderId={order.id} folderName={order.folderName} onDeleted={onDeleted} />
+      )}
+    </LogModal>
+  );
+}
+
+function LogModal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+      <div className="bg-card border border-border rounded-lg w-full max-w-5xl max-h-[80vh] overflow-y-auto shadow-xl">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
+          <h3 className="font-semibold">{title}</h3>
+          <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+        <div className="p-4">{children}</div>
       </div>
     </div>
   );

@@ -4,28 +4,18 @@ import chokidar, { type FSWatcher } from "chokidar";
 
 import fs from "fs/promises";
 import path from "path";
-import type { AgentEventPayload, FileAccessKind } from "@production-tracker/shared-types";
-import { detectDesignerCopyRead, detectDesignerModify } from "./copy-detect";
-import { clipboardFileSetSignature, readClipboardFileDropPaths } from "./clipboard-monitor";
-import { buildDesignerCopyReadEvents } from "./designer-copy-events";
+import type { AgentEventPayload } from "@production-tracker/shared-types";
 
 import {
   getRelativePathFromOrder,
   isDesignerFilePath,
   isDesignerRootFolder,
-  isQcRootFolder,
   isUnderOrderTree,
   normalizeOrderPath,
 } from "./paths";
 
 const API_URL = process.env.API_URL ?? "http://localhost:3000";
 const AGENT_KEY = process.env.AGENT_API_KEY ?? "dev-agent-key";
-/** Designer claimed-file copy detection — poll frequently for atime bumps. */
-const DESIGNER_ACCESS_POLL_MS = 500;
-const CLIPBOARD_POLL_MS = 250;
-const CLIPBOARD_RETRIGGER_MS = 2_000;
-const QC_ACCESS_POLL_MS = 5_000;
-const COPY_BATCH_FLUSH_MS = 100;
 const SYNC_MS = 3_000;
 const RECONCILE_MS = 10_000;
 const MOVE_PAIR_MS = 800;
@@ -36,11 +26,6 @@ interface WatchEntry {
   orderPath: string;
 }
 
-interface FileStatCache {
-  atimeMs: number;
-  mtimeMs: number;
-}
-
 interface PendingUnlink {
   fromPath: string;
   fileName: string;
@@ -48,52 +33,10 @@ interface PendingUnlink {
   isDesigner: boolean;
 }
 
-const accessCache = new Map<string, FileStatCache>();
 const watchEntries = new Map<string, WatchEntry>();
 const watchers = new Map<string, FSWatcher>();
 const pendingUnlinks = new Map<string, PendingUnlink>();
 const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const copyAccessBatchers = new Map<string, CopyAccessBatcher>();
-let lastClipboardSig = "";
-let lastClipboardAt = 0;
-
-class CopyAccessBatcher {
-  private pending: AgentEventPayload[] = [];
-  private timer: ReturnType<typeof setTimeout> | null = null;
-
-  constructor(private readonly flushFn: (events: AgentEventPayload[]) => Promise<void>) {}
-
-  push(event: AgentEventPayload) {
-    this.pending.push(event);
-    if (!this.timer) {
-      this.timer = setTimeout(() => void this.flush(), COPY_BATCH_FLUSH_MS);
-    }
-  }
-
-  async flushNow() {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = null;
-    }
-    await this.flush();
-  }
-
-  private async flush() {
-    this.timer = null;
-    const batch = this.pending;
-    this.pending = [];
-    if (batch.length > 0) await this.flushFn(batch);
-  }
-}
-
-function getCopyBatcher(entry: WatchEntry): CopyAccessBatcher {
-  let batcher = copyAccessBatchers.get(entry.orderId);
-  if (!batcher) {
-    batcher = new CopyAccessBatcher(async (events) => postEvents(events));
-    copyAccessBatchers.set(entry.orderId, batcher);
-  }
-  return batcher;
-}
 
 function pendingKey(orderId: string, fileName: string): string {
   return `${orderId}:${fileName.toLowerCase()}`;
@@ -104,17 +47,11 @@ function isImageFile(fileName: string): boolean {
   return IMAGE_EXTENSIONS.has(ext);
 }
 
-function isWorkflowFile(filePath: string, orderPath: string): boolean {
-  const rel = path.relative(normalizeOrderPath(orderPath), normalizeOrderPath(filePath)).split(path.sep);
-  if (rel.length < 2) return false;
-  const root = rel[0] ?? "";
-  return isDesignerRootFolder(root) || isQcRootFolder(root);
-}
-
 async function postEvents(events: AgentEventPayload[]) {
-  if (events.length === 0) return;
+  if (events.length === 0) return true;
+  const ingestUrl = `${API_URL}/api/events/ingest`;
   try {
-    const res = await fetch(`${API_URL}/api/events/ingest`, {
+    const res = await fetch(ingestUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -122,9 +59,15 @@ async function postEvents(events: AgentEventPayload[]) {
       },
       body: JSON.stringify({ events }),
     });
-    if (!res.ok) console.error("Ingest failed:", await res.text());
+    const responseText = await res.text();
+    if (!res.ok) {
+      console.error("Ingest failed:", responseText);
+      return false;
+    }
+    return true;
   } catch (e) {
     console.error("Ingest error:", e);
+    return false;
   }
 }
 
@@ -147,15 +90,6 @@ function clearPendingUnlink(key: string) {
     pendingTimers.delete(key);
   }
   pendingUnlinks.delete(key);
-}
-
-async function primeAccessCache(filePath: string) {
-  try {
-    const stat = await fs.stat(filePath);
-    accessCache.set(filePath, { atimeMs: stat.atimeMs, mtimeMs: stat.mtimeMs });
-  } catch {
-    accessCache.delete(filePath);
-  }
 }
 
 function postFileCreated(entry: WatchEntry, filePath: string, fileName: string) {
@@ -182,83 +116,11 @@ function postFileMoved(entry: WatchEntry, fromPath: string, toPath: string, file
   ]);
 }
 
-function postFileAccess(
-  entry: WatchEntry,
-  filePath: string,
-  fileName: string,
-  accessKind: FileAccessKind
-) {
-  if (!isImageFile(fileName)) return;
-  postEvents([
-    makeEvent(entry, {
-      eventType: "file_access_changed",
-      filePath,
-      fileName,
-      accessKind,
-    }),
-  ]);
-}
-
-/** Stat-based copy vs modify; returns event to post (caller batches multi-file copies). */
-function evaluateDesignerFileAccess(
-  entry: WatchEntry,
-  filePath: string,
-  fileName: string,
-  stat: { atimeMs: number; mtimeMs: number }
-): AgentEventPayload | null {
-  const prev = accessCache.get(filePath);
-  let event: AgentEventPayload | null = null;
-
-  if (prev) {
-    if (detectDesignerCopyRead(prev, stat.atimeMs, stat.mtimeMs)) {
-      event = makeEvent(entry, {
-        eventType: "file_access_changed",
-        filePath,
-        fileName,
-        accessKind: "read",
-      });
-    } else if (detectDesignerModify(prev, stat.atimeMs, stat.mtimeMs)) {
-      event = makeEvent(entry, {
-        eventType: "file_access_changed",
-        filePath,
-        fileName,
-        accessKind: "modify",
-      });
-    }
-  }
-
-  accessCache.set(filePath, { atimeMs: stat.atimeMs, mtimeMs: stat.mtimeMs });
-  return event;
-}
-
-async function evaluateDesignerFileAccessFromPath(
-  entry: WatchEntry,
-  filePath: string,
-  fileName: string
-): Promise<AgentEventPayload | null> {
-  try {
-    const stat = await fs.stat(filePath);
-    return evaluateDesignerFileAccess(entry, filePath, fileName, stat);
-  } catch {
-    accessCache.delete(filePath);
-    return null;
-  }
-}
-
-function queueDesignerAccessEvent(entry: WatchEntry, event: AgentEventPayload) {
-  if (event.accessKind === "read") {
-    getCopyBatcher(entry).push(event);
-    return;
-  }
-  void postEvents([event]);
-}
-
 function flushPendingUnlink(entry: WatchEntry, key: string) {
   const pending = pendingUnlinks.get(key);
   if (!pending || pending.orderId !== entry.orderId) return;
 
   clearPendingUnlink(key);
-  accessCache.delete(pending.fromPath);
 
   if (pending.isDesigner) {
     postEvents([
@@ -307,18 +169,8 @@ function tryPairMove(entry: WatchEntry, filePath: string, fileName: string): boo
   if (!pending || pending.orderId !== entry.orderId) return false;
 
   clearPendingUnlink(key);
-  accessCache.delete(pending.fromPath);
   postFileMoved(entry, pending.fromPath, filePath, fileName);
   return true;
-}
-
-function detectQcAccessKind(prev: FileStatCache | undefined, atimeMs: number, mtimeMs: number): FileAccessKind | null {
-  if (!prev) return null;
-  const atimeUp = atimeMs > prev.atimeMs + 500;
-  const mtimeUp = mtimeMs > prev.mtimeMs + 500;
-  if (atimeUp) return "read";
-  if (mtimeUp) return "modify";
-  return null;
 }
 
 async function walkDesignerImages(dir: string): Promise<string[]> {
@@ -359,7 +211,6 @@ async function reconcileDesignerFolders(entry: WatchEntry) {
     for (const filePath of files) {
       const fileName = path.basename(filePath);
       postFileCreated(entry, filePath, fileName);
-      await primeAccessCache(filePath);
     }
   }
 }
@@ -433,27 +284,7 @@ function startWatch(entry: WatchEntry) {
     if (!isImageFile(fileName)) return;
     if (!isUnderOrderTree(orderPath, filePath)) return;
     if (tryPairMove(entry, filePath, fileName)) return;
-
-    void (async () => {
-      if (isDesignerFilePath(filePath, orderPath)) {
-        await primeAccessCache(filePath);
-      }
-      postFileCreated(entry, filePath, fileName);
-    })();
-  });
-
-  watcher.on("change", (filePath) => {
-    const fileName = path.basename(filePath);
-    if (!isImageFile(fileName)) return;
-    if (isDesignerFilePath(filePath, orderPath)) {
-      void (async () => {
-        const event = await evaluateDesignerFileAccessFromPath(entry, filePath, fileName);
-        if (event) queueDesignerAccessEvent(entry, event);
-      })();
-      return;
-    }
-    if (!isWorkflowFile(filePath, orderPath)) return;
-    postFileAccess(entry, filePath, fileName, "modify");
+    postFileCreated(entry, filePath, fileName);
   });
 
   watcher.on("unlink", (filePath) => {
@@ -465,121 +296,6 @@ function startWatch(entry: WatchEntry) {
 
   watchers.set(entry.orderId, watcher);
   void reconcileDesignerFolders(entry);
-}
-
-async function pollDesignerAccessTimes() {
-  for (const entry of watchEntries.values()) {
-    await walkDesignerForAccess(entry);
-  }
-}
-
-async function pollQcAccessTimes() {
-  for (const entry of watchEntries.values()) {
-    await walkQcForAccess(entry);
-  }
-}
-
-async function walkDesignerForAccess(entry: WatchEntry) {
-  const orderPath = normalizeOrderPath(entry.orderPath);
-  let rootEntries;
-  try {
-    rootEntries = await fs.readdir(orderPath, { withFileTypes: true });
-  } catch {
-    return;
-  }
-
-  const copyBatch: AgentEventPayload[] = [];
-
-  for (const e of rootEntries) {
-    if (!e.isDirectory() || !isDesignerRootFolder(e.name)) continue;
-    const designerDir = path.join(orderPath, e.name);
-    const files = await walkDesignerImages(designerDir);
-    for (const filePath of files) {
-      const fileName = path.basename(filePath);
-      const event = await evaluateDesignerFileAccessFromPath(entry, filePath, fileName);
-      if (event?.accessKind === "read") copyBatch.push(event);
-      else if (event) void postEvents([event]);
-    }
-  }
-
-  if (copyBatch.length > 0) {
-    await postEvents(copyBatch);
-  }
-}
-
-async function walkQcForAccess(entry: WatchEntry) {
-  const orderPath = normalizeOrderPath(entry.orderPath);
-
-  async function walk(dir: string) {
-    let entries;
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        await walk(full);
-      } else if (e.isFile() && isImageFile(e.name)) {
-        if (!isWorkflowFile(full, orderPath)) continue;
-        const root = path
-          .relative(orderPath, full)
-          .split(path.sep)
-          .filter(Boolean)[0];
-        if (!root || !isQcRootFolder(root)) continue;
-        try {
-          const stat = await fs.stat(full);
-          const key = full;
-          const prev = accessCache.get(key);
-          const kind = detectQcAccessKind(prev, stat.atimeMs, stat.mtimeMs);
-          if (kind) {
-            await postEvents([
-              makeEvent(entry, {
-                eventType: "file_access_changed",
-                filePath: full,
-                fileName: e.name,
-                lastAccessTime: new Date(Math.max(stat.atimeMs, stat.mtimeMs)).toISOString(),
-                accessKind: kind,
-              }),
-            ]);
-          }
-          accessCache.set(key, { atimeMs: stat.atimeMs, mtimeMs: stat.mtimeMs });
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-
-  await walk(orderPath);
-}
-
-async function pollClipboardForDesignerCopies() {
-  if (!IS_WINDOWS || watchEntries.size === 0) return;
-
-  const paths = await readClipboardFileDropPaths();
-  if (paths.length === 0) {
-    lastClipboardSig = "";
-    return;
-  }
-
-  const sig = clipboardFileSetSignature(paths);
-  const now = Date.now();
-  if (sig === lastClipboardSig && now - lastClipboardAt < CLIPBOARD_RETRIGGER_MS) return;
-
-  const events = buildDesignerCopyReadEvents(paths, watchEntries.values(), isDesignerFilePath, makeEvent);
-  if (events.length === 0) return;
-
-  lastClipboardSig = sig;
-  lastClipboardAt = now;
-
-  for (const batcher of copyAccessBatchers.values()) {
-    await batcher.flushNow();
-  }
-
-  console.log(`Clipboard copy: ${events.length} designer file(s)`);
-  await postEvents(events);
 }
 
 async function reconcileAllOrders() {
@@ -597,12 +313,8 @@ async function reconcileAllOrders() {
 console.log("Production Tracker Watch Agent");
 console.log("API:", API_URL);
 console.log("Windows polling:", IS_WINDOWS);
-console.log("Designer copy poll:", DESIGNER_ACCESS_POLL_MS, "ms");
-if (IS_WINDOWS) console.log("Clipboard copy poll:", CLIPBOARD_POLL_MS, "ms");
+console.log("Workflow detection: folder events + reconciliation");
 
 syncWatches();
 setInterval(syncWatches, SYNC_MS);
-setInterval(pollDesignerAccessTimes, DESIGNER_ACCESS_POLL_MS);
-if (IS_WINDOWS) setInterval(() => void pollClipboardForDesignerCopies(), CLIPBOARD_POLL_MS);
-setInterval(pollQcAccessTimes, QC_ACCESS_POLL_MS);
 setInterval(reconcileAllOrders, RECONCILE_MS);

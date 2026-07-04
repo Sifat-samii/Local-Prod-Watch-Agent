@@ -18,6 +18,7 @@ export type RecordFileRevertInput = {
   baseName: string;
   revertedByDesigner: string | null;
   previousStatus: string;
+  revertType?: "designer" | "qc";
   filePath: string;
   fromPath?: string | null;
   occurredAt: Date;
@@ -37,6 +38,7 @@ export async function recordFileRevert(input: RecordFileRevertInput) {
       baseName: input.baseName,
       revertedByDesigner: input.revertedByDesigner,
       previousStatus: input.previousStatus,
+      revertType: input.revertType ?? "designer",
       filePath: input.filePath,
       fromPath: input.fromPath ?? null,
       occurredAt: input.occurredAt,
@@ -56,6 +58,7 @@ export async function recordFileRevert(input: RecordFileRevertInput) {
       metadata: JSON.stringify({
         revertedByDesigner: input.revertedByDesigner,
         previousStatus: input.previousStatus,
+        revertType: input.revertType ?? "designer",
         baseName: input.baseName,
       }),
       occurredAt: input.occurredAt,

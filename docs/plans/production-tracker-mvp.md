@@ -1,141 +1,79 @@
 ---
 name: Production Tracker MVP
-overview: "On-prem production tracker for 150+ image-editing designers. Node watch-agent monitors order folders on a pasted local path (E:/D: for MVP), tracks files through claimed→in_progress→need_qc→in_qc→qc_in_progress→completed, cross-checks manually assigned vs auto-discovered designers, evaluates hourly performance via 55/70 rules, and serves Shift Incharge + Admin dashboards."
+overview: "On-prem production tracker for image-editing teams. Node watch-agent monitors registered order folders, tracks files through not_started->in_progress->need_qc->qc_in_progress->completed, handles corrections/reverts/wrong-folder flags, applies client/category target edit times, and serves Shift Incharge + Admin dashboards."
 status: mostly_complete
-last_updated: 2026-06-30
-todos:
-  - id: scaffold
-    content: "Scaffold pnpm monorepo: apps/web (Next.js), apps/watch-agent (Node), packages/shared-types, Prisma + SQLite"
-    status: completed
-  - id: schema-seed
-    content: "Prisma schema + seed: 3 shifts, 2 admin, 6 shift incharge; order_assigned_designers; frozen inventory"
-    status: completed
-  - id: watch-agent
-    content: "Node Agent: chokidar FSW, access-time poll 5s, D:/E:/F: work drive watch, reconciliation 10s, move-pairing"
-    status: completed
-  - id: state-engine
-    content: "State machine, matching rules, QC at order root, assignment flags, RTD count validation, revert log"
-    status: completed
-  - id: reconciliation
-    content: "Disk↔DB reconcile: order-reconcile.ts, API route, agent timer, production page on load"
-    status: completed
-  - id: performance
-    content: "Hourly evaluator: 55/70 rules, per-file arrows, error_file_name excluded"
-    status: completed
-  - id: shift-incharge-ui
-    content: "Production control + shift dashboard, SSE, reconcile on load"
-    status: mostly_complete
-    notes: "Hourly report UI missing on shift incharge side"
-  - id: admin-dashboards
-    content: "Admin: orders, employees, shifts (hourly view-only), SSE"
-    status: completed
-  - id: auth
-    content: "Username/password auth, route guards"
-    status: completed
-  - id: qa
-    content: "Unit + integration tests: matcher, transitions, hourly, reconciliation"
-    status: completed
-  - id: complex-edit-ui
-    content: "Complex Edit checkbox on shift incharge hourly view"
-    status: pending
-  - id: revert-review
-    content: "API + UI to mark FileRevertLog entries as reviewed"
-    status: pending
-  - id: csv-import
-    content: "Post-MVP: CSV employee upload page"
-    status: pending
-  - id: agent-tests
-    content: "Unit tests for watch-agent event generation"
-    status: pending
+last_updated: 2026-07-04
 isProject: true
 ---
 
-# Production Workflow Tracker — MVP Plan (Repo Copy)
+# Production Workflow Tracker MVP Plan
 
-> **Canonical spec for agents.** See also [IMPLEMENTATION-STATUS.md](../IMPLEMENTATION-STATUS.md) for current build state.
-
-## Confirmed decisions
+## Confirmed Decisions
 
 | Topic | Decision |
 |-------|----------|
-| Order path | Shift Incharge paste-registers full folder path; drive letter from path |
+| Order path | Shift Incharge paste-registers full folder path on the Orders page |
 | Scan depth | Recursive, unlimited depth |
-| Order folder layout | Designer + QC folders at **order root**; QC sibling to Need QC |
-| Duplicate order names | Never |
-| Deployment | On-prem; MVP on local PC (E: or D:); office server later |
-| Shifts | Morning **07:00–15:00**, Evening **15:00–23:00**, Night **23:00–07:00** |
-| Current shift | Server local time |
-| Designer assignment | Manual names at initiation + auto-discover from folders; cross-check |
-| Performance rule | **55/70 rule only** |
-| Initial inventory | **Frozen snapshot** at registration |
-| `error_file_name` | Flag only — excluded from hourly performance |
-| Auth | 2 admin + 6 shift incharge; password `password` |
+| Order folder layout | Designer folders at order root; QC folders inside `_Need_QC` |
+| Designer assignment | Manual assignment from real employee data plus folder validation |
+| QC assignment | Manual assignment from real employee data; QC folders created under `_Need_QC` |
+| Initial inventory | Captured at registration; newly added root images are supported and counted |
+| Designer start | File enters `{Name}_{ID}` designer folder -> `in_progress` |
+| QC start | File enters `_Need_QC/{Name}_{ID}_QC` -> `qc_in_progress` |
+| Target edit time | Client/category master data supplies target minutes per image |
+| Performance rule | Rolling 5-minute development buckets against target/order average edit time |
+| Auth | Real employee-backed admin and shift-incharge users plus compatibility logins |
 
-## Implementation deviations from original plan
+## Implementation Deviations From Original Plan
 
 | Planned | Built |
 |---------|-------|
-| .NET 8 Windows Service | Node.js + chokidar (`apps/watch-agent`) |
-| PostgreSQL | SQLite (Prisma) |
-| AccessTimePoller 30s | 5s poll + work-drive monitoring |
+| .NET 8 Windows Service | Node.js + chokidar watch agent |
+| PostgreSQL | SQLite via Prisma |
+| AccessTimePoller/local open detection as primary work detector | Folder events and reconciliation drive the active workflow |
 | Agent offline SQLite queue | Direct HTTP to API |
 | shadcn/ui | Custom Tailwind components |
+| Single Production Control page | Separate Live Workflow and Orders pages |
 
-## Order folder structure
+## File State Machine
 
-```
-FN_Summer_2026/
-├── (raw images in root/subfolders)
-├── Asif_2312/
-├── Need_QC/
-├── Zubair_1522_QC/
-└── Ready to Deliver/
+```text
+not_started -> in_progress -> need_qc -> qc_in_progress -> completed
+                                      \-> need_correction -> in_progress
 ```
 
-## File state machine
+Removed/renamed active states:
 
-**Designer:** `not_started` → `claimed` → `in_progress` → `need_qc`  
-**QC:** `in_qc` → `qc_in_progress` → `completed`  
-**Flags:** `error_file_name`, `critical_error`, `unknown_folder`, `unassigned_worker`, `invalid_assignment_format`, `count_mismatch`
+- `claimed` is now `in_progress`.
+- `in_qc` is now `qc_in_progress`.
 
-## Hourly performance (55/70)
+## MVP Exit Test
 
-| Priority | Condition | Status |
-|----------|-----------|--------|
-| 1 | `total_avg < 55` | Slow |
-| 2 | `total_in_progress < 55` | Slow |
-| 3 | `total_in_progress > 70` | Pro-active |
-| 4 | else | Active |
+1. Register an order from `/shift-incharge/orders`.
+2. Select client/category and confirm target average time.
+3. Assign designers and QC.
+4. Move files into designer folders and verify `in_progress`.
+5. Paste edited files into Need QC and verify `need_qc`.
+6. Move files into QC folders under Need QC and verify `qc_in_progress`.
+7. Put a QC In Progress file into Need Correction and verify `need_correction`.
+8. Move a correction back to designer folder and verify `in_progress`.
+9. Paste final files into _Done and verify `completed`.
+10. Complete all files and verify order status `ready_to_deliver`.
+11. Verify wrong-folder flags, newly-added flags, target-time flags, logs, performance reporting, and live SSE refresh.
 
-## UI routes
+## Remaining Work
 
-| Dashboard | Route | Role |
-|-----------|-------|------|
-| Production Control | `/shift-incharge/production` | shift_incharge |
-| Shift Dashboard | `/shift-incharge/shift` | shift_incharge |
-| Orders Analysis | `/admin/orders` | admin |
-| Employee Performance | `/admin/employees` | admin |
-| Shift Overview (hourly) | `/admin/shifts` | admin |
+1. Watch-agent unit tests.
+2. React/UI smoke tests.
+3. Database-backed weekly shift roster import.
+4. Optional UI/API for uploading target-time CSV beyond seed-time import.
+5. Production deployment hardening.
+6. Optional PostgreSQL migration if production scale requires it.
+7. Cleanup/migration plan for legacy local-file-open columns.
 
-## Remaining work
+## Related Docs
 
-1. Shift incharge hourly report page (backend ready)
-2. Complex Edit UI (PATCH API ready)
-3. Revert log review workflow
-4. CSV employee import (post-MVP)
-5. Watch-agent tests
-6. Production hardening (auth on watch list GET, PostgreSQL if needed)
-
-## Success criteria (MVP exit test)
-
-Register order on `E:\...`, assign designers, simulate full file journey including QC at order root, verify states/tags/durations, assignment flags, hourly Slow/Active/Pro-active, progress bar, Ready to Deliver count match, dashboards live via SSE.
-
-**Status:** Core exit test passable today. UI polish items above remain.
-
-## Related docs
-
-- [WORKFLOW.md](../WORKFLOW.md) — detailed business rules
-- [ARCHITECTURE.md](../ARCHITECTURE.md) — technical design
-- [AUDIT-GUIDE.md](../AUDIT-GUIDE.md) — verification steps
-- [AGENTS.md](../../AGENTS.md) — agent onboarding
-
+- [WORKFLOW.md](../WORKFLOW.md)
+- [ARCHITECTURE.md](../ARCHITECTURE.md)
+- [AUDIT-GUIDE.md](../AUDIT-GUIDE.md)
+- [IMPLEMENTATION-STATUS.md](../IMPLEMENTATION-STATUS.md)

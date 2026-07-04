@@ -1,92 +1,99 @@
 # Implementation Status
 
-Last updated: 2026-06-30. Use this to avoid re-auditing what already exists.
+Last updated: 2026-07-04.
 
-## Stack (as built vs original plan)
+## Stack
 
-| Original plan | Built | Notes |
-|---------------|-------|-------|
-| .NET 8 Windows Service watch agent | **Node.js + chokidar** | `apps/watch-agent` — intentional MVP pivot |
-| PostgreSQL | **SQLite** | Prisma `provider = "sqlite"` — fine for local MVP |
-| shadcn/ui | Tailwind + custom `ui.tsx` | Functional, not full shadcn |
-| Agent offline SQLite queue | **Not implemented** | Agent posts directly; no local queue |
+| Area | Built |
+|------|-------|
+| Web app | Next.js 15 |
+| Watch agent | Node.js + chokidar |
+| Database | SQLite via Prisma |
+| ORM | Prisma |
+| UI | Tailwind + custom components |
+| Monorepo | pnpm workspaces |
 
-## Feature checklist
+## Current Workflow
 
-| Feature | Status | Location / notes |
-|---------|--------|------------------|
-| pnpm monorepo scaffold | **Done** | Root `package.json`, `apps/*`, `packages/shared-types` |
-| Prisma schema + seed | **Done** | 3 shifts, 2 admin, 6 shift incharge |
-| Username/password auth | **Done** | `auth.ts`, `middleware.ts` |
-| Role-based route guards | **Done** | admin vs shift_incharge |
-| Register order (paste path) | **Done** | `POST /api/orders`, production page |
-| Pre-register folder scan | **Done** | `POST /api/orders/scan` |
-| Manual designer assignment | **Done** | On create or add to existing order |
-| Auto-discover designers | **Done** | `OrderDiscoveredDesigner`, folder create handler |
-| Assignment cross-check flags | **Done** | `unassigned_worker`, `invalid_assignment_format` |
-| Frozen inventory snapshot | **Done** | `registerOrderInventory` in state-engine |
-| Watch agent (order folders) | **Done** | chokidar + `AgentWatch` sync |
-| Work-drive copy detection | **Done** | `work-drive-paths.ts`, `file_on_work_drive` events |
-| Access-time polling | **Done** | 5s poll, `read` vs `modify`; designer reads do not start work |
-| Full state machine | **Done** | claimed → in_progress → need_qc → in_qc → qc_in_progress → completed |
-| Filename matching + flags | **Done** | `error_file_name`, `critical_error`, `count_mismatch`, `unknown_folder` |
-| File revert logging | **Done** | `FileRevertLog`, `revert-log.ts` |
-| Disk reconciliation | **Done** | `order-reconcile.ts`, agent 10s timer, API + UI on load |
-| SSE realtime dashboards | **Done** | `/api/sse`, instant/deferred refresh tiers |
-| Shift incharge production page | **Done** | `/shift-incharge/production` |
-| Shift incharge shift dashboard | **Done** | `/shift-incharge/shift` |
-| Admin orders dashboard | **Done** | `/admin/orders` — flags, revert log display + review action |
-| Admin employees dashboard | **Done** | `/admin/employees` |
-| Admin shifts (hourly view) | **Done** | `/admin/shifts` — view-only hourly grid |
-| Hourly 55/70 backend | **Done** | `performance.ts`, recomputed on Need QC paste |
-| Delete order | **Done** | Shift incharge, confirm dialog |
-| Remove designer from order | **Done** | Resets affected workflow items |
-| Unit tests | **Done** | `core.test.ts` |
-| Integration tests | **Done** | `workflow.integration.test.ts` (~24 cases) |
-| Shift incharge hourly report UI | **Done** | `/shift-incharge/hourly` |
-| Complex Edit checkbox UI | **Done** | Shift incharge hourly view toggles `complexEditExcused` |
-| Revert log review workflow | **Done** | Admin can mark revert logs reviewed |
-| CSV employee import | **Not started** | Post-MVP per plan |
-| Watch agent tests | **Missing** | No test script in watch-agent |
-| Agent offline queue | **Not started** | Direct HTTP only |
-| PostgreSQL migration | **Not started** | Schema is SQLite-compatible |
-| Office server / Z: deployment | **Not started** | Production order folders expected on Z:; work copies on D:/E:/F: |
+```text
+not_started -> in_progress -> need_qc -> qc_in_progress -> completed
+                                      \-> need_correction -> in_progress
+```
 
-## Recent work (in progress / just landed)
+The active workflow is folder-event based. Local file-open detection, clipboard detection, and Z: access/read detection are not used as primary workflow triggers.
 
-These modules reflect active refinement — audit here first:
+## Feature Checklist
 
-1. **order-reconcile.ts** — disk source-of-truth sync, pipeline-only scan
-2. **file-location.ts** — authoritative location when basename in multiple folders
-3. **path-utils.ts** (web) + **work-drive-paths.ts** (agent) — work-drive monitoring (duplicate logic)
-4. **revert-log.ts** + `FileRevertLog` model — designer revert audit trail
-5. **workflow-reset.ts** — extension-aware revert rules, reconcile preserves `in_progress` when file still on D:/E:/F: work drive
-6. **POST /api/orders/reconcile** — manual reconcile endpoint
-7. Production page calls reconcile on load and after mutations
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Register order | Done | Orders page contains New Order form |
+| Live Workflow | Done | Separate `/shift-incharge/production` page |
+| Registered order management | Done | Separate `/shift-incharge/orders` page |
+| Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_Done` |
+| Assign designers | Done | Creates/removes designer folders |
+| Assign QC | Done | Creates/removes QC folders inside `_Need_QC` |
+| Manual matching QC folder discovery | Done | Valid manually-created QC folders are accepted by folder naming rules |
+| Watch order folders | Done | `apps/watch-agent` polls active watches and posts events |
+| Designer state | Done | Designer folder entry -> `in_progress` |
+| Need QC state | Done | Basename match, edit duration recorded |
+| QC In Progress state | Done | QC folder entry -> `qc_in_progress` |
+| Need Correction state | Done | Only current `qc_in_progress` files can become `need_correction` |
+| Completed state | Done | _Done full filename match |
+| Wrong folder secondary status | Done | Invalid destination keeps primary status and adds `wrong_folder` |
+| Newly added files | Done | Root additions after registration become `not_started`, get `newly_added`, and increment total count |
+| Revert/correction logs | Done | Order cards show Revert Log and Correction Log |
+| Reconciliation | Done | Maps disk location to active status |
+| Realtime UI | Done | SSE refresh |
+| Real employees | Done | Seeded from `employee-directory.ts` |
+| Client/category target times | Done | Seeded from CSV into `client_category_target_times` |
+| Hourly performance | Done | 8 rolling 5-minute buckets comparing edit time to target/order average |
+| Watch-agent tests | Missing | No dedicated test suite |
+| UI rendering tests | Missing | No Playwright/React tests |
 
-## Known gaps & risks
+## Active Status Values
 
-| Issue | Severity | Detail |
-|-------|----------|--------|
-| Duplicate D:/E:/F: work drive logic | Low | `path-utils.ts` vs `work-drive-paths.ts` — keep in sync |
-| Integration tests mutate SQLite | Low | Run `db:seed` before tests; not isolated per test |
-| No root `typecheck` script | Low | Use `pnpm build` for TS check |
+```text
+not_started
+in_progress
+need_qc
+need_correction
+error_file_name
+qc_in_progress
+completed
+critical_error
+```
 
-## Suggested next tasks (priority order)
+Secondary/flag-like values shown in UI include:
 
-1. Consolidate work-drive path helpers (shared package or single module)
-2. Watch-agent unit tests for move-pairing and event payload shape
-3. CSV employee import page (post-MVP)
-4. Production deployment pass on office server / Z: drive
+```text
+wrong_folder
+newly_added
+missing_target_time
+qc_revert
+correction x N
+```
 
-## Verification commands
+## Data Notes
+
+- `claimedAt` remains as a legacy/internal timestamp, set with `inProgressAt` during designer-folder entry.
+- `inQcAt` remains as a legacy/internal timestamp; active QC status uses `qcInProgressAt`.
+- Local-open fields remain in `WorkflowItem` but are inactive.
+- Weekly shift labels in the Orders selector are currently backed by `weekly-shift-roster.ts`.
+- Client/category target time is backed by `ClientCategoryTargetTime` with unique normalized client/category keys.
+
+## Refactor Review
+
+No implementation-code refactor was performed in the documentation pass dated 2026-07-04 because the explicit instruction was to update Markdown only and not change code. Current refactor opportunities:
+
+1. Extract shared Order UI selector components from `/shift-incharge/orders/page.tsx`.
+2. Move weekly shift roster from static frontend helper into a DB-backed import flow.
+3. Remove or migrate legacy local-file-open columns after confirming no reports depend on them.
+4. Add watch-agent unit tests and UI smoke tests.
+
+## Verification Commands
 
 ```bash
-pnpm db:push && pnpm db:seed
 pnpm test
 pnpm lint
 pnpm build
 ```
-
-Integration tests require seeded DB and write to `apps/web/dev.db`.
-

@@ -1,14 +1,13 @@
 export const IMAGE_EXTENSIONS = new Set([
-  "jpg", "jpeg", "png", "tif", "tiff", "psd", "webp", "bmp", "gif",
+  "jpg", "jpeg", "png", "tif", "tiff", "psd", "psb", "webp", "bmp", "gif",
 ]);
 
 export type WorkflowStatus =
   | "not_started"
-  | "claimed"
   | "in_progress"
   | "need_qc"
+  | "need_correction"
   | "error_file_name"
-  | "in_qc"
   | "qc_in_progress"
   | "completed"
   | "critical_error";
@@ -27,6 +26,7 @@ export type FolderType =
   | "designer"
   | "qc"
   | "need_qc"
+  | "need_correction"
   | "ready_to_deliver"
   | "unknown";
 
@@ -40,25 +40,28 @@ export type AgentEventType =
   | "file_created"
   | "file_deleted"
   | "file_moved"
-  | "file_access_changed"
   | "file_removed_from_designer"
   | "reconciliation";
 
-/** read = copy/off-order access; modify = saved in place (does not start work). */
-export type FileAccessKind = "read" | "modify";
-
 export interface AgentEventPayload {
-  orderId: string;
-  orderPath: string;
+  eventId?: string;
+  orderId?: string;
+  orderPath?: string;
   eventType: AgentEventType;
   filePath: string;
   fileName: string;
+  workflowItemId?: string;
+  employeeId?: string;
+  designerId?: string;
+  sourcePath?: string;
   fromPath?: string;
   toPath?: string;
+  fileSize?: number;
+  workstationName?: string;
+  windowsUsername?: string;
+  detectedAt?: string;
   folderName?: string;
   occurredAt: string;
-  lastAccessTime?: string;
-  accessKind?: FileAccessKind;
 }
 
 export interface ScanFileEntry {

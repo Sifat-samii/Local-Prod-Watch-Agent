@@ -1,161 +1,152 @@
 # Workflow & Business Rules
 
-## Physical workflow (designers do not use the app)
+## Physical Workflow
 
-1. Customer Success drops an order folder on the Z: production server (raw images + instructions, any subfolder depth).
-2. **Shift Incharge** paste-registers the full folder path and **Push to Production** — tracking starts then.
-3. Designers **cut** raw images into `{Name}_{ID}` folders at the **order root** (e.g. `Asif_2312`).
-4. Raw files **remain** in the designer folder as backup.
-5. Designer **copies** a file out of their designer folder → status `in_progress` (detected when the file is read/copied from the designer folder, or cut out of it).
-6. Designer **pastes a new edited file** into `Need QC` → basename match (extension may differ) → `need_qc` → edit duration recorded.
-7. QC **cuts** from `Need QC` into `{Name}_{ID}_QC` at **order root** (sibling to Need QC, not inside it).
-8. QC copies locally → `qc_in_progress`.
-9. QC **pastes final file** into `Ready to Deliver` → full filename match → `completed`.
+1. Customer Success or production staff prepares an order folder on the production drive.
+2. Shift Incharge opens **Orders** (`/shift-incharge/orders`), registers the folder, selects client/category target time, assigns designers/QC, and pushes the order to production.
+3. The app creates `_Need_QC`, `_Need_Correction`, and `_Done`.
+4. Assigned designer folders use `Name_ID`.
+5. Assigned QC folders use `Name_ID_QC` and are created inside `_Need_QC`.
+6. Designers move/copy raw images into designer folders. This starts work: `not_started` -> `in_progress`.
+7. Designers submit edited files into `_Need_QC`: `in_progress` -> `need_qc`.
+8. QC moves files into a QC folder under `_Need_QC`: `need_qc` -> `qc_in_progress`.
+9. QC can reject by moving a QC In Progress file into `_Need_Correction`: `qc_in_progress` -> `need_correction`.
+10. Corrected files return to a designer folder: `need_correction` -> `in_progress`.
+11. QC can accept by moving a QC In Progress file into `_Done`: `qc_in_progress` -> `completed`.
+12. When all workflow items are `completed`, the order becomes `ready_to_deliver`.
 
-## Order folder layout
+There is no active `claimed` status and no active `in_qc` status.
 
+## Folder Layout
+
+```text
+OrderFolder/
+├── raw images and instruction files
+├── Abul Kalam_1474/
+├── _Need_QC/
+│   └── Md. Saydul Islam_1060_QC/
+├── _Need_Correction/
+└── _Done/
 ```
-FN_Summer_2026/                    ← registered path (order root)
-├── (raw images in root/subfolders) ← inventoried at registration only
-├── Asif_2312/                      ← designer folder (order root)
-├── Need_QC/                        ← system folder (case-insensitive)
-├── Zubair_1522_QC/                 ← QC folder (order root)
-└── Ready to Deliver/               ← system folder (case-insensitive)
-```
+
+Folder name matching is case-insensitive and accepts spaces/underscores for system folders:
+
+- Designer: `Name_ID`, for example `Abul Kalam_1474`
+- QC: `Name_ID_QC`, for example `Md. Saydul Islam_1060_QC`
+- Need QC: `_Need_QC` or legacy `Need_QC` / `Need QC`
+- Need Correction: `_Need_Correction` or legacy `Need_Correction` / `Need Correction`
+- Done folder: `_Done` or legacy `Ready_to_Deliver` / `Ready to Deliver`
+
+## State Diagram
 
 ```mermaid
 stateDiagram-v2
   [*] --> not_started
-  not_started --> claimed: cut to designer folder
-  claimed --> in_progress: copy to D:/E:/F: work drive
-  in_progress --> need_qc: new file pasted in Need QC
-  need_qc --> in_qc: cut to QC folder
-  in_qc --> qc_in_progress: copy to local
-  qc_in_progress --> completed: new file in Ready to Deliver
-  need_qc --> error_file_name: basename mismatch
-  in_progress --> not_started: reverted to order root
+  not_started --> in_progress: file enters designer folder
+  in_progress --> need_qc: edited file enters _Need_QC
+  need_qc --> qc_in_progress: file enters _Need_QC/QC folder
+  qc_in_progress --> need_qc: QC revert to _Need_QC
+  qc_in_progress --> need_correction: file enters _Need_Correction
+  need_correction --> in_progress: correction returns to designer folder
+  qc_in_progress --> completed: file enters _Done
+  in_progress --> not_started: valid revert to order root
 ```
 
-## State machine detail
-
-### Designer path
+## Transition Rules
 
 | Transition | Trigger | Notes |
 |------------|---------|-------|
-| `not_started` → `claimed` | Image cut into `{Name}_{ID}` at order root | Designer tag from folder name |
-| `claimed` → `in_progress` | Matching image appears on D:/E:/F: work drive while DB item is already `claimed` | Timer starts |
-| `in_progress` → `need_qc` | **New file** pasted in Need QC | Basename match vs raw; designer tag inherited on new file |
-| `need_qc` → `error_file_name` | Paste with no basename match | Flag only; **excluded from hourly performance** |
+| `not_started` -> `in_progress` | Image appears in a designer folder | Sets `claimedAt` and `inProgressAt`; designer comes from folder name |
+| `in_progress` -> `need_qc` | Matching edited file appears in `_Need_QC` | Basename match is allowed across extension changes; edit duration is recorded |
+| `need_qc` -> `qc_in_progress` | File appears in `_Need_QC/{Name}_{ID}_QC` | QC comes from folder name; QC timer starts |
+| `qc_in_progress` -> `need_qc` | QC file returns to `_Need_QC` | Adds `qc_revert` flag and QC revert log |
+| `qc_in_progress` -> `need_correction` | QC file appears in `_Need_Correction` | Only valid from `qc_in_progress`; adds correction flag/log |
+| `need_correction` -> `in_progress` | Corrected file appears in a designer folder | Reclaim fields are updated in correction log |
+| `qc_in_progress` -> `completed` | Final file appears in `_Done` | Requires filename consistency with the QC file |
 
-### QC path
+Invalid destination moves keep the last correct primary status and add secondary `wrong_folder`. The secondary status clears when the file returns to the correct folder for the current primary status or moves to a valid next-state folder.
 
-| Transition | Trigger | Notes |
-|------------|---------|-------|
-| `need_qc` → `in_qc` | Cut into `{Name}_{ID}_QC` at order root | QC tag from folder |
-| `in_qc` → `qc_in_progress` | Access time change on QC folder file | QC timer starts |
-| `qc_in_progress` → `completed` | **New file** in Ready to Deliver | Full name+ext match; both tags inherited |
+## Matching Rules
 
-### Extension rule
+| Stage | Match Type |
+|-------|------------|
+| Designer folder | Raw basename |
+| Need QC | Basename only; extension may change |
+| QC folder | Basename plus extension consistency with Need QC |
+| Need Correction | Full filename against QC file |
+| _Done | Full filename, case-insensitive, against QC file |
 
-Same extension expected through Need QC → QC → Ready to Deliver. Mismatch → `critical_error` flag.
+Unknown or mismatched files create flags such as `error_file_name` or `critical_error`.
 
-### Reverts
+## Target Editing Time
 
-When a file returns to order root (cut from designer/QC), workflow item resets to `not_started` and a `FileRevertLog` entry is created for admin review.
+Target time is selected during order registration from `client_category_target_times`.
 
-## Matching rules
+```text
+Client Name + Image Category -> target_minutes_per_image
+```
 
-| Stage | Match type | Example |
-|-------|------------|---------|
-| Need QC paste | Basename only | `photo.jpg` raw → `photo.png` edited OK |
-| Ready to Deliver | Full filename (name + ext) | Must match QC folder file exactly (case-insensitive) |
+Rules:
 
-Folder name patterns (case-insensitive):
+- Matching is case-insensitive through normalized keys.
+- The selected category is saved on the order.
+- Workflow items save `targetEditMinutes` when the target rule exists.
+- Root-level files use the order's selected category.
+- If no target rule exists, the item receives `missing_target_time`; the system does not guess a value.
 
-- Designer: `Name_ID` — e.g. `Asif_2312`, `asif_2312`
-- QC: `Name_ID_QC` — e.g. `Zubair_1522_QC`
-- System: `Need QC` / `Need_QC`, `Ready to Deliver`
-
-## Initial inventory (frozen snapshot)
+## Inventory
 
 On Push to Production:
 
-1. Recursively scan order path for image files (jpg, jpeg, png, tif, tiff, psd, webp, bmp, gif)
-2. Exclude paths inside pipeline/system folders from raw inventory
-3. Create `WorkflowItem` per `baseName` with status `not_started`
-4. Freeze `orders.total_image_count` — never recalculated
+1. Recursively scan the order folder for image files.
+2. Exclude files already inside pipeline/system folders.
+3. Create one `WorkflowItem` per raw basename with `not_started`.
+4. Save `orders.total_image_count`.
+5. Create system and assignment folders.
 
-Progress bar: `completed` count / frozen `total_image_count`.
+After registration, if a new image is manually added to the order root:
 
-## Designer assignment (dual tracking)
+- It becomes a new `not_started` workflow item.
+- It gets a persistent `newly_added` flag.
+- It increments `total_image_count`.
 
-| Source | Table | Purpose |
-|--------|-------|---------|
-| Manual (shift incharge) | `OrderAssignedDesigner` | Who was told to work the order |
-| Auto-discovery | `OrderDiscoveredDesigner` | Folders that appeared on disk |
+Progress is always:
 
-Flags:
+```text
+completed / total_image_count
+```
 
-| Situation | Flag type |
-|-----------|-------------|
-| Activity from designer not in assigned list | `unassigned_worker` |
-| Assigned name not `{Name}_{ID}` format | `invalid_assignment_format` |
-| Ready to Deliver count ≠ frozen total | `count_mismatch` |
-| Unknown folder at order root | `unknown_folder` |
+## Reverts and Logs
 
-## Hourly performance (55/70 rule)
-
-Per designer, per **clock hour** within shift (e.g. morning: 07:00–08:00 … 14:00–15:00).
-
-Scope: files that entered `need_qc` successfully during that hour (excludes `error_file_name`).
-
-Per file:
-
-- `avg_time` = `order.avgEditMinutes`
-- `in_progress_duration` = `editDurationSeconds / 60`
-
-Aggregates: `total_avg`, `total_in_progress`.
-
-| Priority | Condition | Status |
-|----------|-----------|--------|
-| 1 | `total_avg < 55` | **Slow** |
-| 2 | `total_in_progress < 55` | **Slow** |
-| 3 | `total_in_progress > 70` | **Pro-active** |
-| 4 | else (both ≥ 55) | **Active** |
-
-**Complex Edit**: shift incharge can excuse a slow hour (`complexEditExcused` on `HourlyPerformance`) — API exists; UI pending.
-
-Per-file arrows: faster than order avg → green up; slower → red down.
-
-## Shifts
-
-| Shift | Hours (server local time) |
-|-------|---------------------------|
-| Morning | 07:00 – 15:00 |
-| Evening | 15:00 – 23:00 |
-| Night | 23:00 – 07:00 |
-
-All events tagged with `shift_id` from timestamp. Orders can span shifts; new shift incharge adds designer assignments for their shift.
+- Designer/root reverts create `FileRevertLog`.
+- QC reverts create a QC revert log and `qc_revert` flag.
+- Need Correction creates `CorrectionLog`.
+- Revert and Correction logs are visible from the Registered Orders card on the Orders page.
 
 ## Reconciliation
 
-Disk is authoritative when agent posts `reconciliation` (every 10s) or when production page loads. `order-reconcile.ts` scans pipeline locations and aligns DB state, including reverts and multi-location conflicts via `file-location.ts` priority.
+Disk is authoritative during reconciliation. Reconciliation maps physical location to allowed status transitions:
 
-## Copy-out detection (designer → in_progress)
+| Physical Location | Result |
+|-------------------|--------|
+| Order root | `not_started` or valid revert |
+| Designer folder | `in_progress` only from `not_started` or `need_correction`; otherwise `wrong_folder` |
+| Need QC | `need_qc` only from `in_progress`; `qc_in_progress` can revert here |
+| QC folder under Need QC | `qc_in_progress` only from `need_qc`; otherwise `wrong_folder` |
+| Need Correction | `need_correction` only from `qc_in_progress`; otherwise `wrong_folder` |
+| _Done | `completed` only from `qc_in_progress`; otherwise `wrong_folder` |
 
-When a **claimed** file is copied or cut out of a designer folder:
+## Agent Events
 
-| Trigger | Agent event | Result |
-|---------|-------------|--------|
-| Copy (file stays in designer folder) | `file_access_changed` with `read` (atime up, mtime stable) | `claimed` → `in_progress` |
-| Cut / move out of designer folder | `file_removed_from_designer`, `file_moved` | **No change** — stays `claimed` |
+The active workflow depends on order-folder filesystem events:
 
-Destination is not tracked — no external drive watchers.
+| Event | Result |
+|-------|--------|
+| File created/moved into designer folder | `not_started` -> `in_progress` |
+| File created/moved into Need QC | `in_progress` -> `need_qc` |
+| File created/moved into QC folder | `need_qc` -> `qc_in_progress` |
+| File created/moved into Need Correction | `qc_in_progress` -> `need_correction` |
+| File created/moved into _Done | `qc_in_progress` -> `completed` |
+| Reconciliation | Aligns DB with disk location priority |
 
-## Access detection (QC)
-
-| `accessKind` | Meaning |
-|--------------|---------|
-| `read` on QC folder file | Starts `qc_in_progress` |
-| `modify` | Saved in place on share — does **not** start work timer |
-
+Opening local files in Photos, Paint, or Photoshop is not part of the active workflow.

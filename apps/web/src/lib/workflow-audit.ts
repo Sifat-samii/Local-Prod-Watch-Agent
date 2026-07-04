@@ -1,0 +1,35 @@
+import { prisma } from "./db";
+
+export async function clearWorkflowItemFlag(
+  orderId: string,
+  workflowItemId: string,
+  flagType: string
+): Promise<boolean> {
+  const result = await prisma.fileFlag.deleteMany({
+    where: { orderId, workflowItemId, flagType },
+  });
+  return result.count > 0;
+}
+
+export async function markLatestRevertReclaimed(
+  workflowItemId: string,
+  revertType: "designer" | "qc",
+  reclaimedBy: string,
+  reclaimedAt: Date
+): Promise<boolean> {
+  const log = await prisma.fileRevertLog.findFirst({
+    where: { workflowItemId, revertType, reclaimedAt: null },
+    orderBy: { occurredAt: "desc" },
+  });
+  if (!log) return false;
+
+  await prisma.fileRevertLog.update({
+    where: { id: log.id },
+    data: {
+      reclaimedBy,
+      reclaimedAt,
+      revertDurationSeconds: Math.max(0, Math.floor((reclaimedAt.getTime() - log.occurredAt.getTime()) / 1000)),
+    },
+  });
+  return true;
+}

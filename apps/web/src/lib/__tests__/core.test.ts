@@ -1,40 +1,68 @@
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
 import { describe, expect, it } from "vitest";
 import { classifyAgentEventRefreshTier } from "@/lib/event-router";
 import type { AgentEventPayload } from "@production-tracker/shared-types";
 import {
   baseNameMatch,
   classifyRootFolder,
+  isNeedCorrectionFolder,
   isNeedQcFolder,
+  isReadyToDeliverFolder,
   isPipelineRootFolder,
   isValidAssignmentFormat,
+  isValidQcAssignmentFormat,
   parseDesignerFolder,
   parseQcFolder,
   designerKeysMatch,
 } from "@/lib/folder-utils";
 import { pickAuthoritativeFileLocation } from "@/lib/file-location";
-import { detectDesignerCopyRead, detectDesignerModify } from "../../../../watch-agent/src/copy-detect";
+import {
+  deleteDesignerFolder,
+  deleteQcFolder,
+  ensureDesignerFolders,
+  ensureQcFolders,
+  ensureSystemOrderFolders,
+} from "@/lib/designer-folders";
 import { isOutsideOrderTree } from "@/lib/path-utils";
-import { evaluateHourlyStatus, perFileArrow } from "@/lib/performance";
+import {
+  DEV_REPORT_BUCKET_COUNT,
+  DEV_REPORT_BUCKET_MINUTES,
+  evaluateEditingPaceStatus,
+  getRecentReportBuckets,
+  perFileArrow,
+} from "@/lib/performance";
+import {
+  canAssignEmployeeAs,
+  formatEmployeeAssignment,
+  resolveEmployeeAssignment,
+  type EmployeeRecord,
+} from "@/lib/employee-directory";
 
 describe("folder-utils", () => {
   it("parses designer folder", () => {
-    expect(parseDesignerFolder("Asif_2312")).toEqual({
-      name: "Asif",
-      id: "2312",
-      folderName: "Asif_2312",
-      canonicalKey: "asif_2312",
+    expect(parseDesignerFolder("Abul Kalam_1474")).toEqual({
+      name: "Abul Kalam",
+      id: "1474",
+      folderName: "Abul Kalam_1474",
+      canonicalKey: "1474",
     });
+    expect(parseDesignerFolder("Md. Shawon Khan_1036")?.folderName).toBe("Md. Shawon Khan_1036");
+    expect(parseDesignerFolder("Riaz Hossain_1429_Team Leader")?.designation).toBe("Team Leader");
   });
 
-  it("parses QC folder at order root", () => {
-    expect(parseQcFolder("Zubair_1522_QC")?.folderName).toBe("Zubair_1522_QC");
+  it("parses QC folder names", () => {
+    expect(parseQcFolder("Md. Saydul Islam_1060_QC")?.folderName).toBe("Md. Saydul Islam_1060_QC");
+    expect(parseQcFolder("Riaz Hossain_1429_Team Leader")?.designation).toBe("Team Leader");
   });
 
   it("normalizes Need QC folder names", () => {
+    expect(isNeedQcFolder("_Need_QC")).toBe(true);
     expect(isNeedQcFolder("Need_QC")).toBe(true);
     expect(isNeedQcFolder("need qc")).toBe(true);
     expect(classifyRootFolder("NEED QC")).toBe("need_qc");
-    expect(isPipelineRootFolder("Asif_2312")).toBe(true);
+    expect(isPipelineRootFolder("Abul Kalam_1474")).toBe(true);
     expect(isPipelineRootFolder("RandomFolder")).toBe(false);
   });
 
@@ -43,21 +71,63 @@ describe("folder-utils", () => {
   });
 
   it("validates assignment format", () => {
-    expect(isValidAssignmentFormat("Asif_2312")).toBe(true);
-    expect(isValidAssignmentFormat("asif_2312")).toBe(true);
-    expect(isValidAssignmentFormat("ASIF_2312")).toBe(true);
-    expect(isValidAssignmentFormat("Asif")).toBe(false);
+    expect(isValidAssignmentFormat("Abul Kalam_1474")).toBe(true);
+    expect(isValidAssignmentFormat("abul kalam_1474")).toBe(true);
+    expect(isValidAssignmentFormat("ABUL KALAM_1474")).toBe(true);
+    expect(isValidAssignmentFormat("Md. Shawon Khan_1036")).toBe(true);
+    expect(isValidAssignmentFormat("Riaz Hossain_1429_Team Leader")).toBe(true);
+    expect(isValidAssignmentFormat("Md. Saydul Islam_1060_QC")).toBe(false);
+    expect(isValidAssignmentFormat("Abul Kalam")).toBe(false);
+  });
+
+  it("validates QC assignment format", () => {
+    expect(isValidQcAssignmentFormat("Md. Saydul Islam_1060_QC")).toBe(true);
+    expect(isValidQcAssignmentFormat("md. saydul islam_1060_qc")).toBe(true);
+    expect(isValidQcAssignmentFormat("Md. Saydul Islam_1060_QC")).toBe(true);
+    expect(isValidQcAssignmentFormat("Riaz Hossain_1429_Team Leader")).toBe(true);
+    expect(isValidQcAssignmentFormat("Md Asif Babu_1473")).toBe(false);
   });
 
   it("matches designer name and ID case-insensitively", () => {
-    expect(designerKeysMatch("Asif_2312", "asif_2312")).toBe(true);
-    expect(designerKeysMatch("ASIF_2312", "Asif_2312")).toBe(true);
-    expect(designerKeysMatch("Asif_2312", "Asif_9999")).toBe(false);
+    expect(designerKeysMatch("Abul Kalam_1474", "abul kalam_1474")).toBe(true);
+    expect(designerKeysMatch("ABUL KALAM_1474", "Abul Kalam_1474")).toBe(true);
+    expect(designerKeysMatch("Abul Kalam_1474", "Abul Kalam_9999")).toBe(false);
   });
 
   it("parses designer folder regardless of letter casing", () => {
-    expect(parseDesignerFolder("asif_2312")?.canonicalKey).toBe("asif_2312");
-    expect(parseDesignerFolder("ASIF_2312")?.name).toBe("ASIF");
+    expect(parseDesignerFolder("abul kalam_1474")?.canonicalKey).toBe("1474");
+    expect(parseDesignerFolder("ABUL KALAM_1474")?.name).toBe("ABUL KALAM");
+  });
+});
+
+describe("employee-directory", () => {
+  const employees: EmployeeRecord[] = [
+    { name: "Abul Kalam", employeeId: "1474", designation: "Jr. Graphic Designer" },
+    { name: "Md. Saydul Islam", employeeId: "1060", designation: "QC" },
+    { name: "Riaz Hossain", employeeId: "1429", designation: "Team Leader" },
+  ];
+
+  it("formats assignment labels by role and designation", () => {
+    expect(formatEmployeeAssignment(employees[0], "designer")).toBe("Abul Kalam_1474");
+    expect(formatEmployeeAssignment(employees[1], "qc")).toBe("Md. Saydul Islam_1060_QC");
+    expect(formatEmployeeAssignment(employees[2], "designer")).toBe("Riaz Hossain_1429_Team Leader");
+    expect(formatEmployeeAssignment(employees[2], "qc")).toBe("Riaz Hossain_1429_Team Leader");
+  });
+
+  it("enforces role eligibility", () => {
+    expect(canAssignEmployeeAs(employees[0], "designer")).toBe(true);
+    expect(canAssignEmployeeAs(employees[0], "qc")).toBe(false);
+    expect(canAssignEmployeeAs(employees[1], "designer")).toBe(false);
+    expect(canAssignEmployeeAs(employees[1], "qc")).toBe(true);
+    expect(canAssignEmployeeAs(employees[2], "designer")).toBe(true);
+    expect(canAssignEmployeeAs(employees[2], "qc")).toBe(true);
+  });
+
+  it("resolves exact IDs and labels to canonical assignment names", () => {
+    expect(resolveEmployeeAssignment(employees, "1474", "designer")).toBe("Abul Kalam_1474");
+    expect(resolveEmployeeAssignment(employees, "md saydul islam_1060_qc", "qc")).toBe("Md. Saydul Islam_1060_QC");
+    expect(resolveEmployeeAssignment(employees, "1429", "qc")).toBe("Riaz Hossain_1429_Team Leader");
+    expect(resolveEmployeeAssignment(employees, "1060", "designer")).toBeNull();
   });
 });
 
@@ -65,7 +135,7 @@ describe("file-location", () => {
   it("prefers designer over order root when basename exists in both", () => {
     const picked = pickAuthoritativeFileLocation([
       { kind: "root", path: "photo.jpg" },
-      { kind: "designer", path: "Asif_2312/photo.psd" },
+      { kind: "designer", path: "Abul Kalam_1474/photo.psd" },
     ]);
     expect(picked?.kind).toBe("designer");
   });
@@ -73,10 +143,18 @@ describe("file-location", () => {
   it("prefers need_qc over designer and root", () => {
     const picked = pickAuthoritativeFileLocation([
       { kind: "root", path: "a.jpg" },
-      { kind: "designer", path: "Asif_2312/a.psd" },
-      { kind: "need_qc", path: "Need_QC/a.png" },
+      { kind: "designer", path: "Abul Kalam_1474/a.psd" },
+      { kind: "need_qc", path: "_Need_QC/a.png" },
     ]);
     expect(picked?.kind).toBe("need_qc");
+  });
+
+  it("prefers need_correction over qc when both copies exist", () => {
+    const picked = pickAuthoritativeFileLocation([
+      { kind: "qc", path: "_Need_QC/Md. Saydul Islam_1060_QC/a.png" },
+      { kind: "need_correction", path: "_Need_Correction/a.png" },
+    ]);
+    expect(picked?.kind).toBe("need_correction");
   });
 
   it("uses order root when it is the only copy", () => {
@@ -86,40 +164,102 @@ describe("file-location", () => {
 });
 
 describe("performance", () => {
-  it("marks slow when avg below 55", () => {
-    expect(evaluateHourlyStatus(50, 60)).toBe("slow");
-  });
-
-  it("marks slow when in_progress below 55 even if avg above", () => {
-    expect(evaluateHourlyStatus(56, 54)).toBe("slow");
-  });
-
-  it("marks pro_active when in_progress above 70", () => {
-    expect(evaluateHourlyStatus(75, 72)).toBe("pro_active");
-  });
-
-  it("marks active when both above 55 and in_progress <= 70", () => {
-    expect(evaluateHourlyStatus(60, 58)).toBe("active");
-  });
-
   it("per-file arrow up when faster", () => {
     expect(perFileArrow(20, 15)).toBe("up");
     expect(perFileArrow(20, 25)).toBe("down");
   });
-});
 
-describe("copy-detect (watch agent)", () => {
-  it("detects copy when atime advances without large mtime change", () => {
-    const prev = { atimeMs: 1_000, mtimeMs: 5_000 };
-    expect(detectDesignerCopyRead(prev, 2_000, 5_000)).toBe(true);
-    expect(detectDesignerCopyRead(prev, 2_000, 6_000)).toBe(true);
-    expect(detectDesignerCopyRead(prev, 2_000, 8_000)).toBe(false);
+  it("uses order average time for development editing pace status", () => {
+    expect(evaluateEditingPaceStatus(8, 8.5)).toBe("slow");
+    expect(evaluateEditingPaceStatus(8, 7)).toBe("active");
+    expect(evaluateEditingPaceStatus(8, 6)).toBe("pro_active");
   });
 
-  it("detects modify when mtime advances", () => {
-    const prev = { atimeMs: 1_000, mtimeMs: 5_000 };
-    expect(detectDesignerModify(prev, 1_500, 6_000)).toBe(true);
-    expect(detectDesignerModify(prev, 2_000, 5_100)).toBe(false);
+  it("builds eight recent 5-minute report buckets", () => {
+    const buckets = getRecentReportBuckets(new Date("2026-07-02T12:18:30"));
+
+    expect(buckets).toHaveLength(DEV_REPORT_BUCKET_COUNT);
+    expect((buckets[0].end.getTime() - buckets[0].start.getTime()) / 60000).toBe(DEV_REPORT_BUCKET_MINUTES);
+    expect(buckets[buckets.length - 1].label).toBe("12:15-12:20");
+  });
+});
+
+describe("designer folder filesystem helpers", () => {
+  it("creates valid assigned designer folders under the order root", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pt-folders-"));
+    try {
+      const created = await ensureDesignerFolders(dir, ["Abul Kalam_1474", "bad", "Md Asif Babu_1473"]);
+
+      expect(created).toEqual(["Abul Kalam_1474", "Md Asif Babu_1473"]);
+      expect((await fs.stat(path.join(dir, "Abul Kalam_1474"))).isDirectory()).toBe(true);
+      expect((await fs.stat(path.join(dir, "Md Asif Babu_1473"))).isDirectory()).toBe(true);
+      await expect(fs.stat(path.join(dir, "Abul Kalam_1474", "Claimed"))).rejects.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "Md Asif Babu_1473", "Claimed"))).rejects.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "bad"))).rejects.toBeTruthy();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes Need Correction and _Done folder names", () => {
+    expect(isNeedCorrectionFolder("_Need_Correction")).toBe(true);
+    expect(isNeedCorrectionFolder("Need_Correction")).toBe(true);
+    expect(isNeedCorrectionFolder("need correction")).toBe(true);
+    expect(classifyRootFolder("NEED_CORRECTION")).toBe("need_correction");
+    expect(isReadyToDeliverFolder("_Done")).toBe(true);
+    expect(isReadyToDeliverFolder("Ready_to_Deliver")).toBe(true);
+    expect(isReadyToDeliverFolder("Ready to Deliver")).toBe(true);
+  });
+
+  it("deletes only the requested valid designer folder", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pt-folders-"));
+    try {
+      const designerDir = path.join(dir, "Abul Kalam_1474");
+      const otherDir = path.join(dir, "Md Asif Babu_1473");
+      await fs.mkdir(designerDir);
+      await fs.mkdir(otherDir);
+      await fs.writeFile(path.join(designerDir, "photo.jpg"), "raw");
+
+      await expect(deleteDesignerFolder(dir, "Abul Kalam_1474")).resolves.toBe(true);
+
+      await expect(fs.stat(designerDir)).rejects.toBeTruthy();
+      expect((await fs.stat(otherDir)).isDirectory()).toBe(true);
+      await expect(deleteDesignerFolder(dir, "../Md Asif Babu_1473")).resolves.toBe(false);
+      expect((await fs.stat(otherDir)).isDirectory()).toBe(true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("creates and deletes valid QC folders inside _Need_QC", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pt-qc-folders-"));
+    try {
+      const created = await ensureQcFolders(dir, ["Md. Saydul Islam_1060_QC", "bad", "Md. Biplob Wased_1075_QC"]);
+
+      expect(created).toEqual(["Md. Saydul Islam_1060_QC", "Md. Biplob Wased_1075_QC"]);
+      expect((await fs.stat(path.join(dir, "_Need_QC", "Md. Saydul Islam_1060_QC"))).isDirectory()).toBe(true);
+      expect((await fs.stat(path.join(dir, "_Need_QC", "Md. Biplob Wased_1075_QC"))).isDirectory()).toBe(true);
+      await expect(fs.stat(path.join(dir, "bad"))).rejects.toBeTruthy();
+
+      await expect(deleteQcFolder(dir, "Md. Saydul Islam_1060_QC")).resolves.toBe(true);
+      await expect(fs.stat(path.join(dir, "_Need_QC", "Md. Saydul Islam_1060_QC"))).rejects.toBeTruthy();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("creates system workflow folders under the order root", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pt-system-folders-"));
+    try {
+      const folders = await ensureSystemOrderFolders(dir);
+
+      expect(folders).toEqual(["_Need_QC", "_Need_Correction", "_Done"]);
+      await expect(fs.stat(path.join(dir, "_Need_QC"))).resolves.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "_Need_Correction"))).resolves.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "_Done"))).resolves.toBeTruthy();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -127,7 +267,7 @@ describe("path-utils", () => {
   it("detects paths outside the order tree", () => {
     const orderPath = "E:\\Orders\\Batch1";
     expect(isOutsideOrderTree(orderPath, "D:\\Work\\photo.psd")).toBe(true);
-    expect(isOutsideOrderTree(orderPath, `${orderPath}\\Asif_2312\\photo.psd`)).toBe(false);
+    expect(isOutsideOrderTree(orderPath, `${orderPath}\\Abul Kalam_1474\\photo.psd`)).toBe(false);
   });
 });
 
@@ -138,23 +278,23 @@ describe("event-router refresh tiers", () => {
     return {
       orderId: "o1",
       orderPath,
-      filePath: `${orderPath}\\Asif_2312\\file.jpg`,
+      filePath: `${orderPath}\\Abul Kalam_1474\\file.jpg`,
       fileName: "file.jpg",
       occurredAt: new Date().toISOString(),
       ...partial,
     };
   }
 
-  it("instant for designer folder and claimed files", () => {
+  it("instant for designer folder and in-progress files", () => {
     expect(
       classifyAgentEventRefreshTier(
-        payload({ eventType: "folder_created", folderName: "Asif_2312", filePath: `${orderPath}\\Asif_2312` }),
+        payload({ eventType: "folder_created", folderName: "Abul Kalam_1474", filePath: `${orderPath}\\Abul Kalam_1474` }),
         orderPath
       )
     ).toBe("instant");
     expect(
       classifyAgentEventRefreshTier(
-        payload({ eventType: "folder_deleted", folderName: "Asif_2312", filePath: `${orderPath}\\Asif_2312` }),
+        payload({ eventType: "folder_deleted", folderName: "Abul Kalam_1474", filePath: `${orderPath}\\Abul Kalam_1474` }),
         orderPath
       )
     ).toBe("instant");
@@ -168,12 +308,11 @@ describe("event-router refresh tiers", () => {
         orderPath
       )
     ).toBe("instant");
-    expect(classifyAgentEventRefreshTier(payload({ eventType: "file_access_changed" }), orderPath)).toBe("instant");
     expect(
       classifyAgentEventRefreshTier(
         payload({
           eventType: "file_removed_from_designer",
-          fromPath: `${orderPath}\\Asif_2312\\photo.psd`,
+          fromPath: `${orderPath}\\Abul Kalam_1474\\photo.psd`,
         }),
         orderPath
       )
@@ -185,7 +324,19 @@ describe("event-router refresh tiers", () => {
       classifyAgentEventRefreshTier(
         payload({
           eventType: "file_created",
-          filePath: `${orderPath}\\Need_QC\\file.jpg`,
+          filePath: `${orderPath}\\_Need_QC\\file.jpg`,
+        }),
+        orderPath
+      )
+    ).toBe("deferred");
+  });
+
+  it("deferred for Need Correction paste", () => {
+    expect(
+      classifyAgentEventRefreshTier(
+        payload({
+          eventType: "file_created",
+          filePath: `${orderPath}\\_Need_Correction\\file.jpg`,
         }),
         orderPath
       )

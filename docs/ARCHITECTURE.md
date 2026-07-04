@@ -1,180 +1,134 @@
 # Architecture
 
-## High-level data flow
+## High-Level Data Flow
 
 ```mermaid
 flowchart LR
-  subgraph floor [Production Floor]
-    Explorer[Windows Explorer]
-    WorkDrive[D:/E:/F: work drives]
-  end
+  Explorer[Windows Explorer]
+  Agent[watch-agent: chokidar]
+  API["POST /api/events/ingest"]
+  Router[event-router.ts]
+  Engine[state-engine.ts]
+  Reconcile[order-reconcile.ts]
+  DB[(SQLite / Prisma)]
+  SSE[SSE /api/sse]
+  UI[Next.js dashboards]
 
-  subgraph agent [watch-agent]
-    Chokidar[chokidar FSW]
-    AccessPoll[Access-time poll 5s]
-    WorkDriveWatch[Work-drive watcher]
-    ReconcileTimer[Reconcile timer 10s]
-  end
-
-  subgraph web [apps/web]
-    Ingest["POST /api/events/ingest"]
-    Router[event-router.ts]
-    Engine[state-engine.ts]
-    Reconcile[order-reconcile.ts]
-    DB[(SQLite / Prisma)]
-    SSE[SSE /api/sse]
-    UI[Dashboards]
-  end
-
-  Explorer --> Chokidar
-  WorkDrive --> WorkDriveWatch
-  Chokidar --> Ingest
-  WorkDriveWatch --> Ingest
-  AccessPoll --> Ingest
-  ReconcileTimer --> Ingest
-  Ingest --> Router
+  Explorer --> Agent
+  Agent --> API
+  API --> Router
   Router --> Engine
   Router --> Reconcile
   Engine --> DB
   Reconcile --> DB
   DB --> UI
   Engine --> SSE
+  Reconcile --> SSE
   SSE --> UI
 ```
 
 ## Components
 
-### apps/web (Next.js 15)
+| Component | Location | Responsibility |
+|-----------|----------|----------------|
+| Web app | `apps/web` | Next.js pages, API routes, auth, state engine, Prisma |
+| Watch agent | `apps/watch-agent` | Polls active `AgentWatch` records, watches folders, posts events |
+| Shared types | `packages/shared-types` | Workflow status, order status, folder type, event payload types |
 
-| Layer | Location | Responsibility |
-|-------|----------|----------------|
-| API routes | `src/app/api/` | REST endpoints, agent ingest, SSE |
-| Dashboards | `src/app/(dashboard)/` | Shift incharge + admin UI |
-| Domain logic | `src/lib/` | State machine, analytics, auth |
-| Data | `prisma/schema.prisma` | SQLite models |
-| Auth | `src/lib/auth.ts`, `src/middleware.ts` | Cookie session, role guards |
+## Current Pages
 
-### apps/watch-agent (Node.js)
+| Page | Route | Purpose |
+|------|-------|---------|
+| Live Workflow | `/shift-incharge/production` | File-level live workflow table, filters, flags, logs |
+| Orders | `/shift-incharge/orders` | New Order form and Registered Orders assignment management |
+| Shift Dashboard | `/shift-incharge/shift` | Shift-level operational view |
+| Performance Report | `/shift-incharge/hourly` | Rolling 5-minute employee performance buckets |
+| Admin Orders | `/admin/orders` | Admin order analysis |
+| Admin Employees | `/admin/employees` | Employee performance |
+| Admin Shifts | `/admin/shifts` | Shift overview |
 
-Runs on a machine with access to Z: order folders and D:/E:/F: designer work drives.
+## Active State Flow
 
-| Mechanism | Interval | Purpose |
-|-----------|----------|---------|
-| Watch sync | 3s | Poll API for new `AgentWatch` registrations |
-| chokidar per order | realtime | Folder create/delete, file create/move/delete |
-| Access-time poll | 5s | Detect share-file reads/changes; QC reads can start `qc_in_progress` |
-| Reconciliation | 10s | Post `reconciliation` event → web runs disk sync |
-| Work-drive reconcile | 5s | Refresh work-drive file index |
-| Move pairing | 800ms | Pair unlink+add for cut/paste detection |
+```text
+not_started -> in_progress -> need_qc -> qc_in_progress -> completed
+                                      \-> need_correction -> in_progress
+```
 
-### packages/shared-types
+`claimed` and `in_qc` are legacy concepts only. `WorkflowItem.status` does not actively use them.
 
-Single source for `WorkflowStatus`, `AgentEventType`, `AgentEventPayload`, `IMAGE_EXTENSIONS`.
+## Core Modules
 
-## Core modules
+| Module | Responsibility |
+|--------|----------------|
+| `state-engine.ts` | Owns workflow transitions, flags, audit events, durations |
+| `event-router.ts` | Routes agent events and chooses realtime refresh tier |
+| `order-reconcile.ts` | Scans disk and aligns DB state with authoritative file locations |
+| `workflow-reset.ts` | Resets items and recalculates order status |
+| `folder-utils.ts` | Parses designer/QC/system folders, basenames, extensions |
+| `designer-folders.ts` | Creates system, designer, and QC folders |
+| `client-target-times.ts` | Parses/seeds/matches client-category target editing times |
+| `employee-directory.ts` | Employee assignment eligibility and formatting |
+| `weekly-shift-roster.ts` | UI helper for current weekly shift labels in employee selectors |
+| `performance.ts` | Per-file pace and rolling report bucket calculations |
+| `analytics.ts` | Shift and hourly analytics queries |
+| `realtime.ts` | SSE publish helper |
 
-### state-engine.ts
+## Database Notes
 
-Workflow brain. Handles:
+Important tables:
 
-- `scanOrderFolder` / `registerOrderInventory` — frozen snapshot at push-to-production
-- `processFileInDesignerFolder`, `processFileAccessChanged`, `processNeedQcPaste`, etc.
-- Flag creation (`error_file_name`, `critical_error`, `unassigned_worker`, …)
-- Hourly performance recompute on successful Need QC pastes
-
-### event-router.ts
-
-- `routeAgentEvent(payload)` — dispatches to state-engine or reconcile
-- `classifyAgentEventRefreshTier` — `instant` vs `deferred` SSE refresh (Need QC/QC/RTD pastes debounced)
-- `registerWatch` / `getActiveWatches` — agent registration
-
-### order-reconcile.ts
-
-Filesystem source-of-truth sync when agent posts `reconciliation`:
-
-- Scans pipeline folders only (designer, Need QC, QC, Ready to Deliver, order root)
-- Uses `file-location.ts` priority when same basename exists in multiple places
-- Aligns `WorkflowItem.status`, handles reverts, folder registry
-
-### file-location.ts
-
-When one logical file (`baseName`) appears in multiple folders, picks authoritative location by pipeline priority (e.g. Ready to Deliver > QC > Need QC > designer > root).
-
-### performance.ts
-
-- Shift resolution from server local time (Morning 07–15, Evening 15–23, Night 23–07)
-- Clock-based hour buckets
-- 55/70 hourly status evaluation
-- Per-file timing arrows (faster/slower than order avg)
-
-### workflow-reset.ts + revert-log.ts
-
-- Reset workflow items when files return to order root or designer removed
-- `FileRevertLog` records designer reverts for admin review
-
-## Database (key models)
-
-| Model | Purpose |
+| Table | Purpose |
 |-------|---------|
-| `Order` | Registered folder path, frozen `totalImageCount`, `avgEditMinutes`, status |
-| `WorkflowItem` | One row per raw image basename; status + timestamps + durations |
-| `FileInstance` | Physical file at a folder location |
-| `WorkflowFolder` | Known designer/QC/system folders |
-| `FileEvent` | Audit log with `shiftId` |
-| `FileFlag` | Errors and warnings |
-| `FileRevertLog` | Revert events (`reviewed` flag for admin) |
-| `HourlyPerformance` | Per designer per clock hour (55/70 status) |
-| `AgentWatch` | Active folder paths the agent should watch |
-| `OrderAssignedDesigner` | Manual shift incharge assignment |
-| `OrderDiscoveredDesigner` | Auto-discovered from folder names |
+| `Employee` | Real employee name, ID, designation |
+| `User` | Login users; seeded from managers/incharges plus compatibility accounts |
+| `Order` | Registered order, selected client/category, average time, total count |
+| `ClientCategoryTargetTime` | Master target editing time per client/category |
+| `WorkflowItem` | Logical file through the workflow, keyed by order + basename |
+| `FileInstance` | Physical file instances detected in folders |
+| `FileFlag` | Persistent flags such as `newly_added`, `wrong_folder`, `missing_target_time` |
+| `FileRevertLog` | Designer and QC revert records |
+| `CorrectionLog` | Correction cycle records |
+| `HourlyPerformance` | Rolling employee performance report rows |
+| `AgentWatch` | Active folders watched by the agent |
+
+`WorkflowItem` still has legacy columns for the abandoned local-file-open strategy (`localWorkPath`, `openedByProcess`, `workstationName`, `windowsUsername`). They are not part of the active state flow.
+
+## Transition Ownership
+
+| Physical Event | Function | Result |
+|----------------|----------|--------|
+| File enters designer folder | `processFileInDesignerFolder` | `in_progress` |
+| File enters Need QC | `processNeedQcPaste` | `need_qc` |
+| File enters QC folder | `processQcFolderPaste` | `qc_in_progress` |
+| File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
+| File enters `_Done` | `processReadyToDeliverPaste` | `completed` |
+| Disk sync runs | `reconcileOrderFromDisk` | Aligns DB with disk |
+
+## API Surface
+
+| Route | Purpose |
+|-------|---------|
+| `POST /api/events/ingest` | Agent event ingest |
+| `GET /api/events/ingest` | Agent active-watch polling |
+| `GET/POST /api/orders` | List, create, and assign orders |
+| `POST /api/orders/scan` | Preview order folder scan |
+| `POST /api/orders/reconcile` | Reconcile one/all orders from disk |
+| `DELETE /api/orders/[id]` | Delete order |
+| `DELETE /api/orders/[id]/assignments` | Remove designer/QC assignment |
+| `GET /api/employees` | Employee selector data |
+| `GET /api/client-target-times` | Client/category target-time options |
+| `GET /api/performance/hourly` | Performance report data |
+| `GET /api/sse` | Realtime UI stream |
 
 ## Realtime
 
-- In-process event bus: `src/lib/realtime.ts`
-- Clients connect to `GET /api/sse`
-- State changes emit `instant` or `deferred` refresh signals
-
-## API surface
-
-| Route | Auth | Purpose |
-|-------|------|---------|
-| `POST /api/events/ingest` | API key | Agent events |
-| `GET /api/events/ingest` | API key | Active watches list |
-| `POST /api/orders` | Session | Register order / add designers |
-| `POST /api/orders/scan` | Session | Pre-register folder preview |
-| `POST /api/orders/reconcile` | Session | Manual disk reconcile |
-| `GET /api/orders/[id]` | Session | Order detail + stats |
-| `DELETE /api/orders/[id]` | Session | Delete order |
-| `GET /api/performance/hourly` | Session | Hourly report |
-| `PATCH /api/performance/hourly` | Session | Set `complexEditExcused` |
-| `PATCH /api/reverts/[id]` | Admin session | Mark revert log reviewed/unreviewed |
-| `GET /api/analytics/shift` | Session | Shift dashboard data |
-| `GET /api/analytics/employees` | Session | Employee analytics |
-| `GET /api/sse` | Public | SSE stream |
-
-## Environment
-
-**apps/web/.env** (see `.env.example`):
-
-```
-DATABASE_URL="file:./dev.db"
-SESSION_SECRET="..."
-AGENT_API_KEY="dev-agent-key"
-```
-
-**apps/watch-agent** (optional `.env`):
-
-```
-API_URL="http://localhost:3000"
-AGENT_API_KEY="dev-agent-key"
-```
+The ingest and reconciliation paths publish SSE events. UI pages subscribe through `useRealtime`. The current pages refresh from server state rather than mutating local workflow state optimistically.
 
 ## Tests
 
 | File | Scope |
 |------|-------|
-| `src/lib/__tests__/core.test.ts` | Unit: folder-utils, performance, path-utils, refresh tiers |
-| `src/lib/__tests__/workflow.integration.test.ts` | Full pipeline via `routeAgentEvent` (~24 cases; needs `db:seed`) |
+| `src/lib/__tests__/core.test.ts` | Folder parsing, performance math, location priority, refresh tiers |
+| `src/lib/__tests__/workflow.integration.test.ts` | End-to-end transitions, reconciliation, target-time assignment |
 
-No watch-agent tests yet.
-
+Known gap: `apps/watch-agent` has no dedicated unit tests.

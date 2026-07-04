@@ -161,7 +161,7 @@ export default function AdminOrdersPage() {
                 <div className="space-y-2">
                   <h3 className="text-sm font-medium">Revert log</h3>
                   <p className="text-xs text-muted-foreground">
-                    Files returned to the order folder from claimed or in-progress work — pending review.
+                    Files returned to the order folder from in-progress work — pending review.
                   </p>
                   <div className="overflow-x-auto border border-border/60 rounded-lg">
                     <table className="table-base text-xs">

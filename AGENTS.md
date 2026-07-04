@@ -1,98 +1,104 @@
-# Agent Onboarding — Production Tracker
+# Agent Onboarding - Production Tracker
 
-Read this file first when auditing or extending this codebase (Codex, Cursor, or other agents).
+Read this file first when auditing or extending this codebase.
 
-## What this system is
+## What This System Is
 
-On-prem **file-system workflow tracker** for an image-editing production floor (~150 designers). Designers and QC **do not use the app** — they work in Windows Explorer (cut/copy/paste). A **watch agent** observes order folders and posts events to the web API. Shift Incharge and Admin use dashboards to monitor progress, flags, and hourly performance.
+Production Tracker is an on-prem filesystem workflow tracker for an image-editing production floor. Designers and QC users do not operate the app during normal production; they work in Windows Explorer by moving/copying files between order folders. A Node watch-agent observes registered order folders and posts events to the web API. Shift Incharge and Admin users monitor orders, workflow state, flags, logs, and performance from dashboards.
 
-## Monorepo layout
+## Monorepo Layout
 
-```
-apps/web/              Next.js 15 app — API, dashboards, state engine, Prisma/SQLite
-apps/watch-agent/      Node.js chokidar agent — folder/file events, desktop monitoring
+```text
+apps/web/              Next.js 15 app: API, dashboards, state engine, Prisma/SQLite
+apps/watch-agent/      Node.js chokidar agent: folder/file events and reconciliation
 packages/shared-types/ Shared enums and AgentEventPayload
 ```
 
-## Start here (read order)
+## Start Here
 
-1. [README.md](README.md) — quick start, folder layout, 55/70 rule
-2. [docs/WORKFLOW.md](docs/WORKFLOW.md) — business rules and state machine
-3. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — components, data flow, key modules
-4. [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) — done / partial / missing
-5. [docs/plans/production-tracker-mvp.md](docs/plans/production-tracker-mvp.md) — original MVP spec (updated)
-6. [docs/AUDIT-GUIDE.md](docs/AUDIT-GUIDE.md) — how to verify behavior
+1. [README.md](README.md) - quick start, routes, current workflow
+2. [docs/WORKFLOW.md](docs/WORKFLOW.md) - business rules and state machine
+3. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - components, data flow, key modules
+4. [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) - done / partial / missing
+5. [docs/AUDIT-GUIDE.md](docs/AUDIT-GUIDE.md) - manual and automated verification
+6. [docs/plans/production-tracker-mvp.md](docs/plans/production-tracker-mvp.md) - MVP plan and deviations
 
-## Critical code paths
+## Critical Code Paths
 
 | Concern | Primary files |
 |---------|---------------|
 | State machine | `apps/web/src/lib/state-engine.ts` |
 | Agent event routing | `apps/web/src/lib/event-router.ts` |
-| Disk ↔ DB sync | `apps/web/src/lib/order-reconcile.ts` |
+| Disk <-> DB sync | `apps/web/src/lib/order-reconcile.ts` |
 | Folder/name rules | `apps/web/src/lib/folder-utils.ts` |
-| Desktop detection (web) | `apps/web/src/lib/path-utils.ts` |
-| Desktop detection (agent) | `apps/watch-agent/src/desktop-paths.ts` |
-| Hourly 55/70 rule | `apps/web/src/lib/performance.ts` |
+| Folder creation/removal | `apps/web/src/lib/designer-folders.ts`, `apps/web/src/lib/remove-designer-from-order.ts` |
+| Target editing time | `apps/web/src/lib/client-target-times.ts` |
+| Employee assignment rules | `apps/web/src/lib/employee-directory.ts` |
+| Weekly shift selector labels | `apps/web/src/lib/weekly-shift-roster.ts` |
+| Hourly performance | `apps/web/src/lib/performance.ts`, `apps/web/src/lib/analytics.ts` |
 | Watch agent | `apps/watch-agent/src/index.ts` |
 | Event ingest API | `apps/web/src/app/api/events/ingest/route.ts` |
+| Orders API | `apps/web/src/app/api/orders/route.ts` |
 | Schema | `apps/web/prisma/schema.prisma` |
 | Shared types | `packages/shared-types/src/index.ts` |
 
-## Dev commands
-
-```bash
-pnpm install
-pnpm db:push && pnpm db:seed
-pnpm dev              # web @ http://localhost:3000
-pnpm dev:agent        # watch agent (separate terminal)
-pnpm test             # vitest (integration tests need seeded DB)
-pnpm build && pnpm lint
-```
-
-Seeded users: `admin 1` / `admin 2` (admin), `shift incharge 1` … `6` (shift_incharge). Password: `password`.
-
-## Plan vs implementation (important)
-
-The original plan specified **.NET 8 watch agent** and **PostgreSQL**. The MVP was built with:
-
-- **Node.js + chokidar** watch agent (Windows polling, access-time polling)
-- **SQLite** via Prisma (local dev; migrate to PostgreSQL later if needed)
-
-Do not assume .NET or PostgreSQL exist in this repo.
-
-## Roles and routes
+## Routes
 
 | Role | Routes |
 |------|--------|
-| shift_incharge | `/shift-incharge/production`, `/shift-incharge/shift`, `/shift-incharge/hourly` |
+| shift_incharge | `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/shift`, `/shift-incharge/hourly` |
 | admin | `/admin/orders`, `/admin/employees`, `/admin/shifts` |
 
-Middleware: `apps/web/src/middleware.ts` — cookie session `pt_session`, role redirects.
+`/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`.
 
-## Agent ↔ API contract
+## Dev Commands
 
-- Agent posts `POST /api/events/ingest` with header `x-agent-key: <AGENT_API_KEY>`
-- Agent polls `GET /api/events/ingest` every 3s with `x-agent-key` for active watches (`AgentWatch` table)
-- Payload shape: `AgentEventPayload` in `packages/shared-types`
+```bash
+pnpm install
+pnpm db:push
+pnpm db:seed
+pnpm dev
+pnpm dev:agent
+pnpm test
+pnpm lint
+pnpm build
+```
 
-## Known gaps (see IMPLEMENTATION-STATUS.md)
+Seeded password is `password`.
 
-- No tests in `watch-agent`
+## Plan vs Implementation
 
-## Conventions
+The original plan specified a .NET 8 Windows Service and PostgreSQL. The MVP currently uses:
 
-- **Frozen inventory**: `orders.total_image_count` set at registration; never recalculated
-- **Workflow items** keyed by `baseName` per order (logical file through pipeline)
-- **File instances** track each physical file at each folder location
-- **Reconciliation**: disk is source of truth when agent posts `reconciliation` events
-- Match existing patterns; prefer surgical changes over refactors
-- Run `pnpm test`, `pnpm lint`, `pnpm build` after code changes
+- Node.js + chokidar watch-agent
+- SQLite via Prisma
+- Next.js API routes for ingest, orders, analytics, auth, and SSE
+- Custom Tailwind UI components
 
-## Safe audit checklist
+Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in this repo.
 
-1. Read `docs/AUDIT-GUIDE.md`
-2. Run `pnpm test` after `pnpm db:seed`
-3. Trace one event: agent `file_moved` → `event-router` → `state-engine` → Prisma
-4. Compare folder rules in `folder-utils.ts` against `docs/WORKFLOW.md`
-5. Check `IMPLEMENTATION-STATUS.md` before building features already marked partial
+## Current Workflow Conventions
+
+- `claimed` is not an active status. Designer-folder entry writes `in_progress`.
+- `in_qc` is not an active status. QC-folder entry writes `qc_in_progress`.
+- Workflow items are keyed by `baseName` per order.
+- File instances track physical files at detected folder locations.
+- Initial inventory is captured at registration. New root images after registration are supported as `newly_added` and increment `total_image_count`.
+- Disk reconciliation is authoritative when the agent or UI triggers reconciliation.
+- Invalid moves preserve the last correct primary status and set secondary `wrong_folder`.
+- Client/category target times come from `client_category_target_times`; missing matches create `missing_target_time`.
+
+## Known Gaps
+
+- No dedicated test suite for `apps/watch-agent`.
+- UI rendering has no automated browser tests.
+- Weekly shift details are currently represented as a frontend helper, not a database import workflow.
+- Legacy columns for abandoned local-file-open detection remain in the Prisma model but are not part of the active state flow.
+
+## Safe Audit Checklist
+
+1. Read `docs/AUDIT-GUIDE.md`.
+2. Run `pnpm test` after `pnpm db:seed`.
+3. Trace one event: watch-agent `file_created`/`file_moved` -> `/api/events/ingest` -> `event-router.ts` -> `state-engine.ts` -> Prisma.
+4. Compare folder rules in `folder-utils.ts` and `order-reconcile.ts` against `docs/WORKFLOW.md`.
+5. Check `docs/IMPLEMENTATION-STATUS.md` before building features already marked done or missing.

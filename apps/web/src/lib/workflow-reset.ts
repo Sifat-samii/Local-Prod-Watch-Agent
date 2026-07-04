@@ -16,9 +16,16 @@ export const RESET_WORKFLOW_ITEM = {
   completedFileName: null,
   durationInferred: false,
   isReverted: false,
+  hasWrongFolderStatus: false,
+  wrongFolderDetails: null,
+  wrongFolderAt: null,
+  localWorkPath: null,
+  openedByProcess: null,
+  workstationName: null,
+  windowsUsername: null,
 } as const;
 
-const REVERTED_FROM_DESIGNER_STATUSES = new Set(["claimed", "in_progress"]);
+const REVERTED_FROM_DESIGNER_STATUSES = new Set(["in_progress"]);
 
 export function shouldMarkRevertedFromDesignerWorkflow(status: string): boolean {
   return REVERTED_FROM_DESIGNER_STATUSES.has(status);
@@ -27,7 +34,7 @@ export function shouldMarkRevertedFromDesignerWorkflow(status: string): boolean 
 /**
  * Order-root revert rules:
  * - in_progress: matching file extension required.
- * - claimed (or other designer workflow): always revert.
+ * - other designer workflow: always revert.
  */
 export function shouldRevertAtOrderRoot(
   item: { status: string; extension: string },
@@ -74,7 +81,14 @@ export async function recalculateOrderStatus(orderId: string) {
 export async function resetWorkflowItemToNotStarted(
   orderId: string,
   itemId: string,
-  options?: { rawFileName?: string; rawRelativePath?: string; extension?: string; reverted?: boolean }
+  options?: {
+    rawFileName?: string;
+    rawRelativePath?: string;
+    extension?: string;
+    imageCategory?: string | null;
+    targetEditMinutes?: number | null;
+    reverted?: boolean;
+  }
 ) {
   await prisma.fileInstance.deleteMany({ where: { workflowItemId: itemId } });
   await prisma.workflowItem.update({
@@ -84,6 +98,8 @@ export async function resetWorkflowItemToNotStarted(
       ...(options?.rawFileName ? { rawFileName: options.rawFileName } : {}),
       ...(options?.rawRelativePath ? { rawRelativePath: options.rawRelativePath } : {}),
       ...(options?.extension ? { extension: options.extension } : {}),
+      ...(options && "imageCategory" in options ? { imageCategory: options.imageCategory } : {}),
+      ...(options && "targetEditMinutes" in options ? { targetEditMinutes: options.targetEditMinutes } : {}),
       isReverted: options?.reverted ?? false,
     },
   });

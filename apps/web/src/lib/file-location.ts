@@ -1,6 +1,7 @@
 /** Pipeline stage priority when the same basename exists in multiple folders. */
 export const FILE_LOCATION_PRIORITY = [
   "ready_to_deliver",
+  "need_correction",
   "qc",
   "need_qc",
   "designer",

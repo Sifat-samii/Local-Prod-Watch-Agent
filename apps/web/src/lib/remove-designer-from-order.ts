@@ -1,8 +1,7 @@
 import { designerKeysMatch } from "./folder-utils";
 import { prisma } from "./db";
-import { recomputeHourlyPerformance } from "./state-engine";
-import { getShiftForTimestamp, type ShiftInfo } from "./performance";
 import { recalculateOrderStatus, RESET_WORKFLOW_ITEM } from "./workflow-reset";
+import { deleteDesignerFolder } from "./designer-folders";
 
 /**
  * Removes a designer from an order entirely: assignments, discovered record,
@@ -10,26 +9,15 @@ import { recalculateOrderStatus, RESET_WORKFLOW_ITEM } from "./workflow-reset";
  */
 export async function purgeDesignerFromOrder(orderId: string, designerName: string) {
   const name = designerName.trim();
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { folderPath: true },
+  });
+  if (!order) throw new Error("Order not found");
 
   const allItems = await prisma.workflowItem.findMany({ where: { orderId } });
   const items = allItems.filter((i) => i.designerName && designerKeysMatch(i.designerName, name));
   const itemIds = items.map((i) => i.id);
-
-  const recomputeSlots: { at: Date; shiftId: string }[] = [];
-  const shifts = await prisma.shift.findMany();
-  const shiftInfos: ShiftInfo[] = shifts.map((s) => ({
-    id: s.id,
-    name: s.name,
-    startHour: s.startHour,
-    endHour: s.endHour,
-  }));
-
-  for (const item of items) {
-    if (item.needQcAt) {
-      const shift = getShiftForTimestamp(item.needQcAt, shiftInfos);
-      if (shift) recomputeSlots.push({ at: item.needQcAt, shiftId: shift.id });
-    }
-  }
 
   if (itemIds.length > 0) {
     await prisma.fileInstance.deleteMany({
@@ -99,15 +87,9 @@ export async function purgeDesignerFromOrder(orderId: string, designerName: stri
     await prisma.orderAssignedDesigner.deleteMany({ where: { id: { in: assignmentIds } } });
   }
 
+  const folderDeleted = await deleteDesignerFolder(order.folderPath, name);
+
   await recalculateOrderStatus(orderId);
 
-  const seen = new Set<string>();
-  for (const slot of recomputeSlots) {
-    const key = `${slot.shiftId}:${name}:${slot.at.toISOString().slice(0, 13)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    await recomputeHourlyPerformance(slot.shiftId, name, slot.at);
-  }
-
-  return { designerName: name, resetFileCount: itemIds.length };
+  return { designerName: name, resetFileCount: itemIds.length, folderDeleted };
 }

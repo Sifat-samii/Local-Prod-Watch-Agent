@@ -18,10 +18,30 @@ export function getRootSubfolder(orderPath: string, filePath: string): string | 
   return parts[0] ?? null;
 }
 
-const DESIGNER_FOLDER = /^[A-Za-z]+_\d+$/i;
+const EMPLOYEE_FOLDER = /^(.+?)_(\d+)(?:_(.+))?$/i;
+const SPECIAL_ACCESS_DESIGNATIONS = new Set([
+  "team leader",
+  "shift incharge",
+  "shift operation manager",
+]);
+
+function normalizeEmployeeFolderText(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[_\-.()]/g, " ")
+    .replace(/\s+/g, " ");
+}
+
+function isSpecialAccessSuffix(value: string | undefined): boolean {
+  return !!value && SPECIAL_ACCESS_DESIGNATIONS.has(normalizeEmployeeFolderText(value));
+}
 
 export function isDesignerRootFolder(folderName: string): boolean {
-  return DESIGNER_FOLDER.test(folderName.trim());
+  const match = folderName.trim().match(EMPLOYEE_FOLDER);
+  if (!match) return false;
+  const designation = match[3]?.trim();
+  return !designation || isSpecialAccessSuffix(designation);
 }
 
 export function isDesignerFilePath(filePath: string, orderPath: string): boolean {
@@ -31,10 +51,6 @@ export function isDesignerFilePath(filePath: string, orderPath: string): boolean
     .filter(Boolean);
   if (rel.length < 2) return false;
   return isDesignerRootFolder(rel[0] ?? "");
-}
-
-export function isQcRootFolder(folderName: string): boolean {
-  return /^[A-Za-z]+_\d+_QC$/i.test(folderName.trim());
 }
 
 export function isOrderRootFile(orderPath: string, filePath: string): boolean {

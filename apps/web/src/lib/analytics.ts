@@ -1,5 +1,18 @@
 import { prisma } from "./db";
-import { getCurrentShiftFromHour, getShiftHourBuckets, type ShiftInfo } from "./performance";
+import {
+  evaluateEditingPaceStatus,
+  DEV_REPORT_BUCKET_MINUTES,
+  getCurrentShiftFromHour,
+  getRecentReportBuckets,
+  type HourlyFileDetail,
+  perFileArrow,
+  type ShiftInfo,
+} from "./performance";
+import {
+  employeeIdFromAssignmentLabel,
+  normalizeEmployeeSearch,
+  type EmployeeRecord,
+} from "./employee-directory";
 
 export async function getShifts(): Promise<ShiftInfo[]> {
   const shifts = await prisma.shift.findMany({ orderBy: { startHour: "asc" } });
@@ -22,7 +35,8 @@ export async function getHourlyReportForShift(shiftId: string, date?: Date) {
   if (!shift) return null;
 
   const refDate = date ?? new Date();
-  const buckets = getShiftHourBuckets(shift.startHour, shift.endHour, refDate);
+  const buckets = getRecentReportBuckets(refDate);
+  await refreshFiveMinutePerformanceRows(shiftId, buckets, refDate);
 
   const performances = await prisma.hourlyPerformance.findMany({
     where: {
@@ -37,7 +51,167 @@ export async function getHourlyReportForShift(shiftId: string, date?: Date) {
 
   const designers = [...new Set(performances.map((p) => p.designerName))];
 
-  return { shift, buckets: buckets.map((b) => ({ ...b, start: b.start.toISOString(), end: b.end.toISOString() })), performances, designers };
+  return {
+    shift,
+    buckets: buckets.map((b) => ({ ...b, start: b.start.toISOString(), end: b.end.toISOString() })),
+    performances,
+    designers,
+    settings: {
+      bucketMinutes: DEV_REPORT_BUCKET_MINUTES,
+      bucketCount: buckets.length,
+    },
+  };
+}
+
+async function refreshFiveMinutePerformanceRows(
+  shiftId: string,
+  buckets: { start: Date; end: Date; label: string }[],
+  now: Date
+) {
+  const firstBucket = buckets[0];
+  const lastBucket = buckets[buckets.length - 1];
+  if (!firstBucket || !lastBucket) return;
+
+  const items = await prisma.workflowItem.findMany({
+    where: {
+      designerName: { not: null },
+      OR: [{ inProgressAt: { not: null } }, { claimedAt: { not: null } }],
+      order: { shiftId },
+    },
+    include: {
+      order: {
+        select: {
+          id: true,
+          folderName: true,
+          clientName: true,
+          avgEditMinutes: true,
+        },
+      },
+    },
+  });
+
+  const rows = new Map<
+    string,
+    {
+      shiftId: string;
+      designerName: string;
+      bucketStart: Date;
+      details: HourlyFileDetail[];
+    }
+  >();
+
+  for (const item of items) {
+    if (!item.designerName) continue;
+    const startedAt = item.inProgressAt ?? item.claimedAt;
+    if (!startedAt) continue;
+
+    const editingEndedAt = item.needQcAt ?? item.completedAt ?? null;
+    const effectiveEnd = editingEndedAt ?? now;
+    if (startedAt >= lastBucket.end || effectiveEnd < firstBucket.start) continue;
+
+    for (const bucket of buckets) {
+      if (startedAt >= bucket.end || effectiveEnd < bucket.start) continue;
+
+      const compareEnd = effectiveEnd < bucket.end ? effectiveEnd : bucket.end;
+      const overlapStart = startedAt > bucket.start ? startedAt : bucket.start;
+      const elapsedMinutes = Math.max(0, (compareEnd.getTime() - startedAt.getTime()) / 60000);
+      const bucketMinutes = Math.max(0, (compareEnd.getTime() - overlapStart.getTime()) / 60000);
+      const avgMinutes = item.targetEditMinutes ?? (item.order.clientName ? null : item.order.avgEditMinutes);
+      if (avgMinutes == null) continue;
+      const paceStatus = evaluateEditingPaceStatus(avgMinutes, elapsedMinutes);
+      const key = `${bucket.start.toISOString()}::${item.designerName}`;
+
+      const row =
+        rows.get(key) ??
+        {
+          shiftId,
+          designerName: item.designerName,
+          bucketStart: bucket.start,
+          details: [],
+        };
+
+      row.details.push({
+        fileName: item.needQcFileName ?? item.rawFileName,
+        baseName: item.baseName,
+        orderId: item.orderId,
+        orderName: item.order.folderName,
+        avgMinutes,
+        inProgressMinutes: elapsedMinutes,
+        bucketMinutes,
+        overByMinutes: Math.max(0, elapsedMinutes - avgMinutes),
+        startedAt: startedAt.toISOString(),
+        endedAt: editingEndedAt?.toISOString() ?? null,
+        currentStatus: item.status,
+        paceStatus,
+        arrow: perFileArrow(avgMinutes, elapsedMinutes),
+        active: item.status === "in_progress",
+      });
+      rows.set(key, row);
+    }
+  }
+
+  const activeRowKeys = [...rows.values()].map((row) => ({
+    designerName: row.designerName,
+    hourStart: row.bucketStart,
+  }));
+
+  await prisma.hourlyPerformance.deleteMany({
+    where: {
+      shiftId,
+      hourStart: {
+        gte: firstBucket.start,
+        lt: lastBucket.end,
+      },
+      ...(activeRowKeys.length > 0
+        ? {
+            NOT: {
+              OR: activeRowKeys,
+            },
+          }
+        : {}),
+    },
+  });
+
+  for (const row of rows.values()) {
+    const totalAvg = row.details.reduce((sum, detail) => sum + detail.avgMinutes, 0);
+    const totalInProgress = row.details.reduce((sum, detail) => sum + detail.inProgressMinutes, 0);
+    const completedInBucket = row.details.filter((detail) => {
+      if (!detail.endedAt) return false;
+      const endedAt = new Date(detail.endedAt);
+      return endedAt >= row.bucketStart && endedAt < new Date(row.bucketStart.getTime() + DEV_REPORT_BUCKET_MINUTES * 60 * 1000);
+    }).length;
+    const slowFiles = row.details.filter((detail) => detail.paceStatus === "slow").length;
+
+    await prisma.hourlyPerformance.upsert({
+      where: {
+        shiftId_designerName_hourStart: {
+          shiftId: row.shiftId,
+          designerName: row.designerName,
+          hourStart: row.bucketStart,
+        },
+      },
+      create: {
+        shiftId: row.shiftId,
+        designerName: row.designerName,
+        hourStart: row.bucketStart,
+        filesCompleted: completedInBucket,
+        totalAvgMinutes: totalAvg,
+        totalInProgressMin: totalInProgress,
+        status: evaluateEditingPaceStatus(totalAvg, totalInProgress),
+        fileDetails: JSON.stringify(row.details),
+        errorCount: slowFiles,
+      },
+      update: {
+        filesCompleted: completedInBucket,
+        totalAvgMinutes: totalAvg,
+        totalInProgressMin: totalInProgress,
+        status: evaluateEditingPaceStatus(totalAvg, totalInProgress),
+        fileDetails: JSON.stringify(row.details),
+        errorCount: slowFiles,
+        computedAt: new Date(),
+      },
+    });
+  }
 }
 
 export async function getOrderStats(orderId: string) {
@@ -67,68 +241,149 @@ export async function getOrderStats(orderId: string) {
   };
 }
 
+type EmployeeStatAccumulator = {
+  employeeKey: string;
+  employeeId: string | null;
+  name: string;
+  designation: string;
+  displayName: string;
+  designerName: string;
+  filesCompleted: number;
+  filesSubmittedToQc: number;
+  activeFiles: number;
+  qcFiles: number;
+  qcCompleted: number;
+  totalEditSeconds: number;
+  totalQcSeconds: number;
+  errors: number;
+  slowHours: number;
+  proActiveHours: number;
+  orders: Set<string>;
+};
+
+function buildEmployeeStat(employee: EmployeeRecord): EmployeeStatAccumulator {
+  const displayName = `${employee.name}_${employee.employeeId}_${employee.designation}`;
+  return {
+    employeeKey: employee.employeeId,
+    employeeId: employee.employeeId,
+    name: employee.name,
+    designation: employee.designation,
+    displayName,
+    designerName: displayName,
+    filesCompleted: 0,
+    filesSubmittedToQc: 0,
+    activeFiles: 0,
+    qcFiles: 0,
+    qcCompleted: 0,
+    totalEditSeconds: 0,
+    totalQcSeconds: 0,
+    errors: 0,
+    slowHours: 0,
+    proActiveHours: 0,
+    orders: new Set<string>(),
+  };
+}
+
+function buildUnregisteredEmployeeStat(label: string): EmployeeStatAccumulator {
+  return {
+    employeeKey: `unregistered:${label}`,
+    employeeId: employeeIdFromAssignmentLabel(label),
+    name: label,
+    designation: "Unregistered",
+    displayName: label,
+    designerName: label,
+    filesCompleted: 0,
+    filesSubmittedToQc: 0,
+    activeFiles: 0,
+    qcFiles: 0,
+    qcCompleted: 0,
+    totalEditSeconds: 0,
+    totalQcSeconds: 0,
+    errors: 0,
+    slowHours: 0,
+    proActiveHours: 0,
+    orders: new Set<string>(),
+  };
+}
+
 export async function getEmployeeStats(search?: string) {
+  const employees = (await prisma.employee.findMany({
+    orderBy: [{ name: "asc" }, { employeeId: "asc" }],
+  })) as EmployeeRecord[];
+
+  const byEmployee = new Map<string, EmployeeStatAccumulator>();
+  for (const employee of employees) {
+    byEmployee.set(employee.employeeId, buildEmployeeStat(employee));
+  }
+
+  const getStatForLabel = (label: string): EmployeeStatAccumulator => {
+    const employeeId = employeeIdFromAssignmentLabel(label);
+    if (employeeId && byEmployee.has(employeeId)) return byEmployee.get(employeeId)!;
+    const key = `unregistered:${label}`;
+    if (!byEmployee.has(key)) byEmployee.set(key, buildUnregisteredEmployeeStat(label));
+    return byEmployee.get(key)!;
+  };
+
   const items = await prisma.workflowItem.findMany({
-    where: search
-      ? {
-          OR: [
-            { designerName: { contains: search } },
-            { qcName: { contains: search } },
-            { baseName: { contains: search } },
-          ],
-        }
-      : undefined,
     include: { order: true, fileFlags: true },
   });
 
-  const byDesigner = new Map<
-    string,
-    {
-      designerName: string;
-      filesCompleted: number;
-      totalEditSeconds: number;
-      errors: number;
-      slowHours: number;
-      proActiveHours: number;
-      orders: Set<string>;
-    }
-  >();
-
   for (const item of items) {
-    if (!item.designerName) continue;
-    const key = item.designerName;
-    if (!byDesigner.has(key)) {
-      byDesigner.set(key, {
-        designerName: key,
-        filesCompleted: 0,
-        totalEditSeconds: 0,
-        errors: 0,
-        slowHours: 0,
-        proActiveHours: 0,
-        orders: new Set(),
-      });
+    const isError = item.status === "error_file_name" || item.status === "critical_error";
+    if (item.designerName) {
+      const designer = getStatForLabel(item.designerName);
+      designer.orders.add(item.orderId);
+      if (item.status === "in_progress") designer.activeFiles++;
+      if (item.needQcAt || ["need_qc", "qc_in_progress", "need_correction", "completed"].includes(item.status)) {
+        designer.filesSubmittedToQc++;
+      }
+      if (item.status === "completed") designer.filesCompleted++;
+      if (item.editDurationSeconds != null) designer.totalEditSeconds += item.editDurationSeconds;
+      if (isError) designer.errors++;
     }
-    const d = byDesigner.get(key)!;
-    d.orders.add(item.orderId);
-    if (item.status === "completed") {
-      d.filesCompleted++;
-      d.totalEditSeconds += item.editDurationSeconds ?? 0;
-    }
-    if (item.status === "error_file_name" || item.status === "critical_error") {
-      d.errors++;
+
+    if (item.qcName) {
+      const qc = getStatForLabel(item.qcName);
+      qc.orders.add(item.orderId);
+      if (item.qcInProgressAt || ["qc_in_progress", "need_correction", "completed"].includes(item.status)) {
+        qc.qcFiles++;
+      }
+      if (item.status === "completed") qc.qcCompleted++;
+      if (item.qcDurationSeconds != null) qc.totalQcSeconds += item.qcDurationSeconds;
+      if (isError) qc.errors++;
     }
   }
 
   const hourly = await prisma.hourlyPerformance.findMany();
   for (const h of hourly) {
-    const d = byDesigner.get(h.designerName);
-    if (!d) continue;
-    if (h.status === "slow" && !h.complexEditExcused) d.slowHours++;
-    if (h.status === "pro_active") d.proActiveHours++;
+    const stat = getStatForLabel(h.designerName);
+    if (h.status === "slow" && !h.complexEditExcused) stat.slowHours++;
+    if (h.status === "pro_active") stat.proActiveHours++;
   }
 
-  return [...byDesigner.values()]
-    .filter((d) => !search || d.designerName.toLowerCase().includes(search.toLowerCase()))
-    .map((d) => ({ ...d, orders: [...d.orders] }))
-    .sort((a, b) => b.filesCompleted - a.filesCompleted);
+  const query = normalizeEmployeeSearch(search ?? "");
+  return [...byEmployee.values()]
+    .filter((employee) => {
+      if (!query) return true;
+      return [
+        employee.employeeId ?? "",
+        employee.name,
+        employee.designation,
+        employee.displayName,
+      ].some((value) => normalizeEmployeeSearch(value).includes(query));
+    })
+    .map((employee) => ({
+      ...employee,
+      orders: [...employee.orders],
+      activityCount:
+        employee.filesCompleted +
+        employee.filesSubmittedToQc +
+        employee.activeFiles +
+        employee.qcFiles +
+        employee.qcCompleted,
+    }))
+    .sort((a, b) => {
+      if (b.activityCount !== a.activityCount) return b.activityCount - a.activityCount;
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    });
 }

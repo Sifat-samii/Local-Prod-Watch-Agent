@@ -20,6 +20,19 @@ export default function ShiftDashboardPage() {
     recentEvents: Array<{ id: string; eventType: string; fileName: string; occurredAt: string; order: { folderName: string } }>;
     flags: Array<{ id: string; flagType: string; details: string; fileName: string | null; order: { folderName: string } }>;
     orders: Array<{ id: string; folderName: string; folderPath: string; status: string; totalImageCount: number; workflowItems: Array<{ status: string }> }>;
+    employees: Array<{
+      employeeKey: string;
+      employeeId: string | null;
+      name: string;
+      designation: string;
+      activeFiles: number;
+      filesSubmittedToQc: number;
+      filesCompleted: number;
+      qcFiles: number;
+      slowHours: number;
+      proActiveHours: number;
+      activityCount: number;
+    }>;
     currentShift: { name: string } | null;
   } | null>(null);
   const [error, setError] = useState("");
@@ -109,6 +122,59 @@ export default function ShiftDashboardPage() {
               );
             })}
           </div>
+        )}
+      </section>
+
+      <section>
+        <CardHeader className="mb-3">
+          <CardTitle>Employee Overview</CardTitle>
+        </CardHeader>
+        {data.employees.filter((employee) => employee.activityCount > 0).length === 0 ? (
+          <EmptyState message="No employee activity recorded in the current data set" />
+        ) : (
+          <Card className="!p-0 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="table-base">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>ID</th>
+                    <th>Designation</th>
+                    <th>Active</th>
+                    <th>Submitted</th>
+                    <th>Completed</th>
+                    <th>QC</th>
+                    <th>Pace</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.employees
+                    .filter((employee) => employee.activityCount > 0)
+                    .slice(0, 20)
+                    .map((employee) => (
+                      <tr key={employee.employeeKey}>
+                        <td className="font-medium">{employee.name}</td>
+                        <td className="font-mono text-xs">{employee.employeeId ?? "-"}</td>
+                        <td className="text-xs">{employee.designation}</td>
+                        <td>{employee.activeFiles || "-"}</td>
+                        <td>{employee.filesSubmittedToQc || "-"}</td>
+                        <td>{employee.filesCompleted || "-"}</td>
+                        <td>{employee.qcFiles || "-"}</td>
+                        <td>
+                          {employee.slowHours > 0 ? (
+                            <StatusBadge status="slow" />
+                          ) : employee.proActiveHours > 0 ? (
+                            <StatusBadge status="pro_active" />
+                          ) : (
+                            <StatusBadge status="active" />
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         )}
       </section>
 

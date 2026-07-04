@@ -4,9 +4,13 @@ import {
 
   getRelativePathFromOrder,
 
+  getNestedQcFolderFromPath,
+
   getRootSubfolder,
 
   isImageFile,
+
+  isNeedCorrectionFolder,
 
   isNeedQcFolder,
 
@@ -21,9 +25,6 @@ import {
 } from "./folder-utils";
 
 import {
-
-  processFileAccessChanged,
-
   processFileAtOrderRoot,
 
   processFileDeleted,
@@ -40,25 +41,32 @@ import {
 
   processNeedQcPaste,
 
+  processNeedCorrectionPaste,
+
   processQcFolderPaste,
 
   processReadyToDeliverPaste,
 
+  resolveEmployeeFolderRole,
+
 } from "./state-engine";
 
 import { reconcileOrderFromDisk } from "./order-reconcile";
-
-export function isDesignerCopyReadEvent(orderPath: string, payload: AgentEventPayload): boolean {
-  if (payload.eventType !== "file_access_changed" || payload.accessKind !== "read") return false;
-  const rootSub = getRootSubfolder(orderPath, payload.filePath);
-  return !!(rootSub && parseDesignerFolder(rootSub));
-}
 
 import { prisma } from "./db";
 
 
 
 export type RefreshTier = "instant" | "deferred" | "none";
+
+export interface RouteAgentEventResult {
+  ok: boolean;
+  error?: string;
+  skipped?: boolean;
+  refreshTier: RefreshTier;
+  orderId?: string;
+  reason?: string;
+}
 
 
 
@@ -92,20 +100,13 @@ export function classifyAgentEventRefreshTier(
 
 
 
-  if (
-
-    payload.eventType === "file_access_changed" ||
-
-    payload.eventType === "file_removed_from_designer" ||
-
-    payload.eventType === "file_deleted"
-
-  ) {
+  if (payload.eventType === "file_removed_from_designer" || payload.eventType === "file_deleted") {
 
     const pathForRoot = payload.fromPath ?? payload.filePath;
 
     const rootSub = getRootSubfolder(orderPath, pathForRoot);
 
+    if (getNestedQcFolderFromPath(orderPath, pathForRoot)) return "deferred";
     if (rootSub && parseQcFolder(rootSub)) return "deferred";
 
     return "instant";
@@ -126,7 +127,10 @@ export function classifyAgentEventRefreshTier(
 
     if (!rootSub) return "none";
 
+    if (getNestedQcFolderFromPath(orderPath, destPath)) return "deferred";
     if (isNeedQcFolder(rootSub)) return "deferred";
+
+    if (isNeedCorrectionFolder(rootSub)) return "deferred";
 
     if (parseQcFolder(rootSub)) return "deferred";
 
@@ -170,9 +174,20 @@ async function routeFileAtDestination(
 
   if (!rootSub) return null;
 
+  const nestedQcFolder = getNestedQcFolderFromPath(orderPath, filePath);
+  if (nestedQcFolder) {
+
+    await processQcFolderPaste(orderId, orderPath, filePath, fileName, nestedQcFolder, occurredAt);
+
+    return "deferred";
+
+  }
 
 
-  if (parseDesignerFolder(rootSub)) {
+
+  const employeeRole = await resolveEmployeeFolderRole(orderId, rootSub, fileName);
+
+  if (employeeRole === "designer") {
 
     await processFileInDesignerFolder(orderId, orderPath, filePath, fileName, rootSub, occurredAt);
 
@@ -188,7 +203,15 @@ async function routeFileAtDestination(
 
   }
 
-  if (parseQcFolder(rootSub)) {
+  if (isNeedCorrectionFolder(rootSub)) {
+
+    await processNeedCorrectionPaste(orderId, orderPath, filePath, fileName, occurredAt);
+
+    return "deferred";
+
+  }
+
+  if (employeeRole === "qc") {
 
     await processQcFolderPaste(orderId, orderPath, filePath, fileName, rootSub, occurredAt);
 
@@ -210,7 +233,10 @@ async function routeFileAtDestination(
 
 
 
-export async function routeAgentEvent(payload: AgentEventPayload) {
+export async function routeAgentEvent(payload: AgentEventPayload): Promise<RouteAgentEventResult> {
+  if (!payload.orderId) {
+    return { ok: false, error: "Order id required", refreshTier: "none" as RefreshTier };
+  }
 
   const order = await prisma.order.findUnique({ where: { id: payload.orderId } });
 
@@ -270,11 +296,7 @@ export async function routeAgentEvent(payload: AgentEventPayload) {
 
 
 
-  const imageRequired =
-
-    payload.eventType !== "file_access_changed" &&
-
-    payload.eventType !== "file_removed_from_designer";
+  const imageRequired = payload.eventType !== "file_removed_from_designer";
 
 
 
@@ -292,7 +314,11 @@ export async function routeAgentEvent(payload: AgentEventPayload) {
 
     const designerFolder = getRootSubfolder(orderPath, fromPath);
 
-    if (designerFolder && parseDesignerFolder(designerFolder) && isImageFile(fileName)) {
+    const employeeRole = designerFolder
+      ? await resolveEmployeeFolderRole(order.id, designerFolder, fileName)
+      : null;
+
+    if (designerFolder && employeeRole === "designer" && isImageFile(fileName)) {
 
       await processFileRemovedFromDesigner(
 
@@ -359,69 +385,6 @@ export async function routeAgentEvent(payload: AgentEventPayload) {
 
 
   const destPath = payload.toPath ?? filePath;
-
-  const rootSub = getRootSubfolder(orderPath, destPath);
-
-
-
-  if (payload.eventType === "file_access_changed" && rootSub) {
-
-    const designer = parseDesignerFolder(rootSub);
-
-    const qc = parseQcFolder(rootSub);
-
-    if (designer) {
-
-      await processFileAccessChanged(
-
-        order.id,
-
-        orderPath,
-
-        destPath,
-
-        fileName,
-
-        "designer",
-
-        rootSub,
-
-        occurredAt,
-
-        payload.accessKind
-
-      );
-
-    } else if (qc) {
-
-      await processFileAccessChanged(
-
-        order.id,
-
-        orderPath,
-
-        destPath,
-
-        fileName,
-
-        "qc",
-
-        rootSub,
-
-        occurredAt,
-
-        payload.accessKind
-
-      );
-
-    }
-
-    const refreshTier = classifyAgentEventRefreshTier(payload, orderPath);
-
-    return { ok: true, refreshTier };
-
-  }
-
 
 
   if (payload.eventType === "file_created") {

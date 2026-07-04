@@ -56,7 +56,7 @@ export default function LoginPage() {
                 id="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="admin 1 or shift incharge 1"
+                placeholder="Sakil Khan_1003"
                 required
                 autoComplete="username"
               />

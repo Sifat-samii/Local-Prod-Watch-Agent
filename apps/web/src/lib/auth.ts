@@ -49,7 +49,12 @@ function decodeSession(raw: string): SessionUser | null {
 }
 
 export async function loginUser(username: string, password: string): Promise<SessionUser | null> {
-  const user = await prisma.user.findUnique({ where: { username } });
+  const normalizedUsername = username.trim();
+  const user =
+    (await prisma.user.findUnique({ where: { username: normalizedUsername } })) ??
+    (await prisma.user
+      .findMany()
+      .then((users) => users.find((u) => u.username.toLowerCase() === normalizedUsername.toLowerCase()) ?? null));
   if (!user) return null;
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) return null;
