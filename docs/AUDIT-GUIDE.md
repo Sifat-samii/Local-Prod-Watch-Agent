@@ -36,7 +36,7 @@ Expected result: tests pass, lint passes, build succeeds.
     - `Abul Kalam_1474`
     - `_Need_QC`
     - `_Need_QC/Abul Kalam_1474`
-    - `_Need_QC/_CH_Md. Saydul Islam_1060`
+    - `_Need_QC/_CH_Md. Saydul Islam_1060_QC`
     - `_Need_Correction`
     - `_QC_Done`
 11. Open **Live Workflow**.
@@ -44,7 +44,7 @@ Expected result: tests pass, lint passes, build succeeds.
 13. Confirm status becomes `in_progress`.
 14. Paste a matching edited file into `_Need_QC`.
 15. Confirm status becomes `need_qc`.
-16. Move the Need QC file into `_Need_QC/_CH_Md. Saydul Islam_1060`.
+16. Move the Need QC file into `_Need_QC/_CH_Md. Saydul Islam_1060_QC`.
 17. Confirm status becomes `qc_in_progress`.
 18. Optional rejection: move the QC file into `_Need_Correction`.
 19. Confirm status becomes `need_correction` with a correction flag/log.
@@ -64,6 +64,7 @@ Expected result: tests pass, lint passes, build succeeds.
 |------|----------|
 | Designer folder entry | `not_started` -> `in_progress` |
 | Need QC paste | `in_progress` -> `need_qc` |
+| Need QC wrong designer subfolder | Stays `need_qc` and shows secondary `wrong_folder`; clears when moved to the correct designer folder |
 | QC folder entry | `need_qc` -> `qc_in_progress` |
 | Need Correction paste | Only `qc_in_progress` -> `need_correction` |
 | Need Correction reclaim | Only `need_correction` -> `in_progress` through designer folder |
@@ -71,11 +72,12 @@ Expected result: tests pass, lint passes, build succeeds.
 | _Final Done detection | Only `completed` -> `final_qc` |
 | Invalid folder move | Primary status stays unchanged and secondary `wrong_folder` appears |
 | Newly added root file | New item stays `not_started`, gets `newly_added`, and increments order total |
-| QC revert | `qc_in_progress` -> `need_qc_reverted`, with `qc_revert` flag and QC revert log |
+| QC revert | `qc_in_progress` -> `need_qc` with `qc_revert` flag and QC revert log |
 | Unknown Need QC basename | `error_file_name` flag |
 | Unknown QC/RTD file | `critical_error` flag |
 | Target time missing | `missing_target_time` flag |
 | Revert to order root | Reset to `not_started` when revert rules match |
+| Same-basename extension replacement | Updates displayed filename/extension and does not create a duplicate item |
 
 ## Code Audit Paths
 
@@ -124,3 +126,4 @@ Expected result: tests pass, lint passes, build succeeds.
 3. For Week 28_2026 roster data, run `pnpm db:import-shifts` only after confirming the CSV file and target database.
 4. Confirm `WeeklyShiftAssignment` rows store Shift C overnight windows with the next-day end time.
 5. Check the Orders employee selector for DB-backed shift labels, then confirm static fallback labels still appear for employees without imported roster rows.
+

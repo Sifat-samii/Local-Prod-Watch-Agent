@@ -85,7 +85,7 @@ OrderFolder/
 ├── Designer Name_ID/
 ├── _Need_QC/
 │   ├── Designer Name_ID/
-│   └── _CH_QC Name_ID/
+│   └── _CH_QC Name_ID_QC/
 ├── _Need_Correction/
 └── _QC_Done/
 ```
@@ -103,21 +103,23 @@ not_started
   -> final_qc
 
 qc_in_progress -> need_correction -> in_progress
-qc_in_progress -> need_qc_reverted + qc_revert
+qc_in_progress -> need_qc + qc_revert
 ```
 
 Key rules:
 
 - Files start as `not_started` inside the tracked order category folder.
 - Moving/copying an image into a designer folder changes it to `in_progress`.
-- Moving a matching edited file into `_Need_QC` changes it to `need_qc`.
-- Moving a Need QC file into a QC folder under `_Need_QC` changes it to `qc_in_progress`.
+- Moving a matching edited file into `_Need_QC` or a designer folder under `_Need_QC` changes it to `need_qc`.
+- Files inside `_Need_QC/_CH_<QC Name>_<ID>_QC` are `qc_in_progress`.
+- A file inside the wrong designer folder under `_Need_QC` stays `need_qc` and receives `wrong_folder`.
 - Moving a QC In Progress file into `_Need_Correction` changes it to `need_correction`.
 - Moving a Need Correction file back to a designer folder changes it to `in_progress`.
 - Moving a QC In Progress file into `_QC_Done` changes it to `completed`; the category order becomes `qc_done` when all files are complete.
 - Moving/copying completed files into the saved `_Final Done/<main order>` folder is detected by reconciliation and changes files to `final_qc`.
 - Ready to Upload is a manual order action after all files are `final_qc`; it records the user and timestamp.
 - Invalid folder moves keep the last correct primary status and add secondary `wrong_folder`.
+- Same-basename supported image replacements update the displayed filename/extension without creating a duplicate workflow item.
 
 There is no active `claimed` status and no active `in_qc` status.
 

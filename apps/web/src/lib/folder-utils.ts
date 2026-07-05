@@ -9,7 +9,7 @@ const CONTENT_IGNORE_FOLDER_NAMES = new Set(["notes", "dont touch", "don't touch
 
 /** Name_ID with optional role suffix, any casing (e.g. Abul Kalam_1474). */
 const EMPLOYEE_FOLDER_REGEX = /^(.+?)_(\d+)(?:_(.+))?$/i;
-const QC_CHECK_FOLDER_REGEX = /^_CH_(.+?)_(\d+)$/i;
+const QC_CHECK_FOLDER_REGEX = /^_CH_(.+?)_(\d+)(?:_QC)?$/i;
 const SPECIAL_ACCESS_DESIGNATIONS = new Set([
   "team leader",
   "shift incharge",
@@ -126,7 +126,7 @@ export function parseQcFolder(name: string): { name: string; id: string; designa
 export function toQcCheckFolderName(qcName: string): string | null {
   const parsed = parseQcFolder(qcName);
   if (!parsed) return null;
-  return `_CH_${parsed.name}_${parsed.id}`;
+  return `_CH_${parsed.name}_${parsed.id}_QC`;
 }
 
 export function classifyRootFolder(folderName: string): FolderType {
@@ -205,6 +205,10 @@ export function getNestedNeedQcDesignerFolderFromParts(parts: string[]): string 
   if (!isNeedQcFolder(parts[0])) return null;
   if (parseQcFolder(parts[1])) return null;
   return parseDesignerFolder(parts[1])?.folderName ?? null;
+}
+
+export function getNestedNeedQcDesignerFolderFromPath(orderPath: string, filePath: string): string | null {
+  return getNestedNeedQcDesignerFolderFromParts(getRelativePathPartsFromOrder(orderPath, filePath));
 }
 
 export function getNestedQcFolderFromPath(orderPath: string, filePath: string): string | null {

@@ -4,6 +4,7 @@ import {
   designerKeysMatch,
   getBaseName,
   getExtension,
+  getNestedNeedQcDesignerFolderFromParts,
   getNestedQcFolderFromParts,
   getRelativePathFromOrder,
   isImageFile,
@@ -80,7 +81,8 @@ function classifyLocatedFile(
     return { relativePath, fileName, baseName, kind: "designer", rootFolder: root };
   }
   if (isNeedQcFolder(root)) {
-    return { relativePath, fileName, baseName, kind: "need_qc", rootFolder: root };
+    const nestedDesignerFolder = getNestedNeedQcDesignerFolderFromParts(parts);
+    return { relativePath, fileName, baseName, kind: "need_qc", rootFolder: nestedDesignerFolder ?? root };
   }
   if (isNeedCorrectionFolder(root)) {
     return { relativePath, fileName, baseName, kind: "need_correction", rootFolder: root };
@@ -184,6 +186,19 @@ function groupByBaseName(files: LocatedFile[]): Map<string, LocatedFile[]> {
 
 function pickLocation(locs: LocatedFile[]): LocatedFile | null {
   return pickAuthoritativeFileLocation(locs);
+}
+
+function latestImageFileData(fileName: string) {
+  return isImageFile(fileName)
+    ? {
+        rawFileName: fileName,
+        extension: getExtension(fileName),
+      }
+    : {};
+}
+
+function needQcDesignerMismatch(expectedDesigner: string | null, nestedDesignerFolder: string | null): boolean {
+  return !!(expectedDesigner && nestedDesignerFolder && !designerKeysMatch(expectedDesigner, nestedDesignerFolder));
 }
 
 async function createPersistentFlag(
@@ -385,6 +400,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           where: { id: item.id },
           data: {
             status: "in_progress",
+            ...latestImageFileData(loc.fileName),
             designerName: designerLabel,
             qcName: null,
             claimedAt: item.status === "need_correction" ? occurredAt : item.claimedAt ?? occurredAt,
@@ -414,6 +430,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     }
 
     if (loc.kind === "need_qc") {
+      const nestedDesignerFolder = loc.rootFolder && parseDesignerFolder(loc.rootFolder) ? loc.rootFolder : null;
       if (item.status === "qc_in_progress") {
         await recordFileRevert({
           orderId,
@@ -436,20 +453,24 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: {
-            status: "need_qc_reverted",
+            status: "need_qc",
+            ...latestImageFileData(loc.fileName),
+            needQcFileName: loc.fileName,
             qcName: null,
             inQcAt: null,
             qcInProgressAt: null,
             qcDurationSeconds: null,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
+            hasWrongFolderStatus: needQcDesignerMismatch(item.designerName, nestedDesignerFolder),
+            wrongFolderDetails: needQcDesignerMismatch(item.designerName, nestedDesignerFolder)
+              ? `"${loc.fileName}" belongs to ${item.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${item.designerName}.`
+              : null,
+            wrongFolderAt: needQcDesignerMismatch(item.designerName, nestedDesignerFolder) ? new Date() : null,
           },
         });
         changed = true;
         continue;
       }
-      if (!["in_progress", "need_qc", "need_qc_reverted"].includes(item.status)) {
+      if (!["in_progress", "need_qc"].includes(item.status)) {
         await markWrongFolderStatus(
           item,
           loc.fileName,
@@ -459,18 +480,20 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         changed = true;
         continue;
       }
-      if ((item.status === "need_qc" || item.status === "need_qc_reverted") && item.hasWrongFolderStatus) {
+      const wrongDesigner = needQcDesignerMismatch(item.designerName, nestedDesignerFolder);
+      if (item.status === "need_qc" && item.hasWrongFolderStatus && !wrongDesigner) {
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
         });
         changed = true;
       }
-      if (!["need_qc", "need_qc_reverted"].includes(item.status) || item.needQcFileName !== loc.fileName) {
+      if (item.status !== "need_qc" || item.needQcFileName !== loc.fileName || item.rawFileName !== loc.fileName || wrongDesigner !== item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: {
             status: "need_qc",
+            ...latestImageFileData(loc.fileName),
             needQcFileName: loc.fileName,
             needQcAt: item.needQcAt ?? occurredAt,
             completedAt: null,
@@ -492,7 +515,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     if (loc.kind === "qc" && loc.rootFolder) {
       const qcParsed = parseQcFolder(loc.rootFolder);
       const qcName = qcParsed?.folderName ?? loc.rootFolder;
-      if (!["need_qc", "need_qc_reverted", "qc_in_progress"].includes(item.status)) {
+      if (!["need_qc", "qc_in_progress"].includes(item.status)) {
         await markWrongFolderStatus(
           item,
           loc.fileName,
@@ -514,6 +537,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           where: { id: item.id },
           data: {
             status: "qc_in_progress",
+            ...latestImageFileData(loc.fileName),
+            needQcFileName: loc.fileName,
             qcName,
             inQcAt: item.inQcAt ?? occurredAt,
             qcInProgressAt: item.qcInProgressAt ?? item.inQcAt ?? occurredAt,
@@ -634,6 +659,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           where: { id: item.id },
           data: {
             status: "completed",
+            ...latestImageFileData(loc.fileName),
             completedFileName: loc.fileName,
             completedAt: item.completedAt ?? occurredAt,
             hasWrongFolderStatus: false,
@@ -670,6 +696,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           where: { id: item.id },
           data: {
             status: "final_qc",
+            ...latestImageFileData(finalFile.fileName),
             completedFileName: finalFile.fileName,
             completedAt: item.completedAt ?? occurredAt,
             hasWrongFolderStatus: false,

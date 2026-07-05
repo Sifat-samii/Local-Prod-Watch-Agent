@@ -29,18 +29,19 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Register order | Done | Orders page loads a main folder tree and registers each category folder as a tracked order |
 | Live Workflow | Done | Separate `/shift-incharge/production` page |
 | Registered order management | Done | Separate `/shift-incharge/orders` page |
-| Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_QC_Done`, designer submission folders under `_Need_QC`, `_CH_...` QC folders |
+| Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_QC_Done`, designer submission folders under `_Need_QC`, `_CH_<Name>_<ID>_QC` QC folders |
 | Assign designers | Done | Creates/removes designer folders |
 | Assign QC | Done | Creates/removes QC folders inside `_Need_QC` |
 | Manual matching QC folder discovery | Done | Valid manually-created QC folders are accepted by folder naming rules |
 | Watch order folders | Done | `apps/watch-agent` polls active watches and posts events |
 | Designer state | Done | Designer folder entry -> `in_progress` |
-| Need QC state | Done | Basename match, edit duration recorded |
-| QC In Progress state | Done | QC folder entry -> `qc_in_progress` |
+| Need QC state | Done | Active anywhere under `_Need_QC` except QC-owned folders; validates wrong designer subfolders |
+| QC In Progress state | Done | `_Need_QC/_CH_<Name>_<ID>_QC` entry -> `qc_in_progress`; clears `qc_revert` |
 | Need Correction state | Done | Only current `qc_in_progress` files can become `need_correction` |
 | Completed state | Done | `_QC_Done` full filename match |
 | Final QC state | Done | Reconciliation detects files in saved `_Final Done/<main order>` path |
 | Ready to Upload | Done | Manual order action records user and timestamp after all files reach `final_qc` |
+| Same-basename extension replacement | Done | Latest supported image filename/extension is displayed without duplicating workflow items |
 | Wrong folder secondary status | Done | Invalid destination keeps primary status and adds `wrong_folder` |
 | Newly added files | Done | Root additions after registration become `not_started`, get `newly_added`, and increment total count |
 | Revert/correction logs | Done | Order cards show Revert Log and Correction Log |
@@ -60,7 +61,6 @@ not_started
 not_started_reverted
 in_progress
 need_qc
-need_qc_reverted
 need_correction
 error_file_name
 qc_in_progress

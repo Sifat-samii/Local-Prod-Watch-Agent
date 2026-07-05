@@ -58,7 +58,7 @@ describe("folder-utils", () => {
 
   it("parses QC folder names", () => {
     expect(parseQcFolder("Md. Saydul Islam_1060_QC")?.folderName).toBe("Md. Saydul Islam_1060_QC");
-    expect(parseQcFolder("_CH_Md. Saydul Islam_1060")?.folderName).toBe("_CH_Md. Saydul Islam_1060");
+    expect(parseQcFolder("_CH_Md. Saydul Islam_1060_QC")?.folderName).toBe("_CH_Md. Saydul Islam_1060_QC");
     expect(parseQcFolder("Riaz Hossain_1429_Team Leader")?.designation).toBe("Team Leader");
   });
 
@@ -89,7 +89,7 @@ describe("folder-utils", () => {
     expect(isValidAssignmentFormat("Md. Shawon Khan_1036")).toBe(true);
     expect(isValidAssignmentFormat("Riaz Hossain_1429_Team Leader")).toBe(true);
     expect(isValidAssignmentFormat("Md. Saydul Islam_1060_QC")).toBe(false);
-    expect(isValidAssignmentFormat("_CH_Md. Saydul Islam_1060")).toBe(false);
+    expect(isValidAssignmentFormat("_CH_Md. Saydul Islam_1060_QC")).toBe(false);
     expect(isValidAssignmentFormat("Abul Kalam")).toBe(false);
   });
 
@@ -330,13 +330,13 @@ describe("designer folder filesystem helpers", () => {
     try {
       const created = await ensureQcFolders(dir, ["Md. Saydul Islam_1060_QC", "bad", "Md. Biplob Wased_1075_QC"]);
 
-      expect(created).toEqual(["_CH_Md. Saydul Islam_1060", "_CH_Md. Biplob Wased_1075"]);
-      expect((await fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060"))).isDirectory()).toBe(true);
-      expect((await fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Biplob Wased_1075"))).isDirectory()).toBe(true);
+      expect(created).toEqual(["_CH_Md. Saydul Islam_1060_QC", "_CH_Md. Biplob Wased_1075_QC"]);
+      expect((await fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060_QC"))).isDirectory()).toBe(true);
+      expect((await fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Biplob Wased_1075_QC"))).isDirectory()).toBe(true);
       await expect(fs.stat(path.join(dir, "bad"))).rejects.toBeTruthy();
 
       await expect(deleteQcFolder(dir, "Md. Saydul Islam_1060_QC")).resolves.toBe(true);
-      await expect(fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060"))).rejects.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060_QC"))).rejects.toBeTruthy();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -441,3 +441,4 @@ describe("event-router refresh tiers", () => {
     expect(classifyAgentEventRefreshTier(payload({ eventType: "file_created" }), orderPath)).toBe("instant");
   });
 });
+

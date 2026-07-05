@@ -98,7 +98,6 @@ const WORKFLOW_STATUS_ORDER = [
   "reverted",
   "in_progress",
   "need_qc",
-  "need_qc_reverted",
   "qc_in_progress",
   "need_correction",
   "completed",

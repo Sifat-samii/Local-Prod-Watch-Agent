@@ -7,7 +7,6 @@ export type WorkflowStatus =
   | "not_started_reverted"
   | "in_progress"
   | "need_qc"
-  | "need_qc_reverted"
   | "need_correction"
   | "error_file_name"
   | "qc_in_progress"

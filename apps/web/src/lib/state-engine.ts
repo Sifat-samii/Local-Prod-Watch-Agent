@@ -6,6 +6,7 @@ import {
   designerKeysMatch,
   getBaseName,
   getExtension,
+  getNestedNeedQcDesignerFolderFromPath,
   getNestedQcFolderFromPath,
   getRelativePathFromOrder,
   getRootSubfolder,
@@ -33,6 +34,22 @@ import {
 } from "./workflow-reset";
 import { recordFileRevert } from "./revert-log";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
+
+function latestImageFileData(fileName: string) {
+  return isImageFile(fileName)
+    ? {
+        rawFileName: fileName,
+        extension: getExtension(fileName),
+      }
+    : {};
+}
+
+function needQcDesignerMismatch(
+  expectedDesigner: string | null,
+  nestedDesignerFolder: string | null
+): boolean {
+  return !!(expectedDesigner && nestedDesignerFolder && !designerKeysMatch(expectedDesigner, nestedDesignerFolder));
+}
 
 async function getShifts(): Promise<ShiftInfo[]> {
   const shifts = await prisma.shift.findMany();
@@ -690,7 +707,7 @@ export async function processFileDeleted(
     return;
   }
 
-  if (isDirectNeedQcFilePath(orderPath, filePath) && (item.status === "need_qc" || item.status === "need_qc_reverted")) {
+  if (isDirectNeedQcFilePath(orderPath, filePath) && item.status === "need_qc") {
     await prisma.fileInstance.deleteMany({
       where: { workflowItemId: item.id, folderType: "need_qc" },
     });
@@ -742,7 +759,7 @@ export async function processFileDeleted(
     await prisma.workflowItem.update({
       where: { id: item.id },
       data: {
-        status: "need_qc_reverted",
+        status: "need_qc",
         qcName: null,
         inQcAt: null,
         qcInProgressAt: null,
@@ -807,6 +824,8 @@ export async function processFileMoved(
     const existing = await findWorkflowItemForFile(orderId, fileName);
     const fromRole = fromSub ? await resolveEmployeeFolderRole(orderId, fromSub, fileName) : null;
     if ((fromNestedQcFolder || (fromSub && fromRole === "qc")) && existing?.status === "qc_in_progress") {
+      const nestedDesignerFolder = getNestedNeedQcDesignerFolderFromPath(orderPath, toPath);
+      const wrongDesigner = needQcDesignerMismatch(existing.designerName, nestedDesignerFolder);
       const shifts = await getShifts();
       const shift = getShiftForTimestamp(occurredAt, shifts);
       const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
@@ -835,14 +854,29 @@ export async function processFileMoved(
       await prisma.workflowItem.update({
         where: { id: existing.id },
         data: {
-          status: "need_qc_reverted",
+          status: "need_qc",
+          ...latestImageFileData(fileName),
+          needQcFileName: fileName,
           qcName: null,
           inQcAt: null,
           qcInProgressAt: null,
           qcDurationSeconds: null,
-          hasWrongFolderStatus: false,
-          wrongFolderDetails: null,
-          wrongFolderAt: null,
+          hasWrongFolderStatus: wrongDesigner,
+          wrongFolderDetails: wrongDesigner
+            ? `"${fileName}" belongs to ${existing.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${existing.designerName}.`
+            : null,
+          wrongFolderAt: wrongDesigner ? new Date() : null,
+        },
+      });
+      await prisma.fileInstance.create({
+        data: {
+          workflowItemId: existing.id,
+          fileName,
+          relativePath: getRelativePathFromOrder(orderPath, toPath),
+          folderType: "need_qc",
+          statusAtDetect: "need_qc",
+          designerName: existing.designerName,
+          detectedAt: occurredAt,
         },
       });
       await logEvent(orderId, shiftId, "reverted_from_qc", toPath, fileName, existing.id, fromPath, toPath);
@@ -955,6 +989,7 @@ export async function processFileInDesignerFolder(
     where: { id: item.id },
     data: {
       status: "in_progress",
+      ...latestImageFileData(fileName),
       designerName: designerLabel,
       claimedAt: occurredAt,
       inProgressAt: occurredAt,
@@ -1034,6 +1069,7 @@ export async function processFileRemovedFromDesigner(
       where: { id: item.id },
       data: {
         status: "in_progress",
+        ...latestImageFileData(fileName),
         designerName: designerLabel,
         claimedAt: occurredAt,
         inProgressAt: occurredAt,
@@ -1067,6 +1103,89 @@ export async function processNeedQcPaste(
   const shiftId = shift?.id ?? (await prisma.shift.findFirst())!.id;
   const pasteBase = getBaseName(fileName);
   const rel = getRelativePathFromOrder(orderPath, filePath);
+  const nestedDesignerFolder = getNestedNeedQcDesignerFolderFromPath(orderPath, filePath);
+  const existing = await findWorkflowItemForFile(orderId, fileName);
+
+  if (existing?.status === "qc_in_progress") {
+    await recordFileRevert({
+      orderId,
+      workflowItemId: existing.id,
+      fileName,
+      baseName: existing.baseName,
+      revertedByDesigner: existing.qcName,
+      previousStatus: existing.status,
+      revertType: "qc",
+      filePath,
+      fromPath: filePath,
+      occurredAt,
+    });
+    await createPersistentFlag(
+      orderId,
+      "qc_revert",
+      `QC reverted "${fileName}" back to Need QC`,
+      existing.id,
+      fileName
+    );
+    const wrongDesigner = needQcDesignerMismatch(existing.designerName, nestedDesignerFolder);
+    await prisma.workflowItem.update({
+      where: { id: existing.id },
+      data: {
+        status: "need_qc",
+        ...latestImageFileData(fileName),
+        needQcFileName: fileName,
+        qcName: null,
+        inQcAt: null,
+        qcInProgressAt: null,
+        qcDurationSeconds: null,
+        hasWrongFolderStatus: wrongDesigner,
+        wrongFolderDetails: wrongDesigner
+          ? `"${fileName}" belongs to ${existing.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${existing.designerName}.`
+          : null,
+        wrongFolderAt: wrongDesigner ? new Date() : null,
+      },
+    });
+    await prisma.fileInstance.create({
+      data: {
+        workflowItemId: existing.id,
+        fileName,
+        relativePath: rel,
+        folderType: "need_qc",
+        statusAtDetect: "need_qc",
+        designerName: existing.designerName,
+        detectedAt: occurredAt,
+      },
+    });
+    await logEvent(orderId, shiftId, "reverted_from_qc", filePath, fileName, existing.id, undefined, filePath);
+    return;
+  }
+
+  if (existing?.status === "need_qc") {
+    const wrongDesigner = needQcDesignerMismatch(existing.designerName, nestedDesignerFolder);
+    await prisma.workflowItem.update({
+      where: { id: existing.id },
+      data: {
+        ...latestImageFileData(fileName),
+        needQcFileName: fileName,
+        hasWrongFolderStatus: wrongDesigner,
+        wrongFolderDetails: wrongDesigner
+          ? `"${fileName}" belongs to ${existing.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${existing.designerName}.`
+          : null,
+        wrongFolderAt: wrongDesigner ? new Date() : null,
+      },
+    });
+    await prisma.fileInstance.create({
+      data: {
+        workflowItemId: existing.id,
+        fileName,
+        relativePath: rel,
+        folderType: "need_qc",
+        statusAtDetect: "need_qc",
+        designerName: existing.designerName,
+        detectedAt: occurredAt,
+      },
+    });
+    return;
+  }
 
   const inProgressItems = await prisma.workflowItem.findMany({
     where: {
@@ -1081,14 +1200,7 @@ export async function processNeedQcPaste(
   );
 
   if (!match || !match.designerName) {
-    const existing = await findWorkflowItemForFile(orderId, fileName);
     if (existing) {
-      if (existing.status === "need_qc") {
-        if (existing.hasWrongFolderStatus) {
-          await clearWrongFolderStatus(existing.id);
-        }
-        return;
-      }
       await markWrongFolderStatus(
         orderId,
         shiftId,
@@ -1119,17 +1231,21 @@ export async function processNeedQcPaste(
     durationInferred = true;
   }
 
+  const wrongDesigner = needQcDesignerMismatch(match.designerName, nestedDesignerFolder);
   await prisma.workflowItem.update({
     where: { id: match.id },
     data: {
       status: "need_qc",
+      ...latestImageFileData(fileName),
       needQcAt: occurredAt,
       needQcFileName: fileName,
       editDurationSeconds,
       durationInferred,
-      hasWrongFolderStatus: false,
-      wrongFolderDetails: null,
-      wrongFolderAt: null,
+      hasWrongFolderStatus: wrongDesigner,
+      wrongFolderDetails: wrongDesigner
+        ? `"${fileName}" belongs to ${match.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${match.designerName}.`
+        : null,
+      wrongFolderAt: wrongDesigner ? new Date() : null,
     },
   });
 
@@ -1169,7 +1285,7 @@ export async function processQcFolderPaste(
     where: {
       orderId,
       baseName,
-      status: { in: ["need_qc", "need_qc_reverted"] },
+      status: "need_qc",
     },
   });
 
@@ -1182,6 +1298,13 @@ export async function processQcFolderPaste(
       if (any.hasWrongFolderStatus) {
         await clearWrongFolderStatus(any.id);
       }
+      await prisma.workflowItem.update({
+        where: { id: any.id },
+        data: {
+          ...latestImageFileData(fileName),
+          needQcFileName: fileName,
+        },
+      });
       await markLatestRevertReclaimed(any.id, "qc", parsed.folderName, occurredAt);
       await clearWorkflowItemFlag(orderId, any.id, "qc_revert");
       return;
@@ -1219,27 +1342,12 @@ export async function processQcFolderPaste(
     }
   }
 
-  const needExt = item.needQcFileName ? getExtension(item.needQcFileName) : getExtension(fileName);
-  const fileExt = getExtension(fileName);
-  if (needExt && fileExt !== needExt) {
-    await createFlag(
-      orderId,
-      "critical_error",
-      `Extension changed in QC folder: expected .${needExt}, got .${fileExt}`,
-      item.id,
-      fileName
-    );
-    await prisma.workflowItem.update({
-      where: { id: item.id },
-      data: { status: "critical_error" },
-    });
-    return;
-  }
-
   await prisma.workflowItem.update({
     where: { id: item.id },
     data: {
       status: "qc_in_progress",
+      ...latestImageFileData(fileName),
+      needQcFileName: fileName,
       qcName: parsed.folderName,
       inQcAt: occurredAt,
       qcInProgressAt: occurredAt,
@@ -1298,7 +1406,7 @@ export async function processNeedCorrectionPaste(
   if (!matchItem) {
     matchItem = qcItems.find((i) => {
       const qcFile = i.needQcFileName ?? i.rawFileName;
-      return qcFile.toLowerCase() === fileName.toLowerCase();
+      return qcFile.toLowerCase() === fileName.toLowerCase() || i.baseName.toLowerCase() === getBaseName(fileName).toLowerCase();
     });
   }
 
@@ -1465,6 +1573,7 @@ export async function processReadyToDeliverPaste(
     where: { id: matchItem.id },
     data: {
       status: "completed",
+      ...latestImageFileData(fileName),
       completedAt: occurredAt,
       completedFileName: fileName,
       qcDurationSeconds,

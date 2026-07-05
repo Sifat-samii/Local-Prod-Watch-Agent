@@ -95,7 +95,7 @@ export async function resetWorkflowItemToNotStarted(
     imageCategory?: string | null;
     targetEditMinutes?: number | null;
     reverted?: boolean;
-    revertedStatus?: "not_started_reverted" | "need_qc_reverted";
+    revertedStatus?: "not_started_reverted";
   }
 ) {
   await prisma.fileInstance.deleteMany({ where: { workflowItemId: itemId } });

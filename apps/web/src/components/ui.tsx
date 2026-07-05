@@ -143,7 +143,6 @@ const STATUS_STYLES: Record<string, string> = {
   not_started_reverted: "bg-orange-50 text-orange-700 border-orange-200",
   in_progress: "bg-cyan-50 text-cyan-700 border-cyan-200",
   need_qc: "bg-amber-50 text-amber-700 border-amber-200",
-  need_qc_reverted: "bg-amber-50 text-amber-800 border-amber-300",
   need_correction: "bg-red-50 text-red-700 border-red-200",
   qc_in_progress: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
   completed: "bg-emerald-50 text-emerald-700 border-emerald-200",

@@ -107,8 +107,8 @@ Current master-data sources:
 | Physical Event | Function | Result |
 |----------------|----------|--------|
 | File enters designer folder | `processFileInDesignerFolder` | `in_progress` |
-| File enters Need QC | `processNeedQcPaste` | `need_qc` |
-| File enters QC folder | `processQcFolderPaste` | `qc_in_progress` |
+| File enters Need QC root/designer subfolder | `processNeedQcPaste` | `need_qc`, plus `wrong_folder` if the designer subfolder is not the assigned designer |
+| File enters `_Need_QC/_CH_<Name>_<ID>_QC` | `processQcFolderPaste` | `qc_in_progress`, clears `qc_revert` |
 | File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
 | File enters `_QC_Done` | `processReadyToDeliverPaste` | `completed` |
 | File appears in saved `_Final Done/<main order>` | `reconcileOrderFromDisk` | `final_qc` |
