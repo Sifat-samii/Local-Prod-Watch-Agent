@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, Copy, File, FileImage, FolderClosed } from "lucide-react";
 import {
   Button,
   Card,
@@ -24,6 +25,14 @@ interface ScanResult {
   imageCount: number;
   files: { fileName: string; relativePath: string }[];
   truncated?: boolean;
+}
+
+interface TreeEntry {
+  name: string;
+  path: string;
+  relativePath: string;
+  type: "file" | "folder";
+  children?: TreeEntry[];
 }
 
 interface WorkflowItem {
@@ -50,6 +59,15 @@ interface EmployeeOption {
   employeeId: string;
   designation: string;
   assignmentName: string;
+  weeklyShiftLabel: string | null;
+  weeklyShiftWeek: string | null;
+  weeklyShiftStartsAt: string | null;
+  weeklyShiftEndsAt: string | null;
+  weeklyShiftRealtime: boolean;
+}
+
+function employeeShiftLabel(employee: EmployeeOption): string {
+  return employee.weeklyShiftLabel ?? WEEKLY_SHIFT_BY_EMPLOYEE_ID[employee.employeeId] ?? "";
 }
 
 interface TargetTimeOption {
@@ -62,7 +80,7 @@ interface TargetTimeOption {
 function assignmentOptionMatches(employee: EmployeeOption, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  const shift = WEEKLY_SHIFT_BY_EMPLOYEE_ID[employee.employeeId] ?? "";
+  const shift = employeeShiftLabel(employee);
   const compactQuery = q.replace(/[^a-z0-9]/g, "");
   return [
     employee.assignmentName,
@@ -115,7 +133,13 @@ function EmployeeAssignmentInput({
       {open && filteredOptions.length > 0 && (
         <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-card shadow-elevated text-foreground">
           {filteredOptions.map((employee) => {
-            const shift = WEEKLY_SHIFT_BY_EMPLOYEE_ID[employee.employeeId] ?? "Shift not listed";
+            const shift = employeeShiftLabel(employee) || "Shift not listed";
+            const shiftTiming =
+              employee.weeklyShiftStartsAt && employee.weeklyShiftEndsAt
+                ? `${new Date(employee.weeklyShiftStartsAt).toLocaleString()} - ${new Date(
+                    employee.weeklyShiftEndsAt
+                  ).toLocaleString()}`
+                : "";
             return (
               <button
                 key={`${employee.employeeId}-${employee.assignmentName}`}
@@ -130,6 +154,7 @@ function EmployeeAssignmentInput({
                 <span className="block text-sm font-medium text-foreground">{employee.assignmentName}</span>
                 <span className="block text-xs text-muted-foreground mt-0.5">
                   {employee.employeeId} - {employee.designation} - {shift}
+                  {shiftTiming ? ` - ${shiftTiming}` : ""}
                 </span>
               </button>
             );
@@ -171,12 +196,28 @@ function EmployeeAssignmentDatalists({
   );
 }
 
+function collectFolderPaths(entries: TreeEntry[]): string[] {
+  return entries.flatMap((entry) => [
+    ...(entry.type === "folder" ? [entry.path] : []),
+    ...(entry.children ? collectFolderPaths(entry.children) : []),
+  ]);
+}
+
 export default function OrdersPage() {
-  const [folderName, setFolderName] = useState("");
-  const [folderPath, setFolderPath] = useState("");
+  const [mainFolderName, setMainFolderName] = useState("");
+  const [mainFolderPath, setMainFolderPath] = useState("");
+  const [finalDonePath, setFinalDonePath] = useState("");
+  const [mainTree, setMainTree] = useState<TreeEntry[]>([]);
+  const [expandedTreePaths, setExpandedTreePaths] = useState<Set<string>>(new Set());
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [categoryFormOpen, setCategoryFormOpen] = useState(false);
+  const [orderCategoryPath, setOrderCategoryPath] = useState("");
+  const [orderCategoryName, setOrderCategoryName] = useState("");
   const [clientName, setClientName] = useState("");
   const [imageCategory, setImageCategory] = useState("");
-  const [avgEditMinutes, setAvgEditMinutes] = useState(15);
+  const [productionMinutes, setProductionMinutes] = useState(15);
+  const [qcMinutes, setQcMinutes] = useState(15);
+  const [clientAverageMinutes, setClientAverageMinutes] = useState(15);
   const [designerInput, setDesignerInput] = useState("");
   const [qcInput, setQcInput] = useState("");
   const [designers, setDesigners] = useState<string[]>([]);
@@ -292,21 +333,66 @@ export default function OrdersPage() {
     [targetTimes, clientName, imageCategory]
   );
 
-  function handlePathChange(nextPath: string) {
-    setFolderPath(nextPath);
+  function handleMainPathChange(nextPath: string) {
+    setMainFolderPath(nextPath);
     const base = nextPath.split(/[/\\]/).filter(Boolean).pop();
-    if (base && !folderName) {
-      setFolderName(base);
+    if (base) {
+      setMainFolderName(base);
     }
+    setMainTree([]);
+    setExpandedTreePaths(new Set());
+    setCategoryFormOpen(false);
+    setOrderCategoryPath("");
+    setOrderCategoryName("");
+    setScan(null);
   }
 
-  async function handleScan() {
+  function handleCategoryPathChange(nextPath: string) {
+    setOrderCategoryPath(nextPath);
+    const base = nextPath.split(/[/\\]/).filter(Boolean).pop();
+    setOrderCategoryName(base ?? "");
+    setScan(null);
+  }
+
+  async function loadMainTree() {
+    setTreeLoading(true);
+    setError("");
+    const res = await fetch("/api/orders/tree", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folderPath: mainFolderPath }),
+    });
+    const data = await res.json();
+    setTreeLoading(false);
+    if (!res.ok) {
+      setError(data.error);
+      return;
+    }
+    setMainFolderName(data.folderName ?? mainFolderName);
+    const tree = (data.tree ?? []) as TreeEntry[];
+    setMainTree(tree);
+    setExpandedTreePaths(new Set(collectFolderPaths(tree)));
+  }
+
+  function toggleTreePath(folderPath: string) {
+    setExpandedTreePaths((current) => {
+      const next = new Set(current);
+      if (next.has(folderPath)) {
+        next.delete(folderPath);
+      } else {
+        next.add(folderPath);
+      }
+      return next;
+    });
+  }
+
+  async function handleScanCategory() {
     setScanning(true);
     setError("");
     const res = await fetch("/api/orders/scan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folderPath }),
+      body: JSON.stringify({ folderPath: orderCategoryPath }),
     });
     const data = await res.json();
     setScanning(false);
@@ -315,8 +401,8 @@ export default function OrdersPage() {
       return;
     }
     setScan(data);
-    if (data.folderName && !folderName) {
-      setFolderName(data.folderName);
+    if (data.folderName) {
+      setOrderCategoryName(data.folderName);
     }
   }
 
@@ -339,6 +425,7 @@ export default function OrdersPage() {
   function handleClientChange(nextClientName: string) {
     setClientName(nextClientName);
     setImageCategory("");
+    setScan(null);
   }
 
   function handleCategoryChange(nextImageCategory: string) {
@@ -348,7 +435,11 @@ export default function OrdersPage() {
         row.clientName.toLowerCase() === clientName.toLowerCase() &&
         row.imageCategory.toLowerCase() === nextImageCategory.toLowerCase()
     );
-    if (target) setAvgEditMinutes(target.targetMinutesPerImage);
+    if (target) {
+      setProductionMinutes(target.targetMinutesPerImage);
+      setQcMinutes(target.targetMinutesPerImage);
+      setClientAverageMinutes(target.targetMinutesPerImage);
+    }
   }
 
   async function handlePush() {
@@ -359,11 +450,17 @@ export default function OrdersPage() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        folderPath,
-        folderName,
+        mainFolderPath,
+        mainFolderName,
+        finalDonePath,
+        orderCategoryPath,
+        orderCategoryName,
+        folderName: `${mainFolderName} - ${orderCategoryName}`,
         clientName,
         imageCategory,
-        avgEditMinutes,
+        avgEditMinutes: clientAverageMinutes,
+        productionMinutes,
+        qcMinutes,
         designerNames: designers,
         qcNames: qcs,
       }),
@@ -375,9 +472,9 @@ export default function OrdersPage() {
       return;
     }
     setSuccess(`Order "${data.order.folderName}" pushed to production`);
-    setFolderPath("");
-    setFolderName("");
-    setClientName("");
+    setCategoryFormOpen(false);
+    setOrderCategoryPath("");
+    setOrderCategoryName("");
     setImageCategory("");
     setDesigners([]);
     setQcs([]);
@@ -407,6 +504,20 @@ export default function OrdersPage() {
     loadOrdersWithSync(orderId);
   }
 
+  async function markReadyToUpload(orderId: string) {
+    setError("");
+    const result = await clientFetchJson(`/api/orders/${orderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "ready_to_upload" }),
+    });
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    await loadOrdersWithSync(orderId);
+  }
+
   return (
     <div className="w-full space-y-8 animate-fade-in">
       <EmployeeAssignmentDatalists designerOptions={designerOptions} qcOptions={qcOptions} />
@@ -430,147 +541,212 @@ export default function OrdersPage() {
 
       <Card className="w-full space-y-5">
         <CardHeader>
-          <CardTitle>New Order</CardTitle>
+          <CardTitle>Main Order</CardTitle>
         </CardHeader>
         {error && <ErrorState message={error} />}
         {success && <SuccessAlert message={success} />}
-        <div className="grid gap-4 xl:grid-cols-[minmax(220px,0.8fr)_minmax(360px,1.4fr)_auto] xl:items-end">
-          <div>
-            <Label hint="Display name for this order (e.g. client batch name)">Order folder name</Label>
-            <Input
-              value={folderName}
-              onChange={(e) => setFolderName(e.target.value)}
-              placeholder="FN_Summer_2026"
-            />
+        <div className="grid gap-5 xl:grid-cols-[minmax(240px,0.8fr)_minmax(520px,1.4fr)]">
+          <div className="space-y-4">
+            <div>
+              <Label>Main order name</Label>
+              <Input
+                value={mainFolderName}
+                onChange={(e) => setMainFolderName(e.target.value)}
+                placeholder="FN_Summer_2026"
+              />
+            </div>
+            <div>
+              <Label>Client</Label>
+              <select
+                className="input-base"
+                value={clientName}
+                onChange={(e) => handleClientChange(e.target.value)}
+              >
+                <option value="">Select client</option>
+                {clientOptions.map((client) => (
+                  <option key={client} value={client}>
+                    {client}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              onClick={() => setCategoryFormOpen(true)}
+              disabled={!mainFolderPath || !clientName}
+            >
+              Add Order Category
+            </Button>
           </div>
-          <div>
-            <Label>Order folder path</Label>
-            <Input
-              className="font-mono"
-              value={folderPath}
-              onChange={(e) => handlePathChange(e.target.value)}
-              placeholder="E:\Production\FN_Summer_2026"
-            />
+
+          <div className="space-y-3 min-w-0">
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+              <div>
+                <Label>Main order folder path</Label>
+                <Input
+                  className="font-mono"
+                  value={mainFolderPath}
+                  onChange={(e) => handleMainPathChange(e.target.value)}
+                  placeholder="E:\Production\FN_Summer_2026"
+                />
+              </div>
+              <Button
+                className="w-full sm:w-auto"
+                variant="secondary"
+                onClick={loadMainTree}
+                disabled={!mainFolderPath || treeLoading}
+                loading={treeLoading}
+              >
+                {treeLoading ? "Loading..." : "Load tree"}
+              </Button>
+            </div>
+            <div>
+              <Label>_Final Done folder path</Label>
+              <Input
+                className="font-mono"
+                value={finalDonePath}
+                onChange={(e) => setFinalDonePath(e.target.value)}
+                placeholder="E:\Production\_Final Done"
+              />
+            </div>
+
+            {mainTree.length > 0 && (
+              <div className="rounded-lg border border-border/70 bg-background/60 p-3 max-h-[520px] overflow-auto shadow-inner">
+                <TreeList entries={mainTree} expandedPaths={expandedTreePaths} onToggle={toggleTreePath} />
+              </div>
+            )}
           </div>
-          <div>
+        </div>
+      </Card>
+
+      {categoryFormOpen && (
+        <Card className="w-full space-y-5">
+          <CardHeader>
+            <CardTitle>Order Category</CardTitle>
+          </CardHeader>
+          <div className="grid gap-4 xl:grid-cols-[minmax(360px,1.4fr)_minmax(220px,0.8fr)_auto] xl:items-end">
+            <div>
+              <Label>Order category path</Label>
+              <Input
+                className="font-mono"
+                value={orderCategoryPath}
+                onChange={(e) => handleCategoryPathChange(e.target.value)}
+                placeholder={`${mainFolderPath}\\Category`}
+              />
+            </div>
+            <div>
+              <Label>Order category folder name</Label>
+              <Input value={orderCategoryName} onChange={(e) => setOrderCategoryName(e.target.value)} />
+            </div>
             <Button
               className="w-full xl:w-auto"
               variant="secondary"
-              onClick={handleScan}
-              disabled={!folderPath || scanning}
+              onClick={handleScanCategory}
+              disabled={!orderCategoryPath || scanning}
               loading={scanning}
             >
-              {scanning ? "Scanning..." : "Preview scan"}
+              {scanning ? "Scanning..." : "Scan category"}
             </Button>
           </div>
-        </div>
-        {scan && (
-          <div className="text-sm text-muted px-3 py-2 rounded-lg bg-primary-muted border border-primary/15">
-            Found <strong className="text-foreground">{scan.imageCount}</strong> image files
-            {scan.truncated && " (showing first 100)"}
-          </div>
-        )}
-        <div className="grid gap-4 xl:grid-cols-[minmax(240px,1fr)_minmax(240px,1fr)_minmax(180px,auto)] xl:items-end">
-          <div>
-            <Label>Client</Label>
-            <select
-              className="input-base"
-              value={clientName}
-              onChange={(e) => handleClientChange(e.target.value)}
-            >
-              <option value="">Select client</option>
-              {clientOptions.map((client) => (
-                <option key={client} value={client}>
-                  {client}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label hint="Should match the image category folder name">Order category</Label>
-            <select
-              className="input-base"
-              value={imageCategory}
-              onChange={(e) => handleCategoryChange(e.target.value)}
-              disabled={!clientName}
-            >
-              <option value="">Select category</option>
-              {categoryOptions.map((category) => (
-                <option key={category.id} value={category.imageCategory}>
-                  {category.imageCategory}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <Label
+
+          {scan && (
+            <div className="text-sm text-muted px-3 py-2 rounded-lg bg-primary-muted border border-primary/15">
+              Found <strong className="text-foreground">{scan.imageCount}</strong> tracked image files
+              {scan.truncated && " (showing first 100)"}
+            </div>
+          )}
+
+          <div className="grid gap-4 xl:grid-cols-[minmax(240px,1fr)_repeat(3,minmax(150px,0.5fr))] xl:items-end">
+            <div>
+              <Label hint="Loaded from the selected client's target-time categories">Order category</Label>
+              <select
+                className="input-base"
+                value={imageCategory}
+                onChange={(e) => handleCategoryChange(e.target.value)}
+                disabled={!clientName}
+              >
+                <option value="">Select category</option>
+                {categoryOptions.map((category) => (
+                  <option key={category.id} value={category.imageCategory}>
+                    {category.imageCategory}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <StepperInput label="Production time" value={productionMinutes} onChange={setProductionMinutes} />
+            <StepperInput label="QC time" value={qcMinutes} onChange={setQcMinutes} />
+            <StepperInput
+              label="Client average"
+              value={clientAverageMinutes}
+              onChange={setClientAverageMinutes}
               hint={
                 selectedTargetTime
-                  ? `Loaded from master data: ${selectedTargetTime.targetMinutesPerImage} min/image`
-                  : "Editable fallback for this order"
+                  ? `Master data: ${selectedTargetTime.targetMinutesPerImage} min/image`
+                  : "Used as order average"
               }
-            >
-              Average edit time (minutes)
-            </Label>
-            <Input
-              type="number"
-              min={1}
-              className="w-full xl:w-36"
-              value={avgEditMinutes}
-              onChange={(e) => setAvgEditMinutes(Number(e.target.value))}
             />
           </div>
-        </div>
-        <div className="grid gap-4 xl:grid-cols-2">
+
+          <div className="grid gap-4 xl:grid-cols-2">
           <div>
-            <Label>Assigned designers</Label>
-            <div className="flex gap-2">
-              <EmployeeAssignmentInput
-                value={designerInput}
-                onChange={setDesignerInput}
-                options={designerOptions}
-                placeholder="Search name or ID"
-                onEnter={addDesigner}
-              />
-              <Button type="button" variant="secondary" onClick={addDesigner}>
-                Add
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-2 mt-2">
-              {designers.map((d) => (
-                <DesignerTag key={d} name={d} onRemove={() => setDesigners(designers.filter((x) => x !== d))} />
-              ))}
-            </div>
+              <Label>Assigned designers</Label>
+              <div className="flex gap-2">
+                <EmployeeAssignmentInput
+                  value={designerInput}
+                  onChange={setDesignerInput}
+                  options={designerOptions}
+                  placeholder="Search name or ID"
+                  onEnter={addDesigner}
+                />
+                <Button type="button" variant="secondary" onClick={addDesigner}>
+                  Add
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2 mt-2">
+                {designers.map((d) => (
+                  <DesignerTag key={d} name={d} onRemove={() => setDesigners(designers.filter((x) => x !== d))} />
+                ))}
+              </div>
           </div>
           <div>
-            <Label>Assigned QC</Label>
-            <div className="flex gap-2">
-              <EmployeeAssignmentInput
-                value={qcInput}
-                onChange={setQcInput}
-                options={qcOptions}
-                placeholder="Search name or ID"
-                onEnter={addQc}
-              />
-              <Button type="button" variant="secondary" onClick={addQc}>
-                Add
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-2 mt-2">
-              {qcs.map((q) => (
-                <DesignerTag key={q} name={q} onRemove={() => setQcs(qcs.filter((x) => x !== q))} />
-              ))}
-            </div>
+              <Label>Assigned QC</Label>
+              <div className="flex gap-2">
+                <EmployeeAssignmentInput
+                  value={qcInput}
+                  onChange={setQcInput}
+                  options={qcOptions}
+                  placeholder="Search name or ID"
+                  onEnter={addQc}
+                />
+                <Button type="button" variant="secondary" onClick={addQc}>
+                  Add
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2 mt-2">
+                {qcs.map((q) => (
+                  <DesignerTag key={q} name={q} onRemove={() => setQcs(qcs.filter((x) => x !== q))} />
+                ))}
+              </div>
           </div>
-        </div>
-        <Button
-          onClick={handlePush}
-          disabled={!folderPath || !folderName.trim() || !clientName || !imageCategory}
-          loading={pushing}
-        >
-          {pushing ? "Pushing..." : "Push to Production"}
-        </Button>
-      </Card>
+          </div>
+          <Button
+            onClick={handlePush}
+            disabled={
+              !orderCategoryPath ||
+              !orderCategoryName.trim() ||
+              !clientName ||
+              !imageCategory ||
+              !scan ||
+              !finalDonePath.trim()
+            }
+            loading={pushing}
+          >
+            {pushing ? "Pushing..." : "Push to Production"}
+          </Button>
+        </Card>
+      )}
 
       <Card className="w-full">
         <CardHeader>
@@ -586,12 +762,141 @@ export default function OrdersPage() {
                 order={o}
                 onAssign={assignToExisting}
                 onRemoveAssignment={removeAssignment}
+                onReadyToUpload={markReadyToUpload}
                 onDeleted={loadOrdersWithSync}
               />
             ))}
           </div>
         )}
       </Card>
+    </div>
+  );
+}
+
+function TreeList({
+  entries,
+  expandedPaths,
+  onToggle,
+  depth = 0,
+}: {
+  entries: TreeEntry[];
+  expandedPaths: Set<string>;
+  onToggle: (folderPath: string) => void;
+  depth?: number;
+}) {
+  async function copyPath(filePath: string) {
+    await navigator.clipboard?.writeText(filePath);
+  }
+
+  return (
+    <div className={depth === 0 ? "space-y-0.5 text-sm" : "ml-5 border-l border-border/70 pl-4 space-y-0.5"}>
+      {entries.map((entry) => {
+        const isFolder = entry.type === "folder";
+        const isExpanded = isFolder && expandedPaths.has(entry.path);
+        const hasChildren = !!entry.children?.length;
+
+        return (
+          <div key={entry.path} className="relative">
+            {depth > 0 && <span className="absolute -left-4 top-4 h-px w-3 bg-border/70" />}
+            <div
+              className={[
+                "group flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5",
+                isFolder ? "hover:bg-card-hover" : "text-muted-foreground hover:bg-background/60",
+              ].join(" ")}
+            >
+              {isFolder ? (
+                <button
+                  type="button"
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                  onClick={() => onToggle(entry.path)}
+                  aria-label={`${isExpanded ? "Collapse" : "Expand"} ${entry.name}`}
+                >
+                  {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                </button>
+              ) : (
+                <span className="h-6 w-6 shrink-0" />
+              )}
+              <span className="shrink-0">
+                {isFolder ? (
+                  <FolderClosed className="h-4 w-4 text-warning" />
+                ) : entry.name.match(/\.(jpg|jpeg|png|gif|bmp|webp|tif|tiff|psd)$/i) ? (
+                  <FileImage className="h-4 w-4 text-primary" />
+                ) : (
+                  <File className="h-4 w-4 text-muted-foreground" />
+                )}
+              </span>
+              <button
+                type="button"
+                className={isFolder ? "shrink-0 font-medium text-foreground" : "shrink-0 text-left"}
+                onClick={() => isFolder && onToggle(entry.path)}
+                disabled={!isFolder}
+              >
+                {entry.name}
+              </button>
+              {isFolder && (
+                <>
+                  <span className="text-muted-foreground">-</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{entry.path}</span>
+                  <button
+                    type="button"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                    onClick={() => copyPath(entry.path)}
+                    title="Copy folder path"
+                    aria-label={`Copy path for ${entry.name}`}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+            {hasChildren && isExpanded && (
+              <TreeList
+                entries={entry.children ?? []}
+                expandedPaths={expandedPaths}
+                onToggle={onToggle}
+                depth={depth + 1}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function StepperInput({
+  label,
+  value,
+  onChange,
+  hint,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  hint?: string;
+}) {
+  function setNext(next: number) {
+    onChange(Math.max(1, Number.isFinite(next) ? next : 1));
+  }
+
+  return (
+    <div>
+      <Label hint={hint}>{label}</Label>
+      <div className="flex">
+        <Button type="button" variant="secondary" className="rounded-r-none px-3" onClick={() => setNext(value - 1)}>
+          -
+        </Button>
+        <Input
+          type="number"
+          min={1}
+          className="rounded-none text-center"
+          value={value}
+          onChange={(e) => setNext(Number(e.target.value))}
+        />
+        <Button type="button" variant="secondary" className="rounded-l-none px-3" onClick={() => setNext(value + 1)}>
+          +
+        </Button>
+      </div>
     </div>
   );
 }
@@ -616,15 +921,21 @@ function RegisteredOrderCard({
   order,
   onAssign,
   onRemoveAssignment,
+  onReadyToUpload,
   onDeleted,
 }: {
   order: Order;
   onAssign: (id: string, names: string[], assignmentType?: "designer" | "qc") => void;
   onRemoveAssignment: (orderId: string, assignmentId: string, assignmentType?: "designer" | "qc") => void;
+  onReadyToUpload: (orderId: string) => void;
   onDeleted: () => void;
 }) {
   const [name, setName] = useState("");
   const [qcName, setQcName] = useState("");
+  const finalQcReady =
+    order.totalImageCount > 0 &&
+    order.workflowItems.length >= order.totalImageCount &&
+    order.workflowItems.every((item) => item.status === "final_qc");
   return (
     <div className="border border-border/60 rounded-lg p-4 bg-background/40 flex flex-wrap items-center justify-between gap-3 transition-colors hover:border-border">
       <div className="flex-1 min-w-0">
@@ -707,6 +1018,11 @@ function RegisteredOrderCard({
         >
           Assign QC
         </Button>
+        {finalQcReady && order.status !== "ready_to_upload" && (
+          <Button size="sm" onClick={() => onReadyToUpload(order.id)}>
+            Ready to Upload
+          </Button>
+        )}
         <DeleteOrderButton orderId={order.id} folderName={order.folderName} onDeleted={onDeleted} />
       </div>
     </div>

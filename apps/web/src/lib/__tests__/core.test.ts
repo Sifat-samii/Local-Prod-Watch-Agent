@@ -11,6 +11,7 @@ import {
   isNeedQcFolder,
   isReadyToDeliverFolder,
   isPipelineRootFolder,
+  isUnderExcludedFolder,
   isValidAssignmentFormat,
   isValidQcAssignmentFormat,
   parseDesignerFolder,
@@ -36,9 +37,12 @@ import {
 import {
   canAssignEmployeeAs,
   formatEmployeeAssignment,
+  getLoginRoleForDesignation,
+  parseEmployeeCsv,
   resolveEmployeeAssignment,
   type EmployeeRecord,
 } from "@/lib/employee-directory";
+import { normalizeTargetKey, parseTargetTimesCsv } from "@/lib/client-target-times";
 
 describe("folder-utils", () => {
   it("parses designer folder", () => {
@@ -54,6 +58,7 @@ describe("folder-utils", () => {
 
   it("parses QC folder names", () => {
     expect(parseQcFolder("Md. Saydul Islam_1060_QC")?.folderName).toBe("Md. Saydul Islam_1060_QC");
+    expect(parseQcFolder("_CH_Md. Saydul Islam_1060")?.folderName).toBe("_CH_Md. Saydul Islam_1060");
     expect(parseQcFolder("Riaz Hossain_1429_Team Leader")?.designation).toBe("Team Leader");
   });
 
@@ -64,6 +69,13 @@ describe("folder-utils", () => {
     expect(classifyRootFolder("NEED QC")).toBe("need_qc");
     expect(isPipelineRootFolder("Abul Kalam_1474")).toBe(true);
     expect(isPipelineRootFolder("RandomFolder")).toBe(false);
+  });
+
+  it("ignores note and do-not-touch content folders during inventory scans", () => {
+    expect(isUnderExcludedFolder("_Notes/photo.jpg")).toBe(true);
+    expect(isUnderExcludedFolder("_Dont Touch/photo.jpg")).toBe(true);
+    expect(isUnderExcludedFolder("Category/_Notes/photo.jpg")).toBe(true);
+    expect(isUnderExcludedFolder("Category/Retouch/photo.jpg")).toBe(false);
   });
 
   it("matches basenames ignoring extension", () => {
@@ -77,6 +89,7 @@ describe("folder-utils", () => {
     expect(isValidAssignmentFormat("Md. Shawon Khan_1036")).toBe(true);
     expect(isValidAssignmentFormat("Riaz Hossain_1429_Team Leader")).toBe(true);
     expect(isValidAssignmentFormat("Md. Saydul Islam_1060_QC")).toBe(false);
+    expect(isValidAssignmentFormat("_CH_Md. Saydul Islam_1060")).toBe(false);
     expect(isValidAssignmentFormat("Abul Kalam")).toBe(false);
   });
 
@@ -128,6 +141,88 @@ describe("employee-directory", () => {
     expect(resolveEmployeeAssignment(employees, "md saydul islam_1060_qc", "qc")).toBe("Md. Saydul Islam_1060_QC");
     expect(resolveEmployeeAssignment(employees, "1429", "qc")).toBe("Riaz Hossain_1429_Team Leader");
     expect(resolveEmployeeAssignment(employees, "1060", "designer")).toBeNull();
+  });
+
+  it("maps only production managers and shift incharges to login roles", () => {
+    expect(getLoginRoleForDesignation("Assistant Production Manager")).toBe("admin");
+    expect(getLoginRoleForDesignation("Shift Operation Manager")).toBe("admin");
+    expect(getLoginRoleForDesignation("Shift Incharge")).toBe("shift_incharge");
+    expect(getLoginRoleForDesignation("Graphic Designer")).toBeNull();
+    expect(getLoginRoleForDesignation("QC")).toBeNull();
+  });
+
+  it("parses employee CSV rows and de-duplicates by employee ID", () => {
+    const rows = parseEmployeeCsv(
+      [
+        "Name,ID,Designation",
+        "Fathul Ahmed Rakib,1074,Assistant Production Manager",
+        "Abul Kalam,1474,Jr. Graphic Designer",
+        "Abul Kalam Updated,1474,Graphic Designer",
+      ].join("\n")
+    );
+
+    expect(rows).toEqual([
+      { name: "Fathul Ahmed Rakib", employeeId: "1074", designation: "Assistant Production Manager" },
+      { name: "Abul Kalam Updated", employeeId: "1474", designation: "Graphic Designer" },
+    ]);
+  });
+
+  it("requires employee CSV name, ID, and designation columns", () => {
+    expect(() => parseEmployeeCsv("Employee,Code,Role\nA,1,Designer")).toThrow(
+      "CSV must include Name, ID, and Designation columns"
+    );
+  });
+});
+
+describe("client-target-times CSV parsing", () => {
+  it("parses required columns, header aliases, and quoted fields", () => {
+    const rows = parseTargetTimesCsv(
+      [
+        "Client Name,Image Category,Time",
+        '"Acme, Inc",Retouch,12.5',
+        "Studio, Ghost Mannequin , 25 ",
+      ].join("\n")
+    );
+
+    expect(rows).toEqual([
+      { clientName: "Acme, Inc", imageCategory: "Retouch", targetMinutesPerImage: 12.5 },
+      { clientName: "Studio", imageCategory: "Ghost Mannequin", targetMinutesPerImage: 25 },
+    ]);
+  });
+
+  it("filters blank and non-positive target-time rows", () => {
+    const rows = parseTargetTimesCsv(
+      [
+        "Client Name,Image Category,Time (Minutes/Image)",
+        "Client A,Retouch,0",
+        "Client B,Ghost,-1",
+        "Client C,,20",
+        "Client D,Cutout,15",
+      ].join("\n")
+    );
+
+    expect(rows).toEqual([
+      { clientName: "Client D", imageCategory: "Cutout", targetMinutesPerImage: 15 },
+    ]);
+  });
+
+  it("normalizes duplicate client/category keys deterministically", () => {
+    const rows = parseTargetTimesCsv(
+      [
+        "Client Name,Image Category,Time",
+        "Client A,Retouch,10",
+        " client  a , retouch ,12",
+      ].join("\n")
+    );
+    const keys = rows.map((row) => `${normalizeTargetKey(row.clientName)}::${normalizeTargetKey(row.imageCategory)}`);
+
+    expect(new Set(keys).size).toBe(1);
+  });
+
+  it("requires client, category, and time columns", () => {
+    expect(() => parseTargetTimesCsv("Client,Category,Minutes\nA,B,10")).toThrow(
+      "CSV must include Client Name, Image Category, and Time columns"
+    );
   });
 });
 
@@ -201,14 +296,13 @@ describe("designer folder filesystem helpers", () => {
     }
   });
 
-  it("normalizes Need Correction and _Done folder names", () => {
+  it("normalizes Need Correction and _QC_Done folder names", () => {
     expect(isNeedCorrectionFolder("_Need_Correction")).toBe(true);
     expect(isNeedCorrectionFolder("Need_Correction")).toBe(true);
     expect(isNeedCorrectionFolder("need correction")).toBe(true);
     expect(classifyRootFolder("NEED_CORRECTION")).toBe("need_correction");
+    expect(isReadyToDeliverFolder("_QC_Done")).toBe(true);
     expect(isReadyToDeliverFolder("_Done")).toBe(true);
-    expect(isReadyToDeliverFolder("Ready_to_Deliver")).toBe(true);
-    expect(isReadyToDeliverFolder("Ready to Deliver")).toBe(true);
   });
 
   it("deletes only the requested valid designer folder", async () => {
@@ -236,13 +330,13 @@ describe("designer folder filesystem helpers", () => {
     try {
       const created = await ensureQcFolders(dir, ["Md. Saydul Islam_1060_QC", "bad", "Md. Biplob Wased_1075_QC"]);
 
-      expect(created).toEqual(["Md. Saydul Islam_1060_QC", "Md. Biplob Wased_1075_QC"]);
-      expect((await fs.stat(path.join(dir, "_Need_QC", "Md. Saydul Islam_1060_QC"))).isDirectory()).toBe(true);
-      expect((await fs.stat(path.join(dir, "_Need_QC", "Md. Biplob Wased_1075_QC"))).isDirectory()).toBe(true);
+      expect(created).toEqual(["_CH_Md. Saydul Islam_1060", "_CH_Md. Biplob Wased_1075"]);
+      expect((await fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060"))).isDirectory()).toBe(true);
+      expect((await fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Biplob Wased_1075"))).isDirectory()).toBe(true);
       await expect(fs.stat(path.join(dir, "bad"))).rejects.toBeTruthy();
 
       await expect(deleteQcFolder(dir, "Md. Saydul Islam_1060_QC")).resolves.toBe(true);
-      await expect(fs.stat(path.join(dir, "_Need_QC", "Md. Saydul Islam_1060_QC"))).rejects.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060"))).rejects.toBeTruthy();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -253,10 +347,10 @@ describe("designer folder filesystem helpers", () => {
     try {
       const folders = await ensureSystemOrderFolders(dir);
 
-      expect(folders).toEqual(["_Need_QC", "_Need_Correction", "_Done"]);
+      expect(folders).toEqual(["_Need_QC", "_Need_Correction", "_QC_Done"]);
       await expect(fs.stat(path.join(dir, "_Need_QC"))).resolves.toBeTruthy();
       await expect(fs.stat(path.join(dir, "_Need_Correction"))).resolves.toBeTruthy();
-      await expect(fs.stat(path.join(dir, "_Done"))).resolves.toBeTruthy();
+      await expect(fs.stat(path.join(dir, "_QC_Done"))).resolves.toBeTruthy();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

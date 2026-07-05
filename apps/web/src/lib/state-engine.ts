@@ -323,12 +323,12 @@ async function validateOrderCompletion(orderId: string) {
   if (completed === total && total > 0) {
     await prisma.order.update({
       where: { id: orderId },
-      data: { status: "ready_to_deliver", readyToDeliverAt: new Date() },
+      data: { status: "qc_done", readyToDeliverAt: new Date() },
     });
   }
 
   const rtdFolder = await prisma.workflowFolder.findFirst({
-    where: { orderId, folderType: "ready_to_deliver" },
+    where: { orderId, folderType: "qc_done" },
   });
   if (rtdFolder && completed !== total) {
     const existing = await prisma.fileFlag.findFirst({
@@ -338,7 +338,7 @@ async function validateOrderCompletion(orderId: string) {
       await createFlag(
         orderId,
         "count_mismatch",
-        `_Done has ${completed} completed files but order inventory is ${total}`
+        `_QC_Done has ${completed} completed files but order inventory is ${total}`
       );
     }
   }
@@ -690,7 +690,7 @@ export async function processFileDeleted(
     return;
   }
 
-  if (isDirectNeedQcFilePath(orderPath, filePath) && item.status === "need_qc") {
+  if (isDirectNeedQcFilePath(orderPath, filePath) && (item.status === "need_qc" || item.status === "need_qc_reverted")) {
     await prisma.fileInstance.deleteMany({
       where: { workflowItemId: item.id, folderType: "need_qc" },
     });
@@ -742,7 +742,7 @@ export async function processFileDeleted(
     await prisma.workflowItem.update({
       where: { id: item.id },
       data: {
-        status: "need_qc",
+        status: "need_qc_reverted",
         qcName: null,
         inQcAt: null,
         qcInProgressAt: null,
@@ -755,7 +755,7 @@ export async function processFileDeleted(
 
   if (rootSub && isReadyToDeliverFolder(rootSub) && item.status === "completed") {
     await prisma.fileInstance.deleteMany({
-      where: { workflowItemId: item.id, folderType: "ready_to_deliver" },
+      where: { workflowItemId: item.id, folderType: "qc_done" },
     });
     await prisma.workflowItem.update({
       where: { id: item.id },
@@ -767,7 +767,7 @@ export async function processFileDeleted(
       },
     });
     await recalculateOrderStatus(orderId);
-    await logEvent(orderId, shiftId, "reverted_from_rtd", filePath, fileName, item.id, filePath);
+    await logEvent(orderId, shiftId, "reverted_from_qc_done", filePath, fileName, item.id, filePath);
   }
 }
 
@@ -835,7 +835,7 @@ export async function processFileMoved(
       await prisma.workflowItem.update({
         where: { id: existing.id },
         data: {
-          status: "need_qc",
+          status: "need_qc_reverted",
           qcName: null,
           inQcAt: null,
           qcInProgressAt: null,
@@ -1169,7 +1169,7 @@ export async function processQcFolderPaste(
     where: {
       orderId,
       baseName,
-      status: "need_qc",
+      status: { in: ["need_qc", "need_qc_reverted"] },
     },
   });
 
@@ -1440,15 +1440,15 @@ export async function processReadyToDeliverPaste(
         existing,
         filePath,
         fileName,
-        "_Done",
-        "QC folder first, then _Done only from QC In Progress"
+        "_QC_Done",
+        "QC folder first, then _QC_Done only from QC In Progress"
       );
       return;
     }
     await createFlag(
       orderId,
       "critical_error",
-      `_Done file "${fileName}" could not be matched to QC folder file with tags`,
+      `_QC_Done file "${fileName}" could not be matched to QC folder file with tags`,
       undefined,
       fileName
     );
@@ -1479,7 +1479,7 @@ export async function processReadyToDeliverPaste(
       workflowItemId: matchItem.id,
       fileName,
       relativePath: rel,
-      folderType: "ready_to_deliver",
+      folderType: "qc_done",
       statusAtDetect: "completed",
       designerName: matchItem.designerName,
       qcName: matchItem.qcName,

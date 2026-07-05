@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { prisma } from "@/lib/db";
 import { getOrderStats } from "@/lib/analytics";
 import { deleteOrderById } from "@/lib/delete-order";
 import { publishEvent } from "@/lib/realtime";
@@ -44,6 +45,54 @@ export async function DELETE(
     publishEvent("order_deleted", { orderId: id, folderName: result.folderName });
 
     return NextResponse.json({ ok: true, folderName: result.folderName });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Error";
+    if (msg === "UNAUTHORIZED") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (msg === "FORBIDDEN") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+export async function PATCH(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const session = await requireSession(["shift_incharge", "admin"]);
+    const { id } = await params;
+    const body = await req.json().catch(() => ({}));
+    if (body.action !== "ready_to_upload") {
+      return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
+    }
+
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: { workflowItems: { select: { status: true } } },
+    });
+    if (!order) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+    const allFinalQc =
+      order.totalImageCount > 0 &&
+      order.workflowItems.length >= order.totalImageCount &&
+      order.workflowItems.every((item) => item.status === "final_qc");
+    if (!allFinalQc) {
+      return NextResponse.json(
+        { error: "All files must be Final QC before Ready to Upload" },
+        { status: 409 }
+      );
+    }
+
+    const updated = await prisma.order.update({
+      where: { id },
+      data: {
+        status: "ready_to_upload",
+        readyToUploadAt: new Date(),
+        readyToUploadById: session.id,
+      },
+    });
+
+    publishEvent("order_updated", { orderId: id, status: "ready_to_upload" });
+    return NextResponse.json({ ok: true, order: updated });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";
     if (msg === "UNAUTHORIZED") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

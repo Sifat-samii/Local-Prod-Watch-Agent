@@ -5,6 +5,7 @@ export type EmployeeRecord = {
 };
 
 export type AssignmentRole = "designer" | "qc";
+export type EmployeeLoginRole = "admin" | "shift_incharge";
 
 export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Sakil Khan", employeeId: "1003", designation: "Shift Operation Manager" },
@@ -171,6 +172,11 @@ const SPECIAL_ACCESS_DESIGNATIONS = new Set([
   "shift operation manager",
 ]);
 
+const ADMIN_LOGIN_DESIGNATIONS = new Set([
+  "assistant production manager",
+  "shift operation manager",
+]);
+
 export function normalizeEmployeeText(value: string): string {
   return value
     .trim()
@@ -193,6 +199,17 @@ export function isQcDesignation(designation: string): boolean {
 
 export function isSpecialAccessDesignation(designation: string): boolean {
   return SPECIAL_ACCESS_DESIGNATIONS.has(normalizeEmployeeText(designation));
+}
+
+export function getLoginRoleForDesignation(designation: string): EmployeeLoginRole | null {
+  const normalized = normalizeEmployeeText(designation);
+  if (ADMIN_LOGIN_DESIGNATIONS.has(normalized)) return "admin";
+  if (normalized === "shift incharge") return "shift_incharge";
+  return null;
+}
+
+export function canEmployeeLogin(employee: EmployeeRecord): boolean {
+  return getLoginRoleForDesignation(employee.designation) !== null;
 }
 
 export function canAssignEmployeeAs(employee: EmployeeRecord, role: AssignmentRole): boolean {
@@ -256,4 +273,78 @@ export function resolveEmployeeAssignment(
   }
 
   return null;
+}
+
+export function parseEmployeeCsv(csv: string): EmployeeRecord[] {
+  const rows = parseCsv(csv);
+  const [header, ...data] = rows;
+  if (!header) return [];
+
+  const headerMap = new Map(header.map((name, index) => [normalizeEmployeeText(name), index]));
+  const nameIndex = headerMap.get("name");
+  const idIndex = headerMap.get("id") ?? headerMap.get("employee id") ?? headerMap.get("employeeid");
+  const designationIndex = headerMap.get("designation");
+
+  if (nameIndex == null || idIndex == null || designationIndex == null) {
+    throw new Error("CSV must include Name, ID, and Designation columns");
+  }
+
+  const byEmployeeId = new Map<string, EmployeeRecord>();
+  for (const row of data) {
+    const name = row[nameIndex]?.trim() ?? "";
+    const employeeId = row[idIndex]?.trim() ?? "";
+    const designation = row[designationIndex]?.trim() ?? "";
+    if (!name || !employeeId || !designation) continue;
+
+    byEmployeeId.set(employeeId, {
+      name,
+      employeeId,
+      designation,
+    });
+  }
+
+  return [...byEmployeeId.values()].sort((a, b) => Number(a.employeeId) - Number(b.employeeId));
+}
+
+function parseCsv(csv: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < csv.length; i++) {
+    const char = csv[i];
+    const next = csv[i + 1];
+
+    if (char === '"') {
+      if (inQuotes && next === '"') {
+        field += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+
+    if (char === "," && !inQuotes) {
+      row.push(field);
+      field = "";
+      continue;
+    }
+
+    if ((char === "\n" || char === "\r") && !inQuotes) {
+      if (char === "\r" && next === "\n") i++;
+      row.push(field);
+      if (row.some((value) => value.trim().length > 0)) rows.push(row);
+      row = [];
+      field = "";
+      continue;
+    }
+
+    field += char;
+  }
+
+  row.push(field);
+  if (row.some((value) => value.trim().length > 0)) rows.push(row);
+  return rows;
 }

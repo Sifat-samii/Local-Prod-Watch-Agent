@@ -22,7 +22,7 @@ Image appears in a designer folder -> in_progress
    - `_Need_QC`
    - `_Need_QC/Md. Saydul Islam_1060_QC`
    - `_Need_Correction`
-   - `_Done`
+   - `_QC_Done`
 10. Move/copy `photo.jpg` or `photo.psd` into `Abul Kalam_1474`.
 11. Confirm Live Workflow shows `in_progress`.
 12. Confirm `inProgressAt` is populated in the database.

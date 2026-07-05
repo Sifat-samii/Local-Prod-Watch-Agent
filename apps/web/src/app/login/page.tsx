@@ -1,16 +1,57 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Activity } from "lucide-react";
 import { Button, ErrorState, Input, Label } from "@/components/ui";
 
+type LoginEmployee = {
+  employeeId: string;
+  name: string;
+  designation: string;
+  canLogin: boolean;
+  restrictedReason: string | null;
+};
+
 export default function LoginPage() {
-  const [username, setUsername] = useState("");
+  const [employeeId, setEmployeeId] = useState("");
+  const [employee, setEmployee] = useState<LoginEmployee | null>(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
   const [password, setPassword] = useState("password");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+
+  useEffect(() => {
+    const id = employeeId.trim();
+    setError("");
+    if (!id) {
+      setEmployee(null);
+      setLookupLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setLookupLoading(true);
+      try {
+        const res = await fetch(`/api/auth/employee?employeeId=${encodeURIComponent(id)}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        setEmployee(data.employee ?? null);
+      } catch (lookupError) {
+        if ((lookupError as Error).name !== "AbortError") setEmployee(null);
+      } finally {
+        if (!controller.signal.aborted) setLookupLoading(false);
+      }
+    }, 250);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [employeeId]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -19,7 +60,7 @@ export default function LoginPage() {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ employeeId, password }),
     });
     const data = await res.json();
     setLoading(false);
@@ -27,9 +68,7 @@ export default function LoginPage() {
       setError(data.error ?? "Login failed");
       return;
     }
-    router.push(
-      data.user.role === "admin" ? "/admin/orders" : "/shift-incharge/production"
-    );
+    router.push(data.user.role === "admin" ? "/admin/orders" : "/shift-incharge/production");
   }
 
   return (
@@ -51,15 +90,34 @@ export default function LoginPage() {
           )}
           <form onSubmit={handleSubmit} className="space-y-5">
             <div>
-              <Label htmlFor="username">Username</Label>
+              <Label htmlFor="employeeId">Employee ID</Label>
               <Input
-                id="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Sakil Khan_1003"
+                id="employeeId"
+                value={employeeId}
+                onChange={(e) => setEmployeeId(e.target.value)}
+                placeholder="1003"
                 required
                 autoComplete="username"
               />
+            </div>
+            <div>
+              <Label htmlFor="employeeName">Name</Label>
+              <Input
+                id="employeeName"
+                value={employee?.name ?? ""}
+                readOnly
+                placeholder={lookupLoading ? "Loading..." : ""}
+              />
+            </div>
+            <div>
+              <Label htmlFor="designation">Designation</Label>
+              <Input id="designation" value={employee?.designation ?? ""} readOnly />
+              {employee?.restrictedReason && (
+                <p className="mt-2 text-xs text-danger">{employee.restrictedReason}</p>
+              )}
+              {employeeId.trim() && !lookupLoading && !employee && (
+                <p className="mt-2 text-xs text-danger">Employee ID not found</p>
+              )}
             </div>
             <div>
               <Label htmlFor="password">Password</Label>
@@ -72,8 +130,8 @@ export default function LoginPage() {
                 autoComplete="current-password"
               />
             </div>
-            <Button type="submit" loading={loading} className="w-full">
-              {loading ? "Signing in…" : "Sign in"}
+            <Button type="submit" loading={loading} className="w-full" disabled={!employee?.canLogin || lookupLoading}>
+              {loading ? "Signing in..." : "Sign in"}
             </Button>
           </form>
         </div>

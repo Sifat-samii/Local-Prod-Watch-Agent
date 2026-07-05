@@ -10,6 +10,8 @@
     "test": "pnpm --filter @production-tracker/web test",
     "db:generate": "pnpm --filter @production-tracker/web db:generate",
     "db:push": "pnpm --filter @production-tracker/web db:push",
+    "db:import-shifts": "pnpm --filter @production-tracker/web db:import-shifts",
+    "db:import-employees": "pnpm --filter @production-tracker/web db:import-employees",
     "db:seed": "pnpm --filter @production-tracker/web db:seed",
     "postinstall": "pnpm db:generate"
   }

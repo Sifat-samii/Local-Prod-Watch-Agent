@@ -10,7 +10,9 @@
     "test": "vitest run",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "db:import-shifts": "tsx prisma/import-weekly-shifts.ts",
+    "db:import-employees": "tsx prisma/import-employees.ts"
   },
   "dependencies": {
     "@production-tracker/shared-types": "workspace:*",

@@ -2,40 +2,49 @@
 
 ## Physical Workflow
 
-1. Customer Success or production staff prepares an order folder on the production drive.
-2. Shift Incharge opens **Orders** (`/shift-incharge/orders`), registers the folder, selects client/category target time, assigns designers/QC, and pushes the order to production.
-3. The app creates `_Need_QC`, `_Need_Correction`, and `_Done`.
-4. Assigned designer folders use `Name_ID`.
-5. Assigned QC folders use `Name_ID_QC` and are created inside `_Need_QC`.
-6. Designers move/copy raw images into designer folders. This starts work: `not_started` -> `in_progress`.
-7. Designers submit edited files into `_Need_QC`: `in_progress` -> `need_qc`.
-8. QC moves files into a QC folder under `_Need_QC`: `need_qc` -> `qc_in_progress`.
-9. QC can reject by moving a QC In Progress file into `_Need_Correction`: `qc_in_progress` -> `need_correction`.
-10. Corrected files return to a designer folder: `need_correction` -> `in_progress`.
-11. QC can accept by moving a QC In Progress file into `_Done`: `qc_in_progress` -> `completed`.
-12. When all workflow items are `completed`, the order becomes `ready_to_deliver`.
+1. A main client order folder contains one or more category folders.
+2. Each category folder is registered as a separate tracked order and displayed as `Main Order - Category`.
+3. Shift Incharge opens `/shift-incharge/orders`, loads the main folder tree, selects the client, enters the `_Final Done` path, adds an order category, scans it, assigns designers/QC, and pushes it to production.
+4. The app creates `_Need_QC`, `_Need_Correction`, and `_QC_Done` inside the tracked category folder.
+5. Assigned designer folders use `Name_ID` at the category root and inside `_Need_QC`.
+6. Assigned QC folders use `_CH_QC Name_ID` inside `_Need_QC`.
+7. Designers move/copy raw images into designer folders: `not_started` -> `in_progress`.
+8. Designers submit edited files into `_Need_QC` or `_Need_QC/Designer Name_ID`: `in_progress` -> `need_qc`.
+9. QC moves files into `_Need_QC/_CH_QC Name_ID`: `need_qc` or `need_qc_reverted` -> `qc_in_progress`.
+10. QC can reject by moving a QC In Progress file into `_Need_Correction`: `qc_in_progress` -> `need_correction`.
+11. Corrected files return to a designer folder: `need_correction` -> `in_progress`.
+12. QC can accept by moving a QC In Progress file into `_QC_Done`: `qc_in_progress` -> `completed`.
+13. When all category files are `completed`, the category order becomes `qc_done`.
+14. Final QC is detected when completed files appear in the saved `_Final Done/<main order>` folder: `completed` -> `final_qc`.
+15. Ready to Upload is a manual order action after every file is `final_qc`; it records user and timestamp.
 
 There is no active `claimed` status and no active `in_qc` status.
 
 ## Folder Layout
 
 ```text
-OrderFolder/
-├── raw images and instruction files
-├── Abul Kalam_1474/
-├── _Need_QC/
-│   └── Md. Saydul Islam_1060_QC/
-├── _Need_Correction/
-└── _Done/
+CategoryFolder/
+|-- raw images and instruction files
+|-- Designer Name_ID/
+|-- _Need_QC/
+|   |-- Designer Name_ID/
+|   `-- _CH_QC Name_ID/
+|-- _Need_Correction/
+`-- _QC_Done/
+
+_Final Done/
+`-- Main Order Name/
 ```
 
 Folder name matching is case-insensitive and accepts spaces/underscores for system folders:
 
-- Designer: `Name_ID`, for example `Abul Kalam_1474`
-- QC: `Name_ID_QC`, for example `Md. Saydul Islam_1060_QC`
-- Need QC: `_Need_QC` or legacy `Need_QC` / `Need QC`
-- Need Correction: `_Need_Correction` or legacy `Need_Correction` / `Need Correction`
-- Done folder: `_Done` or legacy `Ready_to_Deliver` / `Ready to Deliver`
+- Designer: `Name_ID`, for example `Abul Kalam_1474`.
+- QC check folder: `_CH_Name_ID`, for example `_CH_Md. Saydul Islam_1060`.
+- Legacy QC folder labels like `Name_ID_QC` are still parsed for compatibility.
+- Need QC: `_Need_QC` or legacy `Need_QC` / `Need QC`.
+- Need Correction: `_Need_Correction` or legacy `Need_Correction` / `Need Correction`.
+- QC Done: `_QC_Done`; legacy `_Done` is still parsed but new registrations create `_QC_Done`.
+- Final Done: `_Final Done/<main order name>`.
 
 ## State Diagram
 
@@ -44,27 +53,40 @@ stateDiagram-v2
   [*] --> not_started
   not_started --> in_progress: file enters designer folder
   in_progress --> need_qc: edited file enters _Need_QC
-  need_qc --> qc_in_progress: file enters _Need_QC/QC folder
-  qc_in_progress --> need_qc: QC revert to _Need_QC
+  need_qc --> qc_in_progress: file enters _Need_QC/_CH_QC folder
+  need_qc_reverted --> qc_in_progress: QC reclaims file
+  qc_in_progress --> need_qc_reverted: QC revert to _Need_QC
   qc_in_progress --> need_correction: file enters _Need_Correction
   need_correction --> in_progress: correction returns to designer folder
-  qc_in_progress --> completed: file enters _Done
-  in_progress --> not_started: valid revert to order root
+  qc_in_progress --> completed: file enters _QC_Done
+  completed --> final_qc: file appears in _Final Done
+  in_progress --> not_started_reverted: valid revert to order root
 ```
+
+## Order Statuses
+
+| Scope | Status | Meaning |
+|-------|--------|---------|
+| Category order | `not_started` | No tracked work has begun |
+| Category order | `in_progress` | At least one file is active before category completion |
+| Category order | `qc_done` | Every category file is `completed` in `_QC_Done` |
+| Main/category display | `final_qc` | Every category file is detected in `_Final Done/<main order>` |
+| Main/category display | `ready_to_upload` | Manual approval after Final QC |
 
 ## Transition Rules
 
 | Transition | Trigger | Notes |
 |------------|---------|-------|
-| `not_started` -> `in_progress` | Image appears in a designer folder | Sets `claimedAt` and `inProgressAt`; designer comes from folder name |
-| `in_progress` -> `need_qc` | Matching edited file appears in `_Need_QC` | Basename match is allowed across extension changes; edit duration is recorded |
-| `need_qc` -> `qc_in_progress` | File appears in `_Need_QC/{Name}_{ID}_QC` | QC comes from folder name; QC timer starts |
-| `qc_in_progress` -> `need_qc` | QC file returns to `_Need_QC` | Adds `qc_revert` flag and QC revert log |
-| `qc_in_progress` -> `need_correction` | QC file appears in `_Need_Correction` | Only valid from `qc_in_progress`; adds correction flag/log |
-| `need_correction` -> `in_progress` | Corrected file appears in a designer folder | Reclaim fields are updated in correction log |
-| `qc_in_progress` -> `completed` | Final file appears in `_Done` | Requires filename consistency with the QC file |
+| `not_started` -> `in_progress` | Image appears in a designer folder | Sets `claimedAt` and `inProgressAt` |
+| `in_progress` -> `need_qc` | Matching edited file appears in `_Need_QC` or designer submission folder | Basename match allows extension changes |
+| `need_qc` / `need_qc_reverted` -> `qc_in_progress` | File appears in `_Need_QC/_CH_QC Name_ID` | QC timer starts |
+| `qc_in_progress` -> `need_qc_reverted` | QC file returns to `_Need_QC` | Adds `qc_revert` flag and QC revert log |
+| `qc_in_progress` -> `need_correction` | QC file appears in `_Need_Correction` | Adds correction flag/log |
+| `need_correction` -> `in_progress` | Corrected file appears in a designer folder | Reclaim fields update the correction log |
+| `qc_in_progress` -> `completed` | Final first-QC file appears in `_QC_Done` | Requires filename consistency with the QC file |
+| `completed` -> `final_qc` | File appears in `_Final Done/<main order>` | Detected by reconciliation |
 
-Invalid destination moves keep the last correct primary status and add secondary `wrong_folder`. The secondary status clears when the file returns to the correct folder for the current primary status or moves to a valid next-state folder.
+Invalid destination moves keep the last correct primary status and add secondary `wrong_folder`.
 
 ## Matching Rules
 
@@ -74,79 +96,38 @@ Invalid destination moves keep the last correct primary status and add secondary
 | Need QC | Basename only; extension may change |
 | QC folder | Basename plus extension consistency with Need QC |
 | Need Correction | Full filename against QC file |
-| _Done | Full filename, case-insensitive, against QC file |
+| _QC_Done | Full filename, case-insensitive, against QC file |
+| _Final Done | Basename match against completed workflow item |
 
-Unknown or mismatched files create flags such as `error_file_name` or `critical_error`.
-
-## Target Editing Time
-
-Target time is selected during order registration from `client_category_target_times`.
-
-```text
-Client Name + Image Category -> target_minutes_per_image
-```
-
-Rules:
-
-- Matching is case-insensitive through normalized keys.
-- The selected category is saved on the order.
-- Workflow items save `targetEditMinutes` when the target rule exists.
-- Root-level files use the order's selected category.
-- If no target rule exists, the item receives `missing_target_time`; the system does not guess a value.
-
-## Inventory
+## Inventory And Progress
 
 On Push to Production:
 
-1. Recursively scan the order folder for image files.
-2. Exclude files already inside pipeline/system folders.
+1. Recursively scan the tracked order category folder for image files.
+2. Exclude files already inside pipeline/system folders, `_Notes`, and `_Dont Touch` folders.
 3. Create one `WorkflowItem` per raw basename with `not_started`.
 4. Save `orders.total_image_count`.
 5. Create system and assignment folders.
+6. Create `_Final Done/<main order>` inside the supplied final-done root.
 
-After registration, if a new image is manually added to the order root:
-
-- It becomes a new `not_started` workflow item.
-- It gets a persistent `newly_added` flag.
-- It increments `total_image_count`.
-
-Progress is always:
+Progress is:
 
 ```text
-completed / total_image_count
+(completed + final_qc) / total_image_count
 ```
-
-## Reverts and Logs
-
-- Designer/root reverts create `FileRevertLog`.
-- QC reverts create a QC revert log and `qc_revert` flag.
-- Need Correction creates `CorrectionLog`.
-- Revert and Correction logs are visible from the Registered Orders card on the Orders page.
 
 ## Reconciliation
 
-Disk is authoritative during reconciliation. Reconciliation maps physical location to allowed status transitions:
+Disk is authoritative during reconciliation. The category folder is watched live by the agent. The saved `_Final Done/<main order>` folder is currently checked during reconciliation; adding multi-path live watches for final-done folders remains a follow-up task.
 
 | Physical Location | Result |
 |-------------------|--------|
 | Order root | `not_started` or valid revert |
 | Designer folder | `in_progress` only from `not_started` or `need_correction`; otherwise `wrong_folder` |
-| Need QC | `need_qc` only from `in_progress`; `qc_in_progress` can revert here |
-| QC folder under Need QC | `qc_in_progress` only from `need_qc`; otherwise `wrong_folder` |
+| Need QC | `need_qc` from `in_progress`; `need_qc_reverted` from `qc_in_progress` |
+| QC folder under Need QC | `qc_in_progress` only from `need_qc` or `need_qc_reverted`; otherwise `wrong_folder` |
 | Need Correction | `need_correction` only from `qc_in_progress`; otherwise `wrong_folder` |
-| _Done | `completed` only from `qc_in_progress`; otherwise `wrong_folder` |
-
-## Agent Events
-
-The active workflow depends on order-folder filesystem events:
-
-| Event | Result |
-|-------|--------|
-| File created/moved into designer folder | `not_started` -> `in_progress` |
-| File created/moved into Need QC | `in_progress` -> `need_qc` |
-| File created/moved into QC folder | `need_qc` -> `qc_in_progress` |
-| File created/moved into Need Correction | `qc_in_progress` -> `need_correction` |
-| File created/moved into _Done | `qc_in_progress` -> `completed` |
-| Reconciliation | Aligns DB with disk location priority |
+| _QC_Done | `completed` only from `qc_in_progress`; otherwise `wrong_folder` |
+| _Final Done | `final_qc` only from `completed`; otherwise `wrong_folder` |
 
 Opening local files in Photos, Paint, or Photoshop is not part of the active workflow.

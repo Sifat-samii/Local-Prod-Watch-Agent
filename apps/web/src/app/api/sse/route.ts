@@ -1,8 +1,14 @@
 import { realtimeBus } from "@/lib/realtime";
+import { getSession } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const session = await getSession();
+  if (!session) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   let cleanup: (() => void) | undefined;
 
   const stream = new ReadableStream({

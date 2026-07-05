@@ -57,12 +57,17 @@ export async function recalculateOrderStatus(orderId: string) {
   if (!order) return;
 
   const total = order.totalImageCount;
-  const completed = order.workflowItems.filter((w) => w.status === "completed").length;
+  const completed = order.workflowItems.filter((w) => w.status === "completed" || w.status === "final_qc").length;
+  const finalQc = order.workflowItems.filter((w) => w.status === "final_qc").length;
   const anyActive = order.workflowItems.some((w) => w.status !== "not_started");
 
   let status = order.status;
-  if (completed === total && total > 0) {
-    status = "ready_to_deliver";
+  if (order.status === "ready_to_upload") {
+    status = "ready_to_upload";
+  } else if (finalQc === total && total > 0) {
+    status = "final_qc";
+  } else if (completed === total && total > 0) {
+    status = "qc_done";
   } else if (anyActive) {
     status = "in_progress";
   } else {
@@ -73,7 +78,9 @@ export async function recalculateOrderStatus(orderId: string) {
     where: { id: orderId },
     data: {
       status,
-      readyToDeliverAt: status === "ready_to_deliver" ? order.readyToDeliverAt ?? new Date() : null,
+      readyToDeliverAt: status === "qc_done" || status === "final_qc" || status === "ready_to_upload"
+        ? order.readyToDeliverAt ?? new Date()
+        : null,
     },
   });
 }
@@ -88,6 +95,7 @@ export async function resetWorkflowItemToNotStarted(
     imageCategory?: string | null;
     targetEditMinutes?: number | null;
     reverted?: boolean;
+    revertedStatus?: "not_started_reverted" | "need_qc_reverted";
   }
 ) {
   await prisma.fileInstance.deleteMany({ where: { workflowItemId: itemId } });
@@ -95,6 +103,7 @@ export async function resetWorkflowItemToNotStarted(
     where: { id: itemId },
     data: {
       ...RESET_WORKFLOW_ITEM,
+      ...(options?.revertedStatus ? { status: options.revertedStatus } : {}),
       ...(options?.rawFileName ? { rawFileName: options.rawFileName } : {}),
       ...(options?.rawRelativePath ? { rawRelativePath: options.rawRelativePath } : {}),
       ...(options?.extension ? { extension: options.extension } : {}),

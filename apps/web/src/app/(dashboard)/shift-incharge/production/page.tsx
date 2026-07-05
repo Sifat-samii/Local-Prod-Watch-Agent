@@ -94,12 +94,15 @@ type WorkflowFilters = {
 
 const WORKFLOW_STATUS_ORDER = [
   "not_started",
+  "not_started_reverted",
   "reverted",
   "in_progress",
   "need_qc",
+  "need_qc_reverted",
   "qc_in_progress",
   "need_correction",
   "completed",
+  "final_qc",
   "wrong_folder",
   "error_file_name",
   "critical_error",
@@ -260,7 +263,11 @@ export default function ProductionPage() {
   const activeFileCount = useMemo(
     () =>
       registeredOrders.reduce(
-        (n, o) => n + o.workflowItems.filter((w) => w.status !== "not_started" && w.status !== "completed").length,
+        (n, o) =>
+          n +
+          o.workflowItems.filter(
+            (w) => w.status !== "not_started" && w.status !== "completed" && w.status !== "final_qc"
+          ).length,
         0
       ),
     [registeredOrders]
@@ -484,7 +491,7 @@ function LiveOrderWorkflow({
 }) {
   const [openLog, setOpenLog] = useState<"revert" | "correction" | null>(null);
   const displayItems = filtersActive ? items : order.workflowItems;
-  const completed = order.workflowItems.filter((w) => w.status === "completed").length;
+  const completed = order.workflowItems.filter((w) => w.status === "completed" || w.status === "final_qc").length;
   const progress = order.totalImageCount > 0 ? Math.round((completed / order.totalImageCount) * 100) : 0;
 
   const statusCounts = displayItems.reduce<Record<string, number>>((acc, w) => {

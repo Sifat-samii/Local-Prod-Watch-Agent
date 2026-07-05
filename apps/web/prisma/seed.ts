@@ -1,9 +1,11 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import fs from "fs/promises";
+import path from "path";
 import {
   EMPLOYEE_SEED_DATA,
-  normalizeEmployeeText,
+  getLoginRoleForDesignation,
+  parseEmployeeCsv,
 } from "../src/lib/employee-directory";
 import {
   parseTargetTimesCsv,
@@ -13,8 +15,19 @@ import {
 
 const prisma = new PrismaClient();
 
+async function loadEmployeeSeedData() {
+  const csvPath = path.join(process.cwd(), "prisma", "data", "production-department-employees.csv");
+  try {
+    const csv = await fs.readFile(csvPath, "utf8");
+    return parseEmployeeCsv(csv);
+  } catch {
+    return EMPLOYEE_SEED_DATA;
+  }
+}
+
 async function main() {
   const passwordHash = await bcrypt.hash("password", 10);
+  const employees = await loadEmployeeSeedData();
 
   const shifts = [
     { name: "Morning", startHour: 7, endHour: 15 },
@@ -30,19 +43,11 @@ async function main() {
     });
   }
 
-  const users = EMPLOYEE_SEED_DATA.flatMap((employee) => {
-    const normalizedDesignation = normalizeEmployeeText(employee.designation);
+  const users = employees.flatMap((employee) => {
     const username = `${employee.name}_${employee.employeeId}`;
+    const role = getLoginRoleForDesignation(employee.designation);
 
-    if (normalizedDesignation === "shift operation manager") {
-      return [{ username, role: "admin" }];
-    }
-
-    if (normalizedDesignation === "shift incharge") {
-      return [{ username, role: "shift_incharge" }];
-    }
-
-    return [];
+    return role ? [{ username, role }] : [];
   });
 
   const compatibilityUsers = [
@@ -66,7 +71,7 @@ async function main() {
     });
   }
 
-  for (const employee of EMPLOYEE_SEED_DATA) {
+  for (const employee of employees) {
     await prisma.employee.upsert({
       where: { employeeId: employee.employeeId },
       create: employee,
@@ -82,7 +87,7 @@ async function main() {
   const targetTimeCount = await upsertClientCategoryTargetTimes(prisma, targetTimeRows);
 
   console.log(
-    `Seed complete: shifts, ${users.length} real users, ${compatibilityUsers.length} compatibility users, ${EMPLOYEE_SEED_DATA.length} employees, ${targetTimeCount} target time rules (password: password)`
+    `Seed complete: shifts, ${users.length} real users, ${compatibilityUsers.length} compatibility users, ${employees.length} employees, ${targetTimeCount} target time rules (password: password)`
   );
 }
 

@@ -86,13 +86,18 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 - Initial inventory is captured at registration. New root images after registration are supported as `newly_added` and increment `total_image_count`.
 - Disk reconciliation is authoritative when the agent or UI triggers reconciliation.
 - Invalid moves preserve the last correct primary status and set secondary `wrong_folder`.
+- `_QC_Done` is the active first-QC completion folder; `_Done` is legacy compatibility only.
+- QC check folders are created as `_Need_QC/_CH_<QC_Name>_<ID>`.
+- Final QC is detected from the saved `_Final Done/<main order>` folder during reconciliation.
+- Ready to Upload is a manual order action after every file reaches `final_qc`.
 - Client/category target times come from `client_category_target_times`; missing matches create `missing_target_time`.
 
 ## Known Gaps
 
 - No dedicated test suite for `apps/watch-agent`.
 - UI rendering has no automated browser tests.
-- Weekly shift details are currently represented as a frontend helper, not a database import workflow.
+- Weekly shift details have a Week 28_2026 DB import path; the frontend helper remains as fallback.
+- The final-done folder is reconciled but is not yet a separate live watch path.
 - Legacy columns for abandoned local-file-open detection remain in the Prisma model but are not part of the active state flow.
 
 ## Safe Audit Checklist

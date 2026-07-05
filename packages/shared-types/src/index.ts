@@ -4,15 +4,24 @@ export const IMAGE_EXTENSIONS = new Set([
 
 export type WorkflowStatus =
   | "not_started"
+  | "not_started_reverted"
   | "in_progress"
   | "need_qc"
+  | "need_qc_reverted"
   | "need_correction"
   | "error_file_name"
   | "qc_in_progress"
   | "completed"
+  | "final_qc"
   | "critical_error";
 
-export type OrderStatus = "not_started" | "in_progress" | "ready_to_deliver";
+export type OrderStatus =
+  | "not_started"
+  | "in_progress"
+  | "final_qc"
+  | "ready_to_upload"
+  | "qc_done"
+  | "ready_to_deliver";
 
 export type FlagType =
   | "error_file_name"
@@ -27,6 +36,8 @@ export type FolderType =
   | "qc"
   | "need_qc"
   | "need_correction"
+  | "qc_done"
+  | "final_qc"
   | "ready_to_deliver"
   | "unknown";
 

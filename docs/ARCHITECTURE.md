@@ -50,7 +50,7 @@ flowchart LR
 ## Active State Flow
 
 ```text
-not_started -> in_progress -> need_qc -> qc_in_progress -> completed
+not_started -> in_progress -> need_qc -> qc_in_progress -> completed -> final_qc
                                       \-> need_correction -> in_progress
 ```
 
@@ -68,7 +68,8 @@ not_started -> in_progress -> need_qc -> qc_in_progress -> completed
 | `designer-folders.ts` | Creates system, designer, and QC folders |
 | `client-target-times.ts` | Parses/seeds/matches client-category target editing times |
 | `employee-directory.ts` | Employee assignment eligibility and formatting |
-| `weekly-shift-roster.ts` | UI helper for current weekly shift labels in employee selectors |
+| `weekly-shift-assignments.ts` | Looks up current/upcoming DB-backed weekly shift labels for employee selectors |
+| `weekly-shift-roster.ts` | Static fallback helper for weekly shift labels in employee selectors |
 | `performance.ts` | Per-file pace and rolling report bucket calculations |
 | `analytics.ts` | Shift and hourly analytics queries |
 | `realtime.ts` | SSE publish helper |
@@ -81,8 +82,9 @@ Important tables:
 |-------|---------|
 | `Employee` | Real employee name, ID, designation |
 | `User` | Login users; seeded from managers/incharges plus compatibility accounts |
-| `Order` | Registered order, selected client/category, average time, total count |
+| `Order` | Registered category order, selected client/category, average time, total count, final-done path, upload approval fields |
 | `ClientCategoryTargetTime` | Master target editing time per client/category |
+| `WeeklyShiftAssignment` | Imported weekly roster rows per employee and concrete shift window |
 | `WorkflowItem` | Logical file through the workflow, keyed by order + basename |
 | `FileInstance` | Physical file instances detected in folders |
 | `FileFlag` | Persistent flags such as `newly_added`, `wrong_folder`, `missing_target_time` |
@@ -93,6 +95,13 @@ Important tables:
 
 `WorkflowItem` still has legacy columns for the abandoned local-file-open strategy (`localWorkPath`, `openedByProcess`, `workstationName`, `windowsUsername`). They are not part of the active state flow.
 
+Current master-data sources:
+
+- Employees are DB-backed at runtime and can be imported from `apps/web/prisma/data/production-department-employees.csv`; `EMPLOYEE_SEED_DATA` remains as fallback seed data.
+- Client/category target times are imported from `apps/web/prisma/data/client-category-target-times.csv` during seed.
+- Week 28_2026 shift roster data is imported from `apps/web/prisma/data/shift-details-week-28-2026.csv` into `WeeklyShiftAssignment`.
+- Static weekly shift labels remain in `weekly-shift-roster.ts` as a fallback until the roster import flow is generalized.
+
 ## Transition Ownership
 
 | Physical Event | Function | Result |
@@ -101,7 +110,8 @@ Important tables:
 | File enters Need QC | `processNeedQcPaste` | `need_qc` |
 | File enters QC folder | `processQcFolderPaste` | `qc_in_progress` |
 | File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
-| File enters `_Done` | `processReadyToDeliverPaste` | `completed` |
+| File enters `_QC_Done` | `processReadyToDeliverPaste` | `completed` |
+| File appears in saved `_Final Done/<main order>` | `reconcileOrderFromDisk` | `final_qc` |
 | Disk sync runs | `reconcileOrderFromDisk` | Aligns DB with disk |
 
 ## API Surface
@@ -114,6 +124,7 @@ Important tables:
 | `POST /api/orders/scan` | Preview order folder scan |
 | `POST /api/orders/reconcile` | Reconcile one/all orders from disk |
 | `DELETE /api/orders/[id]` | Delete order |
+| `PATCH /api/orders/[id]` | Mark an all-Final-QC order Ready to Upload |
 | `DELETE /api/orders/[id]/assignments` | Remove designer/QC assignment |
 | `GET /api/employees` | Employee selector data |
 | `GET /api/client-target-times` | Client/category target-time options |

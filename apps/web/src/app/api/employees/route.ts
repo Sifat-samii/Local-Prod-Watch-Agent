@@ -8,6 +8,7 @@ import {
   type AssignmentRole,
   type EmployeeRecord,
 } from "@/lib/employee-directory";
+import { getEmployeeShiftAssignmentLabels } from "@/lib/weekly-shift-assignments";
 
 function parseRole(value: string | null): AssignmentRole | null {
   if (value === "designer" || value === "qc") return value;
@@ -23,16 +24,28 @@ export async function GET(req: NextRequest) {
     const employees = (await prisma.employee.findMany({
       orderBy: [{ name: "asc" }, { employeeId: "asc" }],
     })) as EmployeeRecord[];
+    const shiftLabels = await getEmployeeShiftAssignmentLabels(
+      prisma,
+      employees.map((employee) => employee.employeeId)
+    );
 
     const filtered = employees
       .filter((employee) => !role || canAssignEmployeeAs(employee, role))
       .filter((employee) => !role || employeeMatchesQuery(employee, role, query))
-      .map((employee) => ({
-        name: employee.name,
-        employeeId: employee.employeeId,
-        designation: employee.designation,
-        assignmentName: role ? formatEmployeeAssignment(employee, role) : null,
-      }));
+      .map((employee) => {
+        const shift = shiftLabels.get(employee.employeeId);
+        return {
+          name: employee.name,
+          employeeId: employee.employeeId,
+          designation: employee.designation,
+          assignmentName: role ? formatEmployeeAssignment(employee, role) : null,
+          weeklyShiftLabel: shift?.label ?? null,
+          weeklyShiftWeek: shift?.weekLabel ?? null,
+          weeklyShiftStartsAt: shift?.startsAt ?? null,
+          weeklyShiftEndsAt: shift?.endsAt ?? null,
+          weeklyShiftRealtime: shift?.realtime ?? false,
+        };
+      });
 
     return NextResponse.json({ employees: filtered });
   } catch (e) {

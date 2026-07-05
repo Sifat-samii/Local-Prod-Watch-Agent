@@ -11,7 +11,13 @@ import { registerWatch } from "@/lib/event-router";
 import { getCurrentShift } from "@/lib/analytics";
 import { publishEvent } from "@/lib/realtime";
 import { designerKeysMatch, isValidAssignmentFormat, isValidQcAssignmentFormat, qcKeysMatch } from "@/lib/folder-utils";
-import { ensureDesignerFolders, ensureQcFolders, ensureSystemOrderFolders } from "@/lib/designer-folders";
+import {
+  ensureDesignerFolders,
+  ensureDesignerSubmissionFolders,
+  ensureFinalDoneOrderFolder,
+  ensureQcFolders,
+  ensureSystemOrderFolders,
+} from "@/lib/designer-folders";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findTargetTime } from "@/lib/client-target-times";
 
@@ -49,6 +55,7 @@ async function addDesignersToOrder(orderId: string, shiftId: string, rawNames: s
   }
 
   await ensureDesignerFolders(order.folderPath, toAdd);
+  await ensureDesignerSubmissionFolders(order.folderPath, toAdd);
 
   for (const designerName of toAdd) {
     await prisma.orderAssignedDesigner.create({
@@ -155,6 +162,11 @@ export async function POST(req: NextRequest) {
     const {
       folderPath,
       folderName: bodyFolderName,
+      mainFolderPath: bodyMainFolderPath,
+      mainFolderName: bodyMainFolderName,
+      orderCategoryPath,
+      orderCategoryName: bodyOrderCategoryName,
+      finalDonePath: bodyFinalDonePath,
       clientName: bodyClientName,
       imageCategory: bodyImageCategory,
       avgEditMinutes,
@@ -174,27 +186,54 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, orderId: existingOrderId });
     }
 
+    const trackedFolderPath = ((orderCategoryPath as string | undefined) ?? (folderPath as string | undefined))?.trim();
+    const mainFolderPath = (bodyMainFolderPath as string | undefined)?.trim();
     const clientName = (bodyClientName as string | undefined)?.trim();
     const imageCategory = (bodyImageCategory as string | undefined)?.trim();
-    if (!folderPath || !avgEditMinutes || !clientName || !imageCategory) {
+    if (!trackedFolderPath || !avgEditMinutes || !clientName || !imageCategory) {
       return NextResponse.json(
-        { error: "folderPath, clientName, imageCategory, and avgEditMinutes required" },
+        { error: "orderCategoryPath, clientName, imageCategory, and avgEditMinutes required" },
         { status: 400 }
       );
     }
 
-    const folderName = (bodyFolderName as string | undefined)?.trim() || path.basename(folderPath);
+    if (mainFolderPath) {
+      const rel = path.relative(path.resolve(mainFolderPath), path.resolve(trackedFolderPath));
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        return NextResponse.json({ error: "Order category path must be inside the main order folder" }, { status: 400 });
+      }
+    }
+
+    const mainFolderName = (bodyMainFolderName as string | undefined)?.trim() || (mainFolderPath ? path.basename(mainFolderPath) : "");
+    const orderCategoryName = (bodyOrderCategoryName as string | undefined)?.trim() || path.basename(trackedFolderPath);
+    const finalDoneRootPath = (bodyFinalDonePath as string | undefined)?.trim();
+    const folderName =
+      (bodyFolderName as string | undefined)?.trim() ||
+      (mainFolderName ? `${mainFolderName} - ${orderCategoryName}` : orderCategoryName);
     if (!folderName) {
       return NextResponse.json({ error: "Order folder name is required" }, { status: 400 });
     }
 
     try {
-      await fs.access(folderPath);
+      await fs.access(trackedFolderPath);
     } catch {
       return NextResponse.json({ error: "Folder path does not exist" }, { status: 400 });
     }
 
-    const existing = await prisma.order.findUnique({ where: { folderPath } });
+    let finalDoneOrderPath: string | null = null;
+    if (finalDoneRootPath) {
+      try {
+        await fs.access(finalDoneRootPath);
+      } catch {
+        return NextResponse.json({ error: "_Final Done path does not exist" }, { status: 400 });
+      }
+      finalDoneOrderPath = await ensureFinalDoneOrderFolder(finalDoneRootPath, mainFolderName || folderName);
+      if (!finalDoneOrderPath) {
+        return NextResponse.json({ error: "Invalid _Final Done path or main order name" }, { status: 400 });
+      }
+    }
+
+    const existing = await prisma.order.findUnique({ where: { folderPath: trackedFolderPath } });
     if (existing) {
       return NextResponse.json({ error: "Order already registered for this path" }, { status: 409 });
     }
@@ -210,22 +249,31 @@ export async function POST(req: NextRequest) {
     const uniqueNames = await resolveAssignments(names, "designer");
     const uniqueQcs = await resolveAssignments(qcs, "qc");
     const targetTime = await findTargetTime(prisma, clientName, imageCategory);
-    const orderAvgEditMinutes = targetTime?.targetMinutesPerImage ?? Number(avgEditMinutes);
+    const requestedAvgEditMinutes = Number(avgEditMinutes);
+    const orderAvgEditMinutes =
+      Number.isFinite(requestedAvgEditMinutes) && requestedAvgEditMinutes > 0
+        ? requestedAvgEditMinutes
+        : targetTime?.targetMinutesPerImage;
+    if (!orderAvgEditMinutes) {
+      return NextResponse.json({ error: "Average edit time must be greater than 0" }, { status: 400 });
+    }
 
-    await ensureSystemOrderFolders(folderPath);
-    await ensureDesignerFolders(folderPath, uniqueNames);
-    await ensureQcFolders(folderPath, uniqueQcs);
+    await ensureSystemOrderFolders(trackedFolderPath);
+    await ensureDesignerFolders(trackedFolderPath, uniqueNames);
+    await ensureDesignerSubmissionFolders(trackedFolderPath, uniqueNames);
+    await ensureQcFolders(trackedFolderPath, uniqueQcs);
 
     const order = await prisma.order.create({
       data: {
         folderName,
-        folderPath,
+        folderPath: trackedFolderPath,
         clientName,
         imageCategory,
         avgEditMinutes: orderAvgEditMinutes,
         status: "not_started",
         registeredById: session.id,
         shiftId: shift?.id,
+        finalDonePath: finalDoneOrderPath,
         assignedDesigners: {
           create: uniqueNames.map((designerName) => ({
             designerName,
@@ -241,9 +289,9 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    await registerOrderInventory(order.id, folderPath);
+    await registerOrderInventory(order.id, trackedFolderPath);
     await validateAssignmentFormats(order.id, uniqueNames);
-    await registerWatch(order.id, folderPath);
+    await registerWatch(order.id, trackedFolderPath);
 
     publishEvent("order_created", { orderId: order.id });
 

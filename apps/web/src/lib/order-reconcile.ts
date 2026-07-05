@@ -39,6 +39,13 @@ interface LocatedFile {
   rootFolder: string | null;
 }
 
+interface FinalDoneFile {
+  relativePath: string;
+  fileName: string;
+  baseName: string;
+  fullPath: string;
+}
+
 function classifyLocatedFile(
   orderPath: string,
   fullPath: string,
@@ -132,6 +139,35 @@ async function scanAllLocatedFiles(
     }
   }
 
+  return results;
+}
+
+async function scanFinalDoneFiles(finalDonePath: string): Promise<FinalDoneFile[]> {
+  const results: FinalDoneFile[] = [];
+
+  async function walk(dir: string) {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && isImageFile(entry.name)) {
+        results.push({
+          relativePath: path.relative(finalDonePath, full).split(path.sep).join("/"),
+          fileName: entry.name,
+          baseName: getBaseName(entry.name),
+          fullPath: full,
+        });
+      }
+    }
+  }
+
+  await walk(finalDonePath);
   return results;
 }
 
@@ -244,7 +280,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   const items = await prisma.workflowItem.findMany({ where: { orderId } });
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { clientName: true, imageCategory: true },
+    select: { clientName: true, imageCategory: true, finalDonePath: true },
   });
 
   let changed = false;
@@ -378,7 +414,42 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     }
 
     if (loc.kind === "need_qc") {
-      if (item.status !== "in_progress" && item.status !== "need_qc") {
+      if (item.status === "qc_in_progress") {
+        await recordFileRevert({
+          orderId,
+          workflowItemId: item.id,
+          fileName: loc.fileName,
+          baseName: item.baseName,
+          revertedByDesigner: item.qcName,
+          previousStatus: item.status,
+          revertType: "qc",
+          filePath: path.join(orderPath, loc.relativePath),
+          occurredAt,
+        });
+        await createPersistentFlag(
+          orderId,
+          "qc_revert",
+          `QC reverted "${loc.fileName}" back to Need QC`,
+          item.id,
+          loc.fileName
+        );
+        await prisma.workflowItem.update({
+          where: { id: item.id },
+          data: {
+            status: "need_qc_reverted",
+            qcName: null,
+            inQcAt: null,
+            qcInProgressAt: null,
+            qcDurationSeconds: null,
+            hasWrongFolderStatus: false,
+            wrongFolderDetails: null,
+            wrongFolderAt: null,
+          },
+        });
+        changed = true;
+        continue;
+      }
+      if (!["in_progress", "need_qc", "need_qc_reverted"].includes(item.status)) {
         await markWrongFolderStatus(
           item,
           loc.fileName,
@@ -388,14 +459,14 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         changed = true;
         continue;
       }
-      if (item.status === "need_qc" && item.hasWrongFolderStatus) {
+      if ((item.status === "need_qc" || item.status === "need_qc_reverted") && item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
         });
         changed = true;
       }
-      if (item.status !== "need_qc" || item.needQcFileName !== loc.fileName) {
+      if (!["need_qc", "need_qc_reverted"].includes(item.status) || item.needQcFileName !== loc.fileName) {
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: {
@@ -421,7 +492,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     if (loc.kind === "qc" && loc.rootFolder) {
       const qcParsed = parseQcFolder(loc.rootFolder);
       const qcName = qcParsed?.folderName ?? loc.rootFolder;
-      if (item.status !== "need_qc" && item.status !== "qc_in_progress") {
+      if (!["need_qc", "need_qc_reverted", "qc_in_progress"].includes(item.status)) {
         await markWrongFolderStatus(
           item,
           loc.fileName,
@@ -545,8 +616,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         await markWrongFolderStatus(
           item,
           loc.fileName,
-          "_Done",
-          "QC folder first, then _Done only from QC In Progress"
+          "_QC_Done",
+          "QC folder first, then _QC_Done only from QC In Progress"
         );
         changed = true;
         continue;
@@ -564,6 +635,42 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           data: {
             status: "completed",
             completedFileName: loc.fileName,
+            completedAt: item.completedAt ?? occurredAt,
+            hasWrongFolderStatus: false,
+            wrongFolderDetails: null,
+            wrongFolderAt: null,
+          },
+        });
+        changed = true;
+      }
+    }
+  }
+
+  if (order?.finalDonePath) {
+    const finalFiles = await scanFinalDoneFiles(order.finalDonePath);
+    const finalByBase = new Map(finalFiles.map((file) => [file.baseName.toLowerCase(), file]));
+    const currentItems = await prisma.workflowItem.findMany({ where: { orderId } });
+    for (const item of currentItems) {
+      const finalFile = finalByBase.get(item.baseName.toLowerCase());
+      if (!finalFile) continue;
+
+      if (item.status !== "completed" && item.status !== "final_qc") {
+        await markWrongFolderStatus(
+          item,
+          finalFile.fileName,
+          "_Final Done",
+          "_QC_Done first, then _Final Done only from Completed"
+        );
+        changed = true;
+        continue;
+      }
+
+      if (item.status !== "final_qc" || item.completedFileName !== finalFile.fileName) {
+        await prisma.workflowItem.update({
+          where: { id: item.id },
+          data: {
+            status: "final_qc",
+            completedFileName: finalFile.fileName,
             completedAt: item.completedAt ?? occurredAt,
             hasWrongFolderStatus: false,
             wrongFolderDetails: null,

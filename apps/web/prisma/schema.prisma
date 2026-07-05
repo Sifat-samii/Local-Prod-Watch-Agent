@@ -35,6 +35,27 @@ model Shift {
   orders    Order[]
 }
 
+model WeeklyShiftAssignment {
+  id           String   @id @default(cuid())
+  weekLabel    String
+  weekStart    DateTime
+  weekEnd      DateTime
+  shiftCode    String
+  shiftName    String
+  shiftStartAt DateTime
+  shiftEndAt   DateTime
+  employeeId   String
+  employeeName String
+  sourceNote   String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([weekLabel, shiftStartAt, employeeId])
+  @@index([employeeId, shiftStartAt, shiftEndAt])
+  @@index([weekLabel, shiftCode])
+  @@map("weekly_shift_assignments")
+}
+
 model Order {
   id               String   @id @default(cuid())
   folderName       String
@@ -49,6 +70,9 @@ model Order {
   shiftId          String?
   shift            Shift?   @relation(fields: [shiftId], references: [id])
   readyToDeliverAt DateTime?
+  finalDonePath    String?
+  readyToUploadAt  DateTime?
+  readyToUploadById String?
 
   assignedDesigners   OrderAssignedDesigner[]
   assignedQcs         OrderAssignedQc[]

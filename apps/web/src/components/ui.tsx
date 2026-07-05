@@ -140,11 +140,14 @@ export function usePolling() {
 
 const STATUS_STYLES: Record<string, string> = {
   not_started: "bg-slate-100 text-slate-700 border-slate-200",
+  not_started_reverted: "bg-orange-50 text-orange-700 border-orange-200",
   in_progress: "bg-cyan-50 text-cyan-700 border-cyan-200",
   need_qc: "bg-amber-50 text-amber-700 border-amber-200",
+  need_qc_reverted: "bg-amber-50 text-amber-800 border-amber-300",
   need_correction: "bg-red-50 text-red-700 border-red-200",
   qc_in_progress: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
   completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  final_qc: "bg-indigo-50 text-indigo-700 border-indigo-200",
   error_file_name: "bg-rose-50 text-rose-700 border-rose-200",
   critical_error: "bg-red-50 text-red-700 border-red-200",
   reverted: "bg-orange-50 text-orange-700 border-orange-200",
@@ -152,6 +155,8 @@ const STATUS_STYLES: Record<string, string> = {
   active: "bg-green-50 text-green-700 border-green-200",
   pro_active: "bg-sky-50 text-sky-700 border-sky-200",
   ready_to_deliver: "bg-lime-50 text-lime-700 border-lime-200",
+  qc_done: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  ready_to_upload: "bg-lime-50 text-lime-700 border-lime-200",
   unknown_folder: "bg-yellow-50 text-yellow-700 border-yellow-200",
   unassigned_worker: "bg-purple-50 text-purple-700 border-purple-200",
   invalid_assignment_format: "bg-pink-50 text-pink-700 border-pink-200",
@@ -174,6 +179,7 @@ const STATUS_STYLES: Record<string, string> = {
   reverted_from_qc: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
   reverted_from_need_correction: "bg-red-50 text-red-700 border-red-200",
   reverted_from_rtd: "bg-lime-50 text-lime-700 border-lime-200",
+  reverted_from_qc_done: "bg-lime-50 text-lime-700 border-lime-200",
   file_reverted: "bg-orange-50 text-orange-700 border-orange-200",
 };
 

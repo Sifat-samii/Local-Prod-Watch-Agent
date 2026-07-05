@@ -3,11 +3,17 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "./db";
 import type { UserRole, SessionUser } from "./session-types";
+import { employeeIdFromAssignmentLabel, getLoginRoleForDesignation } from "./employee-directory";
 
 export type { SessionUser };
 
 const SESSION_COOKIE = "pt_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
+const SESSION_MAX_AGE_MS = SESSION_MAX_AGE * 1000;
+
+type SessionPayload = SessionUser & {
+  exp: number;
+};
 
 function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
@@ -25,12 +31,16 @@ function signPayload(payload: string): string {
   return crypto.createHmac("sha256", getSessionSecret()).update(payload).digest("base64url");
 }
 
-function encodeSession(user: SessionUser): string {
-  const payload = base64url(JSON.stringify(user));
+export function encodeSession(user: SessionUser, now = Date.now()): string {
+  const payloadData: SessionPayload = {
+    ...user,
+    exp: now + SESSION_MAX_AGE_MS,
+  };
+  const payload = base64url(JSON.stringify(payloadData));
   return `${payload}.${signPayload(payload)}`;
 }
 
-function decodeSession(raw: string): SessionUser | null {
+export function decodeSession(raw: string, now = Date.now()): SessionUser | null {
   const [payload, signature] = raw.split(".");
   if (!payload || !signature) return null;
 
@@ -42,7 +52,10 @@ function decodeSession(raw: string): SessionUser | null {
   }
 
   try {
-    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as SessionUser;
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<SessionPayload>;
+    if (!parsed.id || !parsed.username || !parsed.role || typeof parsed.exp !== "number") return null;
+    if (parsed.exp <= now) return null;
+    return { id: parsed.id, username: parsed.username, role: parsed.role as UserRole };
   } catch {
     return null;
   }
@@ -56,8 +69,43 @@ export async function loginUser(username: string, password: string): Promise<Ses
       .findMany()
       .then((users) => users.find((u) => u.username.toLowerCase() === normalizedUsername.toLowerCase()) ?? null));
   if (!user) return null;
+
+  const employeeId = employeeIdFromAssignmentLabel(user.username);
+  if (employeeId) {
+    const employee = await prisma.employee.findUnique({ where: { employeeId } });
+    const role = employee ? getLoginRoleForDesignation(employee.designation) : null;
+    if (!role || user.role !== role) return null;
+  }
+
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) return null;
+  return { id: user.id, username: user.username, role: user.role as UserRole };
+}
+
+export async function loginUserByEmployeeId(employeeId: string, password: string): Promise<SessionUser | null> {
+  const normalizedEmployeeId = employeeId.trim();
+  if (!normalizedEmployeeId) return null;
+
+  const employee = await prisma.employee.findUnique({ where: { employeeId: normalizedEmployeeId } });
+  if (!employee) return null;
+
+  const role = getLoginRoleForDesignation(employee.designation);
+  if (!role) return null;
+
+  const expectedUsername = `${employee.name}_${employee.employeeId}`;
+  const user =
+    (await prisma.user.findUnique({ where: { username: expectedUsername } })) ??
+    (await prisma.user
+      .findMany()
+      .then(
+        (users) =>
+          users.find((candidate) => employeeIdFromAssignmentLabel(candidate.username) === normalizedEmployeeId) ?? null
+      ));
+  if (!user || user.role !== role) return null;
+
+  const ok = await bcrypt.compare(password, user.passwordHash);
+  if (!ok) return null;
+
   return { id: user.id, username: user.username, role: user.role as UserRole };
 }
 

@@ -1,6 +1,6 @@
 # Production Tracker
 
-On-prem image-editing production workflow tracker. The system watches order folders on local or network storage, tracks every image through the designer -> Need QC -> QC In Progress -> _Done flow, and gives Shift Incharge/Admin users live dashboards, flags, logs, and performance reports.
+On-prem image-editing production workflow tracker. The system watches order folders on local or network storage, tracks every image through designer -> Need QC -> QC In Progress -> _QC_Done -> Final QC, and gives Shift Incharge/Admin users live dashboards, flags, logs, and performance reports.
 
 **For AI agents / Codex:** start with [AGENTS.md](AGENTS.md), then read the documents in [docs/](docs/).
 
@@ -47,31 +47,35 @@ Open http://localhost:3000.
 
 `pnpm db:seed` creates:
 
-- Real employee records from `apps/web/src/lib/employee-directory.ts`
-- Admin users for Shift Operation Managers
+- Real employee records from `apps/web/prisma/data/production-department-employees.csv`, with `apps/web/src/lib/employee-directory.ts` as fallback seed data
+- Admin users for Assistant Production Managers and Shift Operation Managers
 - Shift Incharge users for Shift Incharge employees
 - Compatibility users: `Admin 1`, `Admin 2`, `Shift Incharge 1` through `Shift Incharge 6`
 - Password for all seeded users: `password`
 - Client/category target-time rows from `apps/web/prisma/data/client-category-target-times.csv`
 
-Example login:
+Login uses Employee ID, then auto-fills name and designation from the employee table. Designer designations are not allowed to sign in.
 
-| Username | Role |
-|----------|------|
-| `Sakil Khan_1003` | admin |
-| `Raju Ahmed_1028` | admin |
-| `Md. Mizanur Rahman Riyad_1032` | shift_incharge |
-| `Admin 1` | admin |
-| `Shift Incharge 1` | shift_incharge |
+| Employee ID | Name | Role |
+|-------------|------|------|
+| `1074` | Fathul Ahmed Rakib | admin |
+| `1003` | Sakil Khan | admin |
+| `1028` | Raju Ahmed | admin |
+| `1032` | Md. Mizanur Rahman Riyad | shift_incharge |
 
 ## Order Registration Workflow
 
 1. Open **Shift Incharge -> Orders**.
-2. Enter the order folder name/path and preview scan.
-3. Select client and order category from the target-time master data.
-4. The order average edit time is filled from the matching client/category target time and can be adjusted.
-5. Assign designers and QC from searchable employee selectors.
-6. Push to Production.
+2. Paste the main client order folder path and load its tree.
+3. Select the client.
+4. Select **Add Order Category**.
+5. Enter the `_Final Done` folder path for the main order.
+6. Paste the category folder path from the tree. This category folder becomes the tracked production order.
+7. Scan the category folder to count tracked image files.
+8. Select the order category from the client/category target-time master data.
+9. Production time, QC time, and client average time are filled from the selected category and can be adjusted.
+10. Assign designers and QC from searchable employee selectors.
+11. Push to Production, then add the next category from the same main folder if needed.
 
 On registration, the app creates:
 
@@ -80,9 +84,10 @@ OrderFolder/
 ├── raw images
 ├── Designer Name_ID/
 ├── _Need_QC/
-│   └── QC Name_ID_QC/
+│   ├── Designer Name_ID/
+│   └── _CH_QC Name_ID/
 ├── _Need_Correction/
-└── _Done/
+└── _QC_Done/
 ```
 
 QC folders are created inside `_Need_QC`, not directly in the order root.
@@ -95,20 +100,23 @@ not_started
   -> need_qc
   -> qc_in_progress
   -> completed
+  -> final_qc
 
 qc_in_progress -> need_correction -> in_progress
-qc_in_progress -> need_qc + qc_revert
+qc_in_progress -> need_qc_reverted + qc_revert
 ```
 
 Key rules:
 
-- Files start as `not_started` in the main order folder.
+- Files start as `not_started` inside the tracked order category folder.
 - Moving/copying an image into a designer folder changes it to `in_progress`.
 - Moving a matching edited file into `_Need_QC` changes it to `need_qc`.
 - Moving a Need QC file into a QC folder under `_Need_QC` changes it to `qc_in_progress`.
 - Moving a QC In Progress file into `_Need_Correction` changes it to `need_correction`.
 - Moving a Need Correction file back to a designer folder changes it to `in_progress`.
-- Moving a QC In Progress file into `_Done` changes it to `completed`.
+- Moving a QC In Progress file into `_QC_Done` changes it to `completed`; the category order becomes `qc_done` when all files are complete.
+- Moving/copying completed files into the saved `_Final Done/<main order>` folder is detected by reconciliation and changes files to `final_qc`.
+- Ready to Upload is a manual order action after all files are `final_qc`; it records the user and timestamp.
 - Invalid folder moves keep the last correct primary status and add secondary `wrong_folder`.
 
 There is no active `claimed` status and no active `in_qc` status.
@@ -129,8 +137,9 @@ Matching is case-insensitive through normalized keys. If no target row exists, t
 
 - Initial image inventory is captured at registration.
 - `orders.total_image_count` is set from the initial scan.
-- If a new image is later added to the order root, it becomes `not_started`, gets `newly_added`, and increments `total_image_count`.
-- Progress is `completed / total_image_count`.
+- `_Notes` and `_Dont Touch` folders are ignored by inventory/tracking.
+- If a new image is later added to the tracked order category root, it becomes `not_started`, gets `newly_added`, and increments `total_image_count`.
+- Progress is `(completed + final_qc) / total_image_count`.
 
 ## Hourly Performance
 
