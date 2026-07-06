@@ -62,3 +62,30 @@ export function isUnderOrderTree(orderPath: string, filePath: string): boolean {
   const rel = path.relative(normalizeOrderPath(orderPath), normalizeOrderPath(filePath));
   return !rel.startsWith("..") && rel.length > 0;
 }
+
+const QC_CHECK_FOLDER_REGEX = /^_CH_(.+?)_(\d+)(?:_QC)?$/i;
+
+function normalizeFolderKey(name: string): string {
+  return name.trim().toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function isNeedQcFolderName(name: string): boolean {
+  return normalizeFolderKey(name) === "need qc";
+}
+
+export function isQcCheckFolderName(name: string): boolean {
+  return QC_CHECK_FOLDER_REGEX.test(name.trim());
+}
+
+/** Root pipeline folders and nested QC check folders under _Need_QC. */
+export function shouldReportFolderEvent(relativePath: string): boolean {
+  if (!relativePath.includes("/")) return true;
+
+  const parts = relativePath.split("/").filter(Boolean);
+  if (parts.length === 2 && isNeedQcFolderName(parts[0] ?? "") && isQcCheckFolderName(parts[1] ?? "")) {
+    return true;
+  }
+
+  return false;
+}
+

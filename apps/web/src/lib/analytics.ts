@@ -13,6 +13,7 @@ import {
   normalizeEmployeeSearch,
   type EmployeeRecord,
 } from "./employee-directory";
+import { computeCategoryQcProgress, isQcCompletedItem } from "./order-progress";
 
 export async function getShifts(): Promise<ShiftInfo[]> {
   const shifts = await prisma.shift.findMany({ orderBy: { startHour: "asc" } });
@@ -228,8 +229,8 @@ export async function getOrderStats(orderId: string) {
   });
   if (!order) return null;
 
-  const completed = order.workflowItems.filter((w) => w.status === "completed" || w.status === "final_qc").length;
-  const progress = order.totalImageCount > 0 ? Math.round((completed / order.totalImageCount) * 100) : 0;
+  const completed = order.workflowItems.filter(isQcCompletedItem).length;
+  const progress = computeCategoryQcProgress(order.workflowItems, order.totalImageCount);
 
   return {
     order,
@@ -337,7 +338,7 @@ export async function getEmployeeStats(search?: string) {
       if (item.needQcAt || ["need_qc", "qc_in_progress", "need_correction", "completed"].includes(item.status)) {
         designer.filesSubmittedToQc++;
       }
-      if (item.status === "completed" || item.status === "final_qc") designer.filesCompleted++;
+      if (isQcCompletedItem(item)) designer.filesCompleted++;
       if (item.editDurationSeconds != null) designer.totalEditSeconds += item.editDurationSeconds;
       if (isError) designer.errors++;
     }
@@ -348,7 +349,7 @@ export async function getEmployeeStats(search?: string) {
       if (item.qcInProgressAt || ["qc_in_progress", "need_correction", "completed"].includes(item.status)) {
         qc.qcFiles++;
       }
-      if (item.status === "completed" || item.status === "final_qc") qc.qcCompleted++;
+      if (isQcCompletedItem(item)) qc.qcCompleted++;
       if (item.qcDurationSeconds != null) qc.totalQcSeconds += item.qcDurationSeconds;
       if (isError) qc.errors++;
     }

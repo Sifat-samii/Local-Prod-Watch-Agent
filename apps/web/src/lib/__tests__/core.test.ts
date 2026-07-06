@@ -20,6 +20,11 @@ import {
 } from "@/lib/folder-utils";
 import { pickAuthoritativeFileLocation } from "@/lib/file-location";
 import {
+  computeCategoryQcProgress,
+  formatWorkflowStatusLabel,
+  isCategoryFinalQcComplete,
+} from "@/lib/order-progress";
+import {
   deleteDesignerFolder,
   deleteQcFolder,
   ensureDesignerFolders,
@@ -439,6 +444,26 @@ describe("event-router refresh tiers", () => {
 
   it("all handled workflow events publish instant refresh tier from ingest perspective", () => {
     expect(classifyAgentEventRefreshTier(payload({ eventType: "file_created" }), orderPath)).toBe("instant");
+  });
+});
+
+describe("order progress", () => {
+  it("computes QC progress capped at 100% and treats Final QC as QC complete for progress", () => {
+    const items = [
+      { status: "completed", hasFinalQc: false },
+      { status: "completed", hasFinalQc: true },
+      { status: "in_progress", hasFinalQc: false },
+    ];
+    expect(computeCategoryQcProgress(items, 3)).toBe(67);
+    expect(formatWorkflowStatusLabel("completed", false)).toBe("QC Completed");
+    expect(formatWorkflowStatusLabel("completed", true)).toBe("QC Completed + Final QC");
+    expect(isCategoryFinalQcComplete(items)).toBe(false);
+    expect(
+      isCategoryFinalQcComplete([
+        { status: "completed", hasFinalQc: true },
+        { status: "completed", hasFinalQc: true },
+      ])
+    ).toBe(true);
   });
 });
 

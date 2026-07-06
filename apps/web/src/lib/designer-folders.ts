@@ -119,6 +119,23 @@ export async function ensureFinalDoneOrderFolder(finalDonePath: string, mainOrde
   return orderFolderPath;
 }
 
+export async function ensureFinalDoneCategoryFolder(
+  finalDoneRootPath: string,
+  mainOrderName: string,
+  categoryName: string
+): Promise<string | null> {
+  const mainFolderPath = await ensureFinalDoneOrderFolder(finalDoneRootPath, mainOrderName);
+  if (!mainFolderPath) return null;
+
+  const category = categoryName.trim();
+  if (!category) return null;
+
+  const categoryFolderPath = path.resolve(mainFolderPath, category);
+  if (path.dirname(categoryFolderPath) !== mainFolderPath) return null;
+  await fs.mkdir(categoryFolderPath, { recursive: true });
+  return categoryFolderPath;
+}
+
 export async function deleteQcFolder(orderPath: string, qcName: string): Promise<boolean> {
   const folderPath = resolveQcFolderPath(orderPath, qcName);
   if (!folderPath) return false;

@@ -566,9 +566,10 @@ describe("workflow integration", () => {
     await reconcileOrderFromDisk(order.id, dir);
 
     const updated = await item(order.id);
-    expect(updated?.status).toBe("final_qc");
+    expect(updated?.status).toBe("completed");
+    expect(updated?.hasFinalQc).toBe(true);
     const updatedOrder = await prisma.order.findUnique({ where: { id: order.id } });
-    expect(updatedOrder?.status).toBe("final_qc");
+    expect(updatedOrder?.status).toBe("qc_done");
     await fs.rm(finalRoot, { recursive: true, force: true });
   });
 
@@ -707,6 +708,82 @@ describe("workflow integration", () => {
 
     expect((await item(order.id, "photo"))?.status).toBe("in_progress");
     expect((await item(order.id, "retouch"))?.status).toBe("qc_in_progress");
+  });
+
+  it("reconciliation preserves Need QC wrong-folder when file is in the wrong designer subfolder", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"], ["Abul Kalam_1474", "Md Asif Babu_1473"]);
+    const designerFile = path.join(dir, "Abul Kalam_1474", "photo.tif");
+    const wrongNeedQcFile = path.join(dir, "_Need_QC", "Md Asif Babu_1473", "photo.tif");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.mkdir(path.dirname(wrongNeedQcFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+    await fs.writeFile(wrongNeedQcFile, "edited");
+
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: designerFile, fileName: "photo.tif" }));
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: wrongNeedQcFile, fileName: "photo.tif" }));
+
+    const before = await item(order.id);
+    expect(before?.status).toBe("need_qc");
+    expect(before?.hasWrongFolderStatus).toBe(true);
+
+    await reconcileOrderFromDisk(order.id, dir);
+
+    const after = await item(order.id);
+    expect(after?.status).toBe("need_qc");
+    expect(after?.hasWrongFolderStatus).toBe(true);
+    expect(after?.wrongFolderDetails).toContain("Abul Kalam_1474");
+  });
+
+  it("duplicate Need QC paste events create only one file instance", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"]);
+    const designerFile = path.join(dir, "Abul Kalam_1474", "photo.psd");
+    const needQcFile = path.join(dir, "_Need_QC", "photo.psd");
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.mkdir(path.dirname(needQcFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+    await fs.writeFile(needQcFile, "edited");
+
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: designerFile, fileName: "photo.psd" }));
+    const needQcEvt = agentEvent(order.id, dir, { eventType: "file_created", filePath: needQcFile, fileName: "photo.psd" });
+    await routeAgentEvent(needQcEvt);
+    await routeAgentEvent(needQcEvt);
+
+    const updated = await item(order.id);
+    expect(updated?.status).toBe("need_qc");
+    await expect(
+      prisma.fileInstance.count({ where: { workflowItemId: updated!.id, folderType: "need_qc" } })
+    ).resolves.toBe(1);
+  });
+
+  it("QC folder deletion flags the order but keeps the assignment", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"]);
+    const qcDir = path.join(dir, "_Need_QC", "_CH_md. saydul islam_1060_QC");
+    await fs.mkdir(qcDir, { recursive: true });
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "folder_created",
+        filePath: qcDir,
+        fileName: "_CH_md. saydul islam_1060_QC",
+        folderName: "_CH_md. saydul islam_1060_QC",
+      })
+    );
+
+    expect(await prisma.orderAssignedQc.count({ where: { orderId: order.id } })).toBe(1);
+
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "folder_deleted",
+        filePath: qcDir,
+        fileName: "_CH_md. saydul islam_1060_QC",
+        folderName: "_CH_md. saydul islam_1060_QC",
+      })
+    );
+
+    const assignment = await prisma.orderAssignedQc.findFirst({ where: { orderId: order.id } });
+    expect(assignment).toBeTruthy();
+    const flag = await prisma.fileFlag.findFirst({ where: { orderId: order.id, flagType: "qc_folder_removed" } });
+    expect(flag?.details).toContain("assignment retained");
   });
 });
 

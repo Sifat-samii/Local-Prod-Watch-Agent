@@ -12,6 +12,7 @@ import {
   Input,
   Label,
   PageHeader,
+  ProgressBar,
   StatusBadge,
   SuccessAlert,
   useRealtime,
@@ -19,6 +20,7 @@ import {
 import { DeleteOrderButton } from "@/components/delete-order-dialog";
 import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
+import { formatCategoryStatusLabel } from "@/lib/order-progress";
 import { WEEKLY_SHIFT_BY_EMPLOYEE_ID } from "@/lib/weekly-shift-roster";
 
 interface ScanResult {
@@ -38,6 +40,16 @@ interface TreeEntry {
 interface WorkflowItem {
   id: string;
   status: string;
+  hasFinalQc?: boolean;
+}
+
+interface CategoryDisplay {
+  primary: string;
+  badges: string[];
+  qcProgress: number;
+  qcComplete: boolean;
+  finalQcComplete: boolean;
+  hasFinalQc: boolean;
 }
 
 interface Order {
@@ -46,12 +58,37 @@ interface Order {
   folderPath: string;
   clientName: string | null;
   imageCategory: string | null;
+  orderCategoryName?: string | null;
+  isPriority?: boolean;
   status: string;
   avgEditMinutes: number;
   totalImageCount: number;
   assignedDesigners: { id: string; designerName: string }[];
   assignedQcs: { id: string; qcName: string }[];
   workflowItems: WorkflowItem[];
+  display?: CategoryDisplay;
+}
+
+interface MainOrderDisplay {
+  primary: string;
+  badges: string[];
+  qcProgress: number;
+  allQcComplete: boolean;
+  allFinalQcComplete: boolean;
+  hasAnyFinalQc: boolean;
+  readyToUpload: boolean;
+}
+
+interface MainOrder {
+  id: string;
+  mainFolderName: string;
+  mainFolderPath: string;
+  clientName: string | null;
+  finalDoneRootPath: string | null;
+  status: string;
+  readyToUploadAt: string | null;
+  categories: Order[];
+  display: MainOrderDisplay;
 }
 
 interface EmployeeOption {
@@ -213,6 +250,7 @@ export default function OrdersPage() {
   const [categoryFormOpen, setCategoryFormOpen] = useState(false);
   const [orderCategoryPath, setOrderCategoryPath] = useState("");
   const [orderCategoryName, setOrderCategoryName] = useState("");
+  const [isPriority, setIsPriority] = useState(false);
   const [clientName, setClientName] = useState("");
   const [imageCategory, setImageCategory] = useState("");
   const [productionMinutes, setProductionMinutes] = useState(15);
@@ -230,14 +268,14 @@ export default function OrdersPage() {
   const [pushing, setPushing] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [registeredOrders, setRegisteredOrders] = useState<Order[]>([]);
+  const [mainOrders, setMainOrders] = useState<MainOrder[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [loadWarning, setLoadWarning] = useState("");
 
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ orders?: Order[] }>("/api/orders");
+    const result = await clientFetchJson<{ orders?: Order[]; mainOrders?: MainOrder[] }>("/api/orders");
     if (result.ok) {
-      setRegisteredOrders(result.data.orders ?? []);
+      setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
     } else {
       setLoadWarning(result.error);
@@ -463,6 +501,7 @@ export default function OrdersPage() {
         qcMinutes,
         designerNames: designers,
         qcNames: qcs,
+        isPriority,
       }),
     });
     const data = await res.json();
@@ -475,11 +514,26 @@ export default function OrdersPage() {
     setCategoryFormOpen(false);
     setOrderCategoryPath("");
     setOrderCategoryName("");
+    setIsPriority(false);
     setImageCategory("");
     setDesigners([]);
     setQcs([]);
     setScan(null);
     loadOrdersWithSync();
+  }
+
+  async function setOrderPriority(orderId: string, nextPriority: boolean) {
+    setError("");
+    const result = await clientFetchJson(`/api/orders/${orderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "set_priority", isPriority: nextPriority }),
+    });
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    await loadOrdersWithSync();
   }
 
   async function removeAssignment(orderId: string, assignmentId: string, assignmentType: "designer" | "qc" = "designer") {
@@ -504,9 +558,10 @@ export default function OrdersPage() {
     loadOrdersWithSync(orderId);
   }
 
-  async function markReadyToUpload(orderId: string) {
+  async function markMainReadyToUpload(mainOrderId: string) {
+    if (mainOrderId.startsWith("orphan-")) return;
     setError("");
-    const result = await clientFetchJson(`/api/orders/${orderId}`, {
+    const result = await clientFetchJson(`/api/main-orders/${mainOrderId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "ready_to_upload" }),
@@ -515,7 +570,7 @@ export default function OrdersPage() {
       setError(result.error);
       return;
     }
-    await loadOrdersWithSync(orderId);
+    await loadOrdersWithSync();
   }
 
   return (
@@ -731,6 +786,15 @@ export default function OrdersPage() {
               </div>
           </div>
           </div>
+          <label className="inline-flex items-center gap-2 text-sm text-foreground cursor-pointer">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-current"
+              checked={isPriority}
+              onChange={(e) => setIsPriority(e.target.checked)}
+            />
+            Priority order category
+          </label>
           <Button
             onClick={handlePush}
             disabled={
@@ -752,17 +816,18 @@ export default function OrdersPage() {
         <CardHeader>
           <CardTitle>Registered Orders</CardTitle>
         </CardHeader>
-        {registeredOrders.length === 0 ? (
+        {mainOrders.length === 0 ? (
           <EmptyState message="No orders registered yet" />
         ) : (
-          <div className="space-y-3">
-            {registeredOrders.map((o) => (
-              <RegisteredOrderCard
-                key={o.id}
-                order={o}
+          <div className="space-y-4">
+            {mainOrders.map((main) => (
+              <MainOrderPanel
+                key={main.id}
+                mainOrder={main}
                 onAssign={assignToExisting}
                 onRemoveAssignment={removeAssignment}
-                onReadyToUpload={markReadyToUpload}
+                onReadyToUpload={markMainReadyToUpload}
+                onPriorityChange={setOrderPriority}
                 onDeleted={loadOrdersWithSync}
               />
             ))}
@@ -917,34 +982,175 @@ function DesignerTag({ name, onRemove }: { name: string; onRemove: () => void })
   );
 }
 
-function RegisteredOrderCard({
-  order,
+function MainOrderPanel({
+  mainOrder,
   onAssign,
   onRemoveAssignment,
   onReadyToUpload,
+  onPriorityChange,
+  onDeleted,
+}: {
+  mainOrder: MainOrder;
+  onAssign: (id: string, names: string[], assignmentType?: "designer" | "qc") => void;
+  onRemoveAssignment: (orderId: string, assignmentId: string, assignmentType?: "designer" | "qc") => void;
+  onReadyToUpload: (mainOrderId: string) => void;
+  onPriorityChange: (orderId: string, isPriority: boolean) => void | Promise<void>;
+  onDeleted: () => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const sortedCategories = [...mainOrder.categories].sort((a, b) => {
+    if (a.isPriority !== b.isPriority) return Number(b.isPriority) - Number(a.isPriority);
+    return (a.orderCategoryName ?? a.folderName).localeCompare(b.orderCategoryName ?? b.folderName);
+  });
+  const canUpload =
+    !mainOrder.id.startsWith("orphan-") &&
+    mainOrder.display.allFinalQcComplete &&
+    mainOrder.status !== "ready_to_upload";
+
+  return (
+    <div className="border border-border/70 rounded-xl overflow-hidden bg-background/30">
+      <div className="px-4 py-4 border-b border-border/50 bg-card/40">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <button
+              type="button"
+              className="flex items-center gap-2 text-left"
+              onClick={() => setExpanded((v) => !v)}
+            >
+              {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+              <span className="font-semibold text-foreground">{mainOrder.mainFolderName}</span>
+            </button>
+            <div className="text-xs text-muted-foreground font-mono truncate mt-1 ml-6">
+              {mainOrder.mainFolderPath}
+            </div>
+            {mainOrder.clientName && (
+              <div className="text-xs text-muted mt-1 ml-6">Client: {mainOrder.clientName}</div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {mainOrder.display.badges.map((badge) => (
+              <StatusBadge
+                key={badge}
+                status={
+                  badge === "QC Completed"
+                    ? "qc_completed"
+                    : badge === "Final QC"
+                      ? "final_qc"
+                      : badge === "Ready To Upload"
+                        ? "ready_to_upload"
+                        : badge === "In Progress"
+                          ? "in_progress"
+                          : badge === "Not Started"
+                            ? "not_started"
+                            : badge
+                }
+              />
+            ))}
+            {canUpload && (
+              <Button size="sm" onClick={() => onReadyToUpload(mainOrder.id)}>
+                Ready to Upload
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="mt-3 ml-6 space-y-1">
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>Main order progress</span>
+            <span>{mainOrder.display.qcProgress}%</span>
+          </div>
+          <ProgressBar value={mainOrder.display.qcProgress} />
+          <div className="text-xs text-muted-foreground">
+            {mainOrder.categories.length} category order{mainOrder.categories.length === 1 ? "" : "s"}
+          </div>
+        </div>
+      </div>
+      {expanded && (
+        <div className="p-3 space-y-2">
+          {sortedCategories.map((order) => (
+            <RegisteredOrderCard
+              key={order.id}
+              order={order}
+              nested
+              onAssign={onAssign}
+              onRemoveAssignment={onRemoveAssignment}
+              onPriorityChange={onPriorityChange}
+              onDeleted={onDeleted}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RegisteredOrderCard({
+  order,
+  nested = false,
+  onAssign,
+  onRemoveAssignment,
+  onPriorityChange,
   onDeleted,
 }: {
   order: Order;
+  nested?: boolean;
   onAssign: (id: string, names: string[], assignmentType?: "designer" | "qc") => void;
   onRemoveAssignment: (orderId: string, assignmentId: string, assignmentType?: "designer" | "qc") => void;
-  onReadyToUpload: (orderId: string) => void;
+  onPriorityChange: (orderId: string, isPriority: boolean) => void | Promise<void>;
   onDeleted: () => void;
 }) {
   const [name, setName] = useState("");
   const [qcName, setQcName] = useState("");
-  const finalQcReady =
-    order.totalImageCount > 0 &&
-    order.workflowItems.length >= order.totalImageCount &&
-    order.workflowItems.every((item) => item.status === "final_qc");
+  const [savingPriority, setSavingPriority] = useState(false);
+  const display = order.display;
+  const qcProgress = display?.qcProgress ?? 0;
+  const statusLabel = display ? formatCategoryStatusLabel(display) : order.status.replace(/_/g, " ");
+
+  async function handlePriorityChange(checked: boolean) {
+    setSavingPriority(true);
+    try {
+      await onPriorityChange(order.id, checked);
+    } finally {
+      setSavingPriority(false);
+    }
+  }
+
   return (
-    <div className="border border-border/60 rounded-lg p-4 bg-background/40 flex flex-wrap items-center justify-between gap-3 transition-colors hover:border-border">
+    <div
+      className={[
+        "border rounded-lg p-4 bg-background/40 flex flex-wrap items-center justify-between gap-3 transition-colors hover:border-border",
+        order.isPriority ? "border-amber-300/80 bg-amber-50/30" : "border-border/60",
+        nested ? "ml-2" : "",
+      ].join(" ")}
+    >
       <div className="flex-1 min-w-0">
-        <div className="font-medium">{order.folderName}</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="font-medium">{order.orderCategoryName ?? order.folderName}</div>
+          {order.isPriority && <StatusBadge status="priority" />}
+        </div>
+        {nested && order.folderName !== (order.orderCategoryName ?? order.folderName) && (
+          <div className="text-xs text-muted-foreground">{order.folderName}</div>
+        )}
         <div className="text-xs text-muted-foreground font-mono truncate mt-0.5">{order.folderPath}</div>
         <div className="text-xs mt-2 flex flex-wrap items-center gap-2">
           <span className="text-muted">{order.totalImageCount} images</span>
           <OrderTargetBadges order={order} />
-          <StatusBadge status={order.status} />
+          <StatusBadge
+            status={
+              display?.hasFinalQc && display.qcComplete
+                ? "qc_completed_final_qc"
+                : display?.qcComplete
+                  ? "qc_completed"
+                  : order.status
+            }
+          />
+          <span className="text-muted">{statusLabel}</span>
+        </div>
+        <div className="mt-2 max-w-xs">
+          <div className="flex justify-between text-xs text-muted-foreground mb-1">
+            <span>Progress</span>
+            <span>{qcProgress}%</span>
+          </div>
+          <ProgressBar value={qcProgress} />
         </div>
         <div className="mt-2.5">
           <span className="text-xs text-muted-foreground">Assigned designers:</span>
@@ -979,7 +1185,18 @@ function RegisteredOrderCard({
           )}
         </div>
       </div>
-      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center shrink-0">
+      <div className="flex flex-col gap-3 shrink-0">
+        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-current"
+            checked={!!order.isPriority}
+            disabled={savingPriority}
+            onChange={(e) => void handlePriorityChange(e.target.checked)}
+          />
+          {savingPriority ? "Saving priority…" : "Priority"}
+        </label>
+        <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
         <Input
           className="w-36"
           placeholder="Add designer"
@@ -1018,12 +1235,8 @@ function RegisteredOrderCard({
         >
           Assign QC
         </Button>
-        {finalQcReady && order.status !== "ready_to_upload" && (
-          <Button size="sm" onClick={() => onReadyToUpload(order.id)}>
-            Ready to Upload
-          </Button>
-        )}
         <DeleteOrderButton orderId={order.id} folderName={order.folderName} onDeleted={onDeleted} />
+        </div>
       </div>
     </div>
   );

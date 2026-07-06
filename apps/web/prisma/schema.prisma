@@ -56,12 +56,31 @@ model WeeklyShiftAssignment {
   @@map("weekly_shift_assignments")
 }
 
+model MainOrder {
+  id                 String   @id @default(cuid())
+  mainFolderName     String
+  mainFolderPath     String   @unique
+  clientName         String?
+  finalDoneRootPath  String?
+  status             String   @default("not_started")
+  registeredAt       DateTime @default(now())
+  registeredById     String?
+  readyToUploadAt    DateTime?
+  readyToUploadById  String?
+
+  categoryOrders Order[]
+
+  @@index([clientName])
+}
+
 model Order {
   id               String   @id @default(cuid())
   folderName       String
   folderPath       String   @unique
   clientName       String?
   imageCategory    String?
+  orderCategoryName String?
+  isPriority       Boolean  @default(false)
   status           String   @default("not_started")
   avgEditMinutes   Float
   totalImageCount  Int      @default(0)
@@ -69,6 +88,8 @@ model Order {
   registeredById   String?
   shiftId          String?
   shift            Shift?   @relation(fields: [shiftId], references: [id])
+  mainOrderId      String?
+  mainOrder        MainOrder? @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
   readyToDeliverAt DateTime?
   finalDonePath    String?
   readyToUploadAt  DateTime?
@@ -158,6 +179,9 @@ model WorkflowItem {
   durationInferred     Boolean   @default(false)
   needQcFileName       String?
   completedFileName    String?
+  hasFinalQc           Boolean   @default(false)
+  finalQcAt            DateTime?
+  finalQcFileName      String?
   isReverted           Boolean   @default(false)
   hasWrongFolderStatus Boolean   @default(false)
   wrongFolderDetails   String?

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { AlertCircle, Inbox } from "lucide-react";
+import { formatWorkflowStatusLabel } from "@/lib/order-progress";
+import { cn } from "@/lib/utils";
 import { Spinner } from "./ui-primitives";
 
 export {
@@ -139,60 +141,100 @@ export function usePolling() {
 }
 
 const STATUS_STYLES: Record<string, string> = {
-  not_started: "bg-slate-100 text-slate-700 border-slate-200",
-  not_started_reverted: "bg-orange-50 text-orange-700 border-orange-200",
-  in_progress: "bg-cyan-50 text-cyan-700 border-cyan-200",
-  need_qc: "bg-amber-50 text-amber-700 border-amber-200",
-  need_correction: "bg-red-50 text-red-700 border-red-200",
-  qc_in_progress: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
-  completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  final_qc: "bg-indigo-50 text-indigo-700 border-indigo-200",
-  error_file_name: "bg-rose-50 text-rose-700 border-rose-200",
-  critical_error: "bg-red-50 text-red-700 border-red-200",
-  reverted: "bg-orange-50 text-orange-700 border-orange-200",
-  slow: "bg-rose-50 text-rose-700 border-rose-200",
-  active: "bg-green-50 text-green-700 border-green-200",
-  pro_active: "bg-sky-50 text-sky-700 border-sky-200",
-  ready_to_deliver: "bg-lime-50 text-lime-700 border-lime-200",
-  qc_done: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  ready_to_upload: "bg-lime-50 text-lime-700 border-lime-200",
-  unknown_folder: "bg-yellow-50 text-yellow-700 border-yellow-200",
-  unassigned_worker: "bg-purple-50 text-purple-700 border-purple-200",
-  invalid_assignment_format: "bg-pink-50 text-pink-700 border-pink-200",
-  missing_target_time: "bg-yellow-50 text-yellow-800 border-yellow-300",
-  count_mismatch: "bg-orange-50 text-orange-700 border-orange-200",
-  folder_created: "bg-teal-50 text-teal-700 border-teal-200",
-  folder_deleted: "bg-red-50 text-red-700 border-red-200",
-  file_created: "bg-green-50 text-green-700 border-green-200",
-  file_deleted: "bg-red-50 text-red-700 border-red-200",
-  file_moved: "bg-sky-50 text-sky-700 border-sky-200",
-  file_removed_from_designer: "bg-yellow-50 text-yellow-700 border-yellow-200",
-  reconciliation: "bg-slate-100 text-slate-700 border-slate-200",
-  returned_to_root: "bg-orange-50 text-orange-700 border-orange-200",
-  file_added_to_root: "bg-teal-50 text-teal-700 border-teal-200",
-  newly_added: "bg-blue-50 text-blue-700 border-blue-200",
-  wrong_folder: "bg-red-50 text-red-700 border-red-200",
-  correction: "bg-red-50 text-red-700 border-red-200",
-  qc_revert: "bg-amber-50 text-amber-700 border-amber-200",
-  reverted_from_need_qc: "bg-amber-50 text-amber-700 border-amber-200",
-  reverted_from_qc: "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
-  reverted_from_need_correction: "bg-red-50 text-red-700 border-red-200",
-  reverted_from_rtd: "bg-lime-50 text-lime-700 border-lime-200",
-  reverted_from_qc_done: "bg-lime-50 text-lime-700 border-lime-200",
-  file_reverted: "bg-orange-50 text-orange-700 border-orange-200",
+  priority: "bg-amber-50/90 text-amber-700 border-amber-200/70",
+  not_started: "bg-gray-50 text-gray-600 border-gray-200/80",
+  not_started_reverted: "bg-orange-50/80 text-orange-700 border-orange-200/60",
+  in_progress: "bg-sky-50/80 text-sky-700 border-sky-200/60",
+  need_qc: "bg-amber-50/80 text-amber-800 border-amber-200/60",
+  need_correction: "bg-red-50/80 text-red-700 border-red-200/60",
+  qc_in_progress: "bg-violet-50/80 text-violet-700 border-violet-200/60",
+  completed: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
+  final_qc: "bg-indigo-50/80 text-indigo-700 border-indigo-200/60",
+  error_file_name: "bg-rose-50/80 text-rose-700 border-rose-200/60",
+  critical_error: "bg-red-50/80 text-red-700 border-red-200/60",
+  reverted: "bg-orange-50/80 text-orange-700 border-orange-200/60",
+  slow: "bg-rose-50/80 text-rose-700 border-rose-200/60",
+  active: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
+  pro_active: "bg-sky-50/80 text-sky-700 border-sky-200/60",
+  ready_to_deliver: "bg-lime-50/80 text-lime-700 border-lime-200/60",
+  qc_done: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
+  qc_completed: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
+  qc_completed_final_qc: "bg-indigo-50/80 text-indigo-700 border-indigo-200/60",
+  ready_to_upload: "bg-lime-50/80 text-lime-700 border-lime-200/60",
+  unknown_folder: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
+  unassigned_worker: "bg-purple-50/80 text-purple-700 border-purple-200/60",
+  invalid_assignment_format: "bg-pink-50/80 text-pink-700 border-pink-200/60",
+  missing_target_time: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
+  count_mismatch: "bg-orange-50/80 text-orange-700 border-orange-200/60",
+  folder_created: "bg-teal-50/80 text-teal-700 border-teal-200/60",
+  folder_deleted: "bg-red-50/80 text-red-700 border-red-200/60",
+  file_created: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
+  file_deleted: "bg-red-50/80 text-red-700 border-red-200/60",
+  file_moved: "bg-sky-50/80 text-sky-700 border-sky-200/60",
+  file_removed_from_designer: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
+  reconciliation: "bg-gray-50 text-gray-600 border-gray-200/80",
+  returned_to_root: "bg-orange-50/80 text-orange-700 border-orange-200/60",
+  file_added_to_root: "bg-teal-50/80 text-teal-700 border-teal-200/60",
+  newly_added: "bg-blue-50/80 text-blue-700 border-blue-200/60",
+  wrong_folder: "bg-red-50/80 text-red-700 border-red-200/60",
+  correction: "bg-red-50/80 text-red-700 border-red-200/60",
+  qc_revert: "bg-amber-50/80 text-amber-800 border-amber-200/60",
+  reverted_from_need_qc: "bg-amber-50/80 text-amber-800 border-amber-200/60",
+  reverted_from_qc: "bg-violet-50/80 text-violet-700 border-violet-200/60",
+  reverted_from_need_correction: "bg-red-50/80 text-red-700 border-red-200/60",
+  reverted_from_rtd: "bg-lime-50/80 text-lime-700 border-lime-200/60",
+  reverted_from_qc_done: "bg-lime-50/80 text-lime-700 border-lime-200/60",
+  file_reverted: "bg-orange-50/80 text-orange-700 border-orange-200/60",
 };
 
 export function StatusBadge({ status }: { status: string }) {
+  const normalized = status.toLowerCase();
   const style =
     STATUS_STYLES[status] ??
-    (status.toLowerCase().startsWith("correction x ")
+    STATUS_STYLES[normalized] ??
+    (normalized.startsWith("correction x ")
       ? STATUS_STYLES.correction
       : "bg-muted/20 text-muted border-muted/30");
+  const label =
+    status === "completed"
+      ? "QC Completed"
+      : status === "priority"
+        ? "Priority"
+        : status === "qc_completed_final_qc" || status === "QC Completed + Final QC"
+          ? "QC Completed + Final QC"
+          : status.replace(/_/g, " ");
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium border capitalize ${style}`}
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}
     >
-      {status.replace(/_/g, " ")}
+      {label}
+    </span>
+  );
+}
+
+export function WorkflowStatusBadge({
+  status,
+  hasFinalQc,
+}: {
+  status: string;
+  hasFinalQc?: boolean;
+}) {
+  const label = formatWorkflowStatusLabel(status, hasFinalQc);
+  const styleKey =
+    (status === "completed" || status === "final_qc") && hasFinalQc
+      ? "qc_completed_final_qc"
+      : status === "completed"
+        ? "qc_completed"
+        : status === "final_qc"
+          ? "qc_completed_final_qc"
+          : status;
+  const style =
+    STATUS_STYLES[styleKey] ??
+    STATUS_STYLES[status] ??
+    "bg-muted/20 text-muted border-muted/30";
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}>
+      {label}
     </span>
   );
 }
@@ -204,13 +246,13 @@ export function PerformanceArrow({ arrow, emphasize }: { arrow: string; emphasiz
   return <span className="text-gray-400">→</span>;
 }
 
-export function ProgressBar({ value }: { value: number }) {
+export function ProgressBar({ value, className }: { value: number; className?: string }) {
   const clamped = Math.min(100, Math.max(0, value));
   return (
-    <div className="w-full bg-border/60 rounded-full h-2 overflow-hidden">
+    <div className={cn("h-1.5 w-full overflow-hidden rounded-full bg-gray-100", className)}>
       <div
-        className="h-full rounded-full bg-gradient-to-r from-primary to-primary-hover transition-all duration-700 ease-out"
-        style={{ width: `${clamped}%` }}
+        className="h-full rounded-full transition-all duration-500 ease-out"
+        style={{ width: `${clamped}%`, backgroundColor: "var(--primary)" }}
       />
     </div>
   );

@@ -26,6 +26,7 @@ import {
   shouldRevertAtOrderRoot,
 } from "./workflow-reset";
 import { recordFileRevert } from "./revert-log";
+import { NEED_QC_FOLDER_NAME } from "./designer-folders";
 import { processFolderCreated, processFolderDeleted } from "./state-engine";
 import { findTargetTime, resolveOrderFileImageCategory } from "./client-target-times";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
@@ -268,6 +269,51 @@ async function syncRootFoldersFromDisk(orderId: string, orderPath: string, occur
       await processFolderDeleted(orderId, orderPath, folder.relativePath, folder.folderName, occurredAt);
     }
   }
+
+  await syncNestedQcFoldersFromDisk(orderId, orderPath, dbFolders, occurredAt);
+}
+
+async function syncNestedQcFoldersFromDisk(
+  orderId: string,
+  orderPath: string,
+  dbFolders: { relativePath: string; folderName: string }[],
+  occurredAt: Date
+) {
+  const needQcPath = path.join(orderPath, NEED_QC_FOLDER_NAME);
+  let nestedEntries;
+  try {
+    nestedEntries = await fs.readdir(needQcPath, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  const dbNestedQcPaths = new Set(
+    dbFolders
+      .filter((f) => {
+        const parts = f.relativePath.split(/[/\\]/).filter(Boolean);
+        return parts.length === 2 && isNeedQcFolder(parts[0]) && !!parseQcFolder(parts[1]);
+      })
+      .map((f) => f.relativePath.replace(/\\/g, "/"))
+  );
+
+  const diskNestedQcPaths = new Set<string>();
+  for (const entry of nestedEntries) {
+    if (!entry.isDirectory() || !parseQcFolder(entry.name)) continue;
+    const relativePath = `${NEED_QC_FOLDER_NAME}/${entry.name}`;
+    diskNestedQcPaths.add(relativePath);
+    if (!dbNestedQcPaths.has(relativePath)) {
+      await processFolderCreated(orderId, orderPath, relativePath, entry.name, occurredAt);
+    }
+  }
+
+  for (const folder of dbFolders) {
+    const parts = folder.relativePath.split(/[/\\]/).filter(Boolean);
+    if (parts.length !== 2 || !isNeedQcFolder(parts[0]) || !parseQcFolder(parts[1])) continue;
+    const normalizedPath = folder.relativePath.replace(/\\/g, "/");
+    if (!diskNestedQcPaths.has(normalizedPath)) {
+      await processFolderDeleted(orderId, orderPath, folder.relativePath, folder.folderName, occurredAt);
+    }
+  }
 }
 
 /**
@@ -502,9 +548,11 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
             inQcAt: null,
             qcInProgressAt: null,
             qcDurationSeconds: null,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
+            hasWrongFolderStatus: wrongDesigner,
+            wrongFolderDetails: wrongDesigner
+              ? `"${loc.fileName}" belongs to ${item.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${item.designerName}.`
+              : null,
+            wrongFolderAt: wrongDesigner ? new Date() : null,
           },
         });
         changed = true;
@@ -691,14 +739,21 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         continue;
       }
 
-      if (item.status !== "final_qc" || item.completedFileName !== finalFile.fileName) {
+      const needsFinalQcUpdate =
+        !item.hasFinalQc ||
+        item.status === "final_qc" ||
+        item.finalQcFileName !== finalFile.fileName;
+      if (needsFinalQcUpdate) {
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: {
-            status: "final_qc",
+            status: "completed",
             ...latestImageFileData(finalFile.fileName),
-            completedFileName: finalFile.fileName,
+            completedFileName: item.completedFileName ?? finalFile.fileName,
             completedAt: item.completedAt ?? occurredAt,
+            hasFinalQc: true,
+            finalQcAt: item.finalQcAt ?? occurredAt,
+            finalQcFileName: finalFile.fileName,
             hasWrongFolderStatus: false,
             wrongFolderDetails: null,
             wrongFolderAt: null,

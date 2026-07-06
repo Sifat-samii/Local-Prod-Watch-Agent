@@ -27,36 +27,30 @@ Expected result: tests pass, lint passes, build succeeds.
 2. Start agent: `pnpm dev:agent`.
 3. Login as `Md. Mizanur Rahman Riyad_1032` / `password` or `Shift Incharge 1` / `password`.
 4. Open **Orders**.
-5. Register an order folder with 2-3 raw images.
-6. Select client and order category; confirm average edit time fills from target-time master data.
-7. Assign designer `Abul Kalam_1474`.
-8. Assign QC `Md. Saydul Islam_1060_QC`.
-9. Push to Production.
-10. Confirm these folders exist:
-    - `Abul Kalam_1474`
-    - `_Need_QC`
-    - `_Need_QC/Abul Kalam_1474`
-    - `_Need_QC/_CH_Md. Saydul Islam_1060_QC`
-    - `_Need_Correction`
-    - `_QC_Done`
-11. Open **Live Workflow**.
-12. Move/copy a raw image into `Abul Kalam_1474`.
-13. Confirm status becomes `in_progress`.
-14. Paste a matching edited file into `_Need_QC`.
-15. Confirm status becomes `need_qc`.
-16. Move the Need QC file into `_Need_QC/_CH_Md. Saydul Islam_1060_QC`.
-17. Confirm status becomes `qc_in_progress`.
-18. Optional rejection: move the QC file into `_Need_Correction`.
-19. Confirm status becomes `need_correction` with a correction flag/log.
-20. Move the correction file back into a designer folder and confirm it becomes `in_progress`.
-21. Move a `not_started` file into `_Need_QC` and confirm the primary status remains `not_started` with secondary `wrong_folder`.
-22. Add a new image to the order root and confirm it becomes `not_started` with `newly_added` and increments total count.
-23. For accepted first-QC work, move the QC file into `_QC_Done`.
-24. Confirm status becomes `completed`.
-25. Open Revert Log and Correction Log from the order card on **Orders**.
-26. Complete all files and confirm category status becomes `qc_done`.
-27. Move/copy completed files into `_Final Done/<main order name>` and run reconciliation.
-28. Confirm files become `final_qc`, then use **Ready to Upload** and confirm order status becomes `ready_to_upload`.
+5. Paste a main client order folder path, load its tree, select the client, and enter the `_Final Done` root path.
+6. Add an order category from the tree, scan it, select client/category target time, and assign designers/QC.
+7. Push to Production and confirm system folders plus `_Final Done/<main order>/<category>`.
+8. Optionally register a second category under the same main folder and confirm the nested Registered Orders panel shows both categories under one main order.
+9. Open **Live Workflow**.
+10. Move/copy a raw image into `Abul Kalam_1474`.
+11. Confirm status becomes `in_progress`.
+12. Paste a matching edited file into `_Need_QC`.
+13. Confirm status becomes `need_qc`.
+14. Move the Need QC file into `_Need_QC/_CH_Md. Saydul Islam_1060_QC`.
+15. Confirm status becomes `qc_in_progress`.
+16. Optional rejection: move the QC file into `_Need_Correction`.
+17. Confirm status becomes `need_correction` with a correction flag/log.
+18. Move the correction file back into a designer folder and confirm it becomes `in_progress`.
+19. Move a `not_started` file into `_Need_QC` and confirm the primary status remains `not_started` with secondary `wrong_folder`.
+20. Add a new image to the order root and confirm it becomes `not_started` with `newly_added` and increments total count.
+21. For accepted first-QC work, move the QC file into `_QC_Done`.
+22. Confirm status becomes `completed` and the UI shows **QC Completed**.
+23. Open Revert Log and Correction Log from the category card on **Orders**.
+24. Complete all files and confirm category status becomes `qc_done`; progress bar should reach 100%.
+25. Move/copy completed files into `_Final Done/<main order>/<category>` and run reconciliation.
+26. Confirm files keep `status: completed`, show **QC Completed + Final QC**, and `hasFinalQc` is true.
+27. Repeat for all categories under the main order, then use **Ready to Upload** on the main order panel.
+28. Confirm main order status becomes `ready_to_upload`.
 
 ## Business Rules To Verify
 
@@ -68,8 +62,11 @@ Expected result: tests pass, lint passes, build succeeds.
 | QC folder entry | `need_qc` -> `qc_in_progress` |
 | Need Correction paste | Only `qc_in_progress` -> `need_correction` |
 | Need Correction reclaim | Only `need_correction` -> `in_progress` through designer folder |
-| _QC_Done paste | Only `qc_in_progress` -> `completed` |
-| _Final Done detection | Only `completed` -> `final_qc` |
+| _QC_Done paste | Only `qc_in_progress` -> `completed` (UI: QC Completed) |
+| _Final Done detection | Only `completed` -> `hasFinalQc: true` (UI: QC Completed + Final QC); status stays `completed` |
+| Category progress | Reaches 100% when all files are QC Completed; Final QC does not increase progress |
+| Main order progress | Weighted average of category QC progress |
+| Ready to Upload | Main-order panel only; requires all categories to have every file at Final QC |
 | Invalid folder move | Primary status stays unchanged and secondary `wrong_folder` appears |
 | Newly added root file | New item stays `not_started`, gets `newly_added`, and increments order total |
 | QC revert | `qc_in_progress` -> `need_qc` with `qc_revert` flag and QC revert log |
@@ -87,6 +84,8 @@ Expected result: tests pass, lint passes, build succeeds.
 | Agent event routing | `apps/web/src/lib/event-router.ts` |
 | Disk reconciliation | `apps/web/src/lib/order-reconcile.ts` |
 | Folder parsing | `apps/web/src/lib/folder-utils.ts` |
+| Order progress + labels | `apps/web/src/lib/order-progress.ts` |
+| Main order grouping | `apps/web/src/lib/main-order.ts` |
 | Folder creation | `apps/web/src/lib/designer-folders.ts` |
 | Target time matching | `apps/web/src/lib/client-target-times.ts` |
 | Employee assignment | `apps/web/src/lib/employee-directory.ts` |
@@ -106,9 +105,10 @@ Expected result: tests pass, lint passes, build succeeds.
 6. Does target time come from client/category master data?
 7. Does hourly performance compare against the correct target/order average?
 8. Does Live Workflow refresh after each transition?
-9. Does the Orders page own New Order and Registered Orders?
+9. Does the Orders page show nested main-order panels with category cards and main-level Ready to Upload?
 10. Are CSV-backed target times seeded and visible from `/api/client-target-times`?
 11. Are imported weekly shift assignments present for the expected roster period, and does the Orders employee selector fall back safely when no DB roster row exists?
+12. Does Final QC remain additive (`hasFinalQc`) rather than replacing `status: completed`?
 
 ## Known Gaps
 

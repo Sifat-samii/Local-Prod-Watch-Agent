@@ -1,5 +1,10 @@
 import { prisma } from "./db";
 import { getExtension } from "./folder-utils";
+import {
+  isCategoryQcComplete,
+  type WorkflowItemProgressInput,
+} from "./order-progress";
+import { recalculateMainOrderStatus } from "./main-order";
 export const RESET_WORKFLOW_ITEM = {
   status: "not_started",
   designerName: null,
@@ -14,6 +19,9 @@ export const RESET_WORKFLOW_ITEM = {
   qcDurationSeconds: null,
   needQcFileName: null,
   completedFileName: null,
+  hasFinalQc: false,
+  finalQcAt: null,
+  finalQcFileName: null,
   durationInferred: false,
   isReverted: false,
   hasWrongFolderStatus: false,
@@ -52,21 +60,21 @@ export function shouldRevertAtOrderRoot(
 export async function recalculateOrderStatus(orderId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    include: { workflowItems: { select: { status: true } } },
+    include: {
+      workflowItems: { select: { status: true, hasFinalQc: true } },
+    },
   });
   if (!order) return;
 
+  const items = order.workflowItems as WorkflowItemProgressInput[];
   const total = order.totalImageCount;
-  const completed = order.workflowItems.filter((w) => w.status === "completed" || w.status === "final_qc").length;
-  const finalQc = order.workflowItems.filter((w) => w.status === "final_qc").length;
-  const anyActive = order.workflowItems.some((w) => w.status !== "not_started");
+  const qcComplete = isCategoryQcComplete(items, total);
+  const anyActive = items.some((w) => w.status !== "not_started");
 
   let status = order.status;
   if (order.status === "ready_to_upload") {
     status = "ready_to_upload";
-  } else if (finalQc === total && total > 0) {
-    status = "final_qc";
-  } else if (completed === total && total > 0) {
+  } else if (qcComplete) {
     status = "qc_done";
   } else if (anyActive) {
     status = "in_progress";
@@ -78,11 +86,14 @@ export async function recalculateOrderStatus(orderId: string) {
     where: { id: orderId },
     data: {
       status,
-      readyToDeliverAt: status === "qc_done" || status === "final_qc" || status === "ready_to_upload"
-        ? order.readyToDeliverAt ?? new Date()
-        : null,
+      readyToDeliverAt:
+        status === "qc_done" || status === "ready_to_upload" ? order.readyToDeliverAt ?? new Date() : null,
     },
   });
+
+  if (order.mainOrderId) {
+    await recalculateMainOrderStatus(order.mainOrderId);
+  }
 }
 
 export async function resetWorkflowItemToNotStarted(

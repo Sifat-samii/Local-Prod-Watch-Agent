@@ -3,6 +3,7 @@ import { requireSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getOrderStats } from "@/lib/analytics";
 import { deleteOrderById } from "@/lib/delete-order";
+import { isCategoryFinalQcComplete } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
 
 export async function GET(
@@ -61,23 +62,41 @@ export async function PATCH(
     const session = await requireSession(["shift_incharge", "admin"]);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
+
+    if (body.action === "set_priority") {
+      const order = await prisma.order.findUnique({ where: { id } });
+      if (!order) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+      const updated = await prisma.order.update({
+        where: { id },
+        data: { isPriority: Boolean(body.isPriority) },
+      });
+
+      publishEvent("order_updated", { orderId: id, isPriority: updated.isPriority });
+      return NextResponse.json({ ok: true, order: updated });
+    }
+
     if (body.action !== "ready_to_upload") {
       return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
     }
 
     const order = await prisma.order.findUnique({
       where: { id },
-      include: { workflowItems: { select: { status: true } } },
+      include: { workflowItems: { select: { status: true, hasFinalQc: true } } },
     });
     if (!order) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const allFinalQc =
-      order.totalImageCount > 0 &&
-      order.workflowItems.length >= order.totalImageCount &&
-      order.workflowItems.every((item) => item.status === "final_qc");
+    if (order.mainOrderId) {
+      return NextResponse.json(
+        { error: "Use Ready to Upload on the main order panel when all categories are complete" },
+        { status: 400 }
+      );
+    }
+
+    const allFinalQc = isCategoryFinalQcComplete(order.workflowItems, order.totalImageCount);
     if (!allFinalQc) {
       return NextResponse.json(
-        { error: "All files must be Final QC before Ready to Upload" },
+        { error: "All files must reach QC Completed + Final QC before Ready to Upload" },
         { status: 409 }
       );
     }

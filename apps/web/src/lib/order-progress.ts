@@ -1,0 +1,164 @@
+/** Workflow item reached QC Completed (_QC_Done). */
+export type WorkflowItemProgressInput = {
+  status: string;
+  hasFinalQc?: boolean;
+};
+
+export function isQcCompletedItem(item: WorkflowItemProgressInput): boolean {
+  return item.status === "completed" || item.status === "final_qc" || item.hasFinalQc === true;
+}
+
+export function isFinalQcItem(item: WorkflowItemProgressInput): boolean {
+  return item.hasFinalQc === true || item.status === "final_qc";
+}
+
+export function computeCategoryQcProgress(
+  items: WorkflowItemProgressInput[],
+  totalImageCount: number
+): number {
+  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  if (total === 0) return 0;
+  const qcCompleted = items.filter(isQcCompletedItem).length;
+  return Math.round((qcCompleted / total) * 100);
+}
+
+export function isCategoryQcComplete(items: WorkflowItemProgressInput[], totalImageCount: number): boolean {
+  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  if (total === 0) return false;
+  return items.filter(isQcCompletedItem).length >= total;
+}
+
+export function isCategoryFinalQcComplete(items: WorkflowItemProgressInput[], totalImageCount: number): boolean {
+  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  if (total === 0) return false;
+  return items.filter(isFinalQcItem).length >= total;
+}
+
+export function categoryHasAnyFinalQc(items: WorkflowItemProgressInput[]): boolean {
+  return items.some(isFinalQcItem);
+}
+
+export type CategoryDisplayStatus = {
+  primary: string;
+  badges: string[];
+  qcProgress: number;
+  qcComplete: boolean;
+  finalQcComplete: boolean;
+  hasFinalQc: boolean;
+};
+
+export function computeCategoryDisplayStatus(
+  items: WorkflowItemProgressInput[],
+  totalImageCount: number,
+  orderStatus: string
+): CategoryDisplayStatus {
+  const qcProgress = computeCategoryQcProgress(items, totalImageCount);
+  const qcComplete = isCategoryQcComplete(items, totalImageCount);
+  const finalQcComplete = isCategoryFinalQcComplete(items, totalImageCount);
+  const hasFinalQc = categoryHasAnyFinalQc(items);
+
+  let primary = orderStatus;
+  const badges: string[] = [];
+
+  if (qcComplete) {
+    primary = "qc_done";
+    badges.push("QC Completed");
+    if (hasFinalQc) {
+      badges.push("Final QC");
+    }
+  } else if (orderStatus === "not_started" || orderStatus === "in_progress") {
+    primary = orderStatus;
+  }
+
+  return { primary, badges, qcProgress, qcComplete, finalQcComplete, hasFinalQc };
+}
+
+export function computeMainOrderQcProgress(
+  categories: { qcProgress: number; totalImageCount: number }[]
+): number {
+  if (categories.length === 0) return 0;
+  const totalImages = categories.reduce((sum, c) => sum + c.totalImageCount, 0);
+  if (totalImages === 0) {
+    return Math.round(categories.reduce((sum, c) => sum + c.qcProgress, 0) / categories.length);
+  }
+  const weighted = categories.reduce((sum, c) => sum + c.qcProgress * c.totalImageCount, 0);
+  return Math.round(weighted / totalImages);
+}
+
+export type MainOrderDisplayStatus = {
+  primary: string;
+  badges: string[];
+  qcProgress: number;
+  allQcComplete: boolean;
+  allFinalQcComplete: boolean;
+  hasAnyFinalQc: boolean;
+  readyToUpload: boolean;
+};
+
+export function computeMainOrderDisplayStatus(
+  mainStatus: string,
+  categories: (CategoryDisplayStatus & { totalImageCount?: number })[]
+): MainOrderDisplayStatus {
+  const qcProgress = computeMainOrderQcProgress(
+    categories.map((c) => ({
+      qcProgress: c.qcProgress,
+      totalImageCount: c.totalImageCount ?? 0,
+    }))
+  );
+  const allQcComplete = categories.length > 0 && categories.every((c) => c.qcComplete);
+  const allFinalQcComplete = categories.length > 0 && categories.every((c) => c.finalQcComplete);
+  const hasAnyFinalQc = categories.some((c) => c.hasFinalQc);
+  const readyToUpload = mainStatus === "ready_to_upload";
+
+  const badges: string[] = [];
+  let primary = mainStatus;
+
+  if (readyToUpload) {
+    primary = "ready_to_upload";
+    badges.push("Ready To Upload");
+  } else if (allFinalQcComplete) {
+    primary = "final_qc";
+    badges.push("Final QC");
+    if (!allQcComplete) badges.unshift("In Progress");
+  } else if (hasAnyFinalQc) {
+    primary = "in_progress";
+    badges.push("In Progress", "Final QC");
+  } else if (allQcComplete) {
+    primary = "qc_done";
+    badges.push("QC Completed");
+  } else if (categories.some((c) => c.primary === "in_progress" || c.qcProgress > 0)) {
+    primary = "in_progress";
+    badges.push("In Progress");
+  } else {
+    primary = "not_started";
+    badges.push("Not Started");
+  }
+
+  return {
+    primary,
+    badges,
+    qcProgress,
+    allQcComplete,
+    allFinalQcComplete,
+    hasAnyFinalQc,
+    readyToUpload,
+  };
+}
+
+export function formatWorkflowStatusLabel(status: string, hasFinalQc?: boolean): string {
+  if (status === "completed") {
+    return hasFinalQc ? "QC Completed + Final QC" : "QC Completed";
+  }
+  if (status === "final_qc") {
+    return "QC Completed + Final QC";
+  }
+  return status.replace(/_/g, " ");
+}
+
+export function formatCategoryStatusLabel(display: CategoryDisplayStatus): string {
+  if (display.qcComplete && display.hasFinalQc) {
+    return display.finalQcComplete ? "QC Completed + Final QC" : "QC Completed + Final QC";
+  }
+  if (display.qcComplete) return "QC Completed";
+  return display.primary.replace(/_/g, " ");
+}

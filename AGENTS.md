@@ -31,6 +31,8 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Agent event routing | `apps/web/src/lib/event-router.ts` |
 | Disk <-> DB sync | `apps/web/src/lib/order-reconcile.ts` |
 | Folder/name rules | `apps/web/src/lib/folder-utils.ts` |
+| Order progress + display labels | `apps/web/src/lib/order-progress.ts` |
+| Main order grouping + status | `apps/web/src/lib/main-order.ts` |
 | Folder creation/removal | `apps/web/src/lib/designer-folders.ts`, `apps/web/src/lib/remove-designer-from-order.ts` |
 | Target editing time | `apps/web/src/lib/client-target-times.ts` |
 | Employee assignment rules | `apps/web/src/lib/employee-directory.ts` |
@@ -39,6 +41,7 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Watch agent | `apps/watch-agent/src/index.ts` |
 | Event ingest API | `apps/web/src/app/api/events/ingest/route.ts` |
 | Orders API | `apps/web/src/app/api/orders/route.ts` |
+| Main orders API | `apps/web/src/app/api/main-orders/[id]/route.ts` |
 | Schema | `apps/web/prisma/schema.prisma` |
 | Shared types | `packages/shared-types/src/index.ts` |
 
@@ -88,8 +91,11 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 - Invalid moves preserve the last correct primary status and set secondary `wrong_folder`.
 - `_QC_Done` is the active first-QC completion folder; `_Done` is legacy compatibility only.
 - QC check folders are created as `_Need_QC/_CH_<QC_Name>_<ID>`.
-- Final QC is detected from the saved `_Final Done/<main order>` folder during reconciliation.
-- Ready to Upload is a manual order action after every file reaches `final_qc`.
+- Each main client folder registers as a `MainOrder` with one or more linked category `Order` rows.
+- `completed` is displayed as **QC Completed**. Final QC is additive via `WorkflowItem.hasFinalQc` (displayed as **QC Completed + Final QC**); `status` stays `completed`.
+- Final QC is detected from the saved `_Final Done/<main order>/<category>` folder during reconciliation.
+- Ready to Upload is a manual **main-order** action after every file in every category has Final QC.
+- Category progress is QC Completed only (0–100%). Main order progress aggregates category QC progress.
 - Client/category target times come from `client_category_target_times`; missing matches create `missing_target_time`.
 
 ## Known Gaps
@@ -98,6 +104,7 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 - UI rendering has no automated browser tests.
 - Weekly shift details have a Week 28_2026 DB import path; the frontend helper remains as fallback.
 - The final-done folder is reconciled but is not yet a separate live watch path.
+- Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered or backfilled.
 - Legacy columns for abandoned local-file-open detection remain in the Prisma model but are not part of the active state flow.
 
 ## Safe Audit Checklist

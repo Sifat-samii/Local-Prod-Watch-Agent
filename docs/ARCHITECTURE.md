@@ -40,7 +40,7 @@ flowchart LR
 | Page | Route | Purpose |
 |------|-------|---------|
 | Live Workflow | `/shift-incharge/production` | File-level live workflow table, filters, flags, logs |
-| Orders | `/shift-incharge/orders` | New Order form and Registered Orders assignment management |
+| Orders | `/shift-incharge/orders` | Main-order registration, nested Registered Orders panels, category assignment management |
 | Shift Dashboard | `/shift-incharge/shift` | Shift-level operational view |
 | Performance Report | `/shift-incharge/hourly` | Rolling 5-minute employee performance buckets |
 | Admin Orders | `/admin/orders` | Admin order analysis |
@@ -50,9 +50,11 @@ flowchart LR
 ## Active State Flow
 
 ```text
-not_started -> in_progress -> need_qc -> qc_in_progress -> completed -> final_qc
+not_started -> in_progress -> need_qc -> qc_in_progress -> completed
                                       \-> need_correction -> in_progress
 ```
+
+Final QC is additive: `WorkflowItem.status` stays `completed` and `hasFinalQc: true` is set when a file is detected in `_Final Done/<main order>/<category>`. The UI shows **QC Completed + Final QC**.
 
 `claimed` and `in_qc` are legacy concepts only. `WorkflowItem.status` does not actively use them.
 
@@ -60,6 +62,8 @@ not_started -> in_progress -> need_qc -> qc_in_progress -> completed -> final_qc
 
 | Module | Responsibility |
 |--------|----------------|
+| `order-progress.ts` | QC progress, display status labels, main-order aggregation |
+| `main-order.ts` | Main order create/link, status recalc, enrichment, Ready to Upload gate |
 | `state-engine.ts` | Owns workflow transitions, flags, audit events, durations |
 | `event-router.ts` | Routes agent events and chooses realtime refresh tier |
 | `order-reconcile.ts` | Scans disk and aligns DB state with authoritative file locations |
@@ -80,12 +84,13 @@ Important tables:
 
 | Table | Purpose |
 |-------|---------|
+| `MainOrder` | Registered main client folder, client name, final-done root, aggregated status, Ready to Upload approval |
 | `Employee` | Real employee name, ID, designation |
 | `User` | Login users; seeded from managers/incharges plus compatibility accounts |
-| `Order` | Registered category order, selected client/category, average time, total count, final-done path, upload approval fields |
+| `Order` | Registered category order linked to a `MainOrder`, selected client/category, average time, total count, per-category final-done path |
 | `ClientCategoryTargetTime` | Master target editing time per client/category |
 | `WeeklyShiftAssignment` | Imported weekly roster rows per employee and concrete shift window |
-| `WorkflowItem` | Logical file through the workflow, keyed by order + basename |
+| `WorkflowItem` | Logical file through the workflow, keyed by order + basename; `hasFinalQc` tracks Final QC overlay |
 | `FileInstance` | Physical file instances detected in folders |
 | `FileFlag` | Persistent flags such as `newly_added`, `wrong_folder`, `missing_target_time` |
 | `FileRevertLog` | Designer and QC revert records |
@@ -111,8 +116,8 @@ Current master-data sources:
 | File enters `_Need_QC/_CH_<Name>_<ID>_QC` | `processQcFolderPaste` | `qc_in_progress`, clears `qc_revert` |
 | File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
 | File enters `_QC_Done` | `processReadyToDeliverPaste` | `completed` |
-| File appears in saved `_Final Done/<main order>` | `reconcileOrderFromDisk` | `final_qc` |
-| Disk sync runs | `reconcileOrderFromDisk` | Aligns DB with disk |
+| File appears in saved `_Final Done/<main order>/<category>` | `reconcileOrderFromDisk` | `hasFinalQc: true` (status stays `completed`) |
+| Disk sync runs | `reconcileOrderFromDisk` | Aligns DB with disk; recalculates category and main order status |
 
 ## API Surface
 
@@ -120,11 +125,12 @@ Current master-data sources:
 |-------|---------|
 | `POST /api/events/ingest` | Agent event ingest |
 | `GET /api/events/ingest` | Agent active-watch polling |
-| `GET/POST /api/orders` | List, create, and assign orders |
+| `GET/POST /api/orders` | List main orders + category orders, create/link categories to a main order |
+| `GET/PATCH /api/main-orders/[id]` | Main order detail and main-level Ready to Upload |
 | `POST /api/orders/scan` | Preview order folder scan |
 | `POST /api/orders/reconcile` | Reconcile one/all orders from disk |
-| `DELETE /api/orders/[id]` | Delete order |
-| `PATCH /api/orders/[id]` | Mark an all-Final-QC order Ready to Upload |
+| `DELETE /api/orders/[id]` | Delete category order; recalculates or removes parent main order |
+| `PATCH /api/orders/[id]` | Ready to Upload for orphan category orders only (no `mainOrderId`) |
 | `DELETE /api/orders/[id]/assignments` | Remove designer/QC assignment |
 | `GET /api/employees` | Employee selector data |
 | `GET /api/client-target-times` | Client/category target-time options |
@@ -139,7 +145,7 @@ The ingest and reconciliation paths publish SSE events. UI pages subscribe throu
 
 | File | Scope |
 |------|-------|
-| `src/lib/__tests__/core.test.ts` | Folder parsing, performance math, location priority, refresh tiers |
+| `src/lib/__tests__/core.test.ts` | Folder parsing, performance math, location priority, refresh tiers, order progress |
 | `src/lib/__tests__/workflow.integration.test.ts` | End-to-end transitions, reconciliation, target-time assignment |
 
 Known gap: `apps/watch-agent` has no dedicated unit tests.

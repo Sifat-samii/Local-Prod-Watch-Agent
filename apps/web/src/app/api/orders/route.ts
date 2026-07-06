@@ -8,18 +8,19 @@ import {
   validateAssignmentFormats,
 } from "@/lib/state-engine";
 import { registerWatch } from "@/lib/event-router";
-import { getCurrentShift } from "@/lib/analytics";
 import { publishEvent } from "@/lib/realtime";
+import { NoShiftConfiguredError, requireCurrentShiftId } from "@/lib/shift-resolve";
 import { designerKeysMatch, isValidAssignmentFormat, isValidQcAssignmentFormat, qcKeysMatch } from "@/lib/folder-utils";
 import {
   ensureDesignerFolders,
   ensureDesignerSubmissionFolders,
-  ensureFinalDoneOrderFolder,
+  ensureFinalDoneCategoryFolder,
   ensureQcFolders,
   ensureSystemOrderFolders,
 } from "@/lib/designer-folders";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findTargetTime } from "@/lib/client-target-times";
+import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 
 async function resolveAssignments(rawNames: string[], role: AssignmentRole): Promise<string[]> {
   const employees = (await prisma.employee.findMany()) as EmployeeRecord[];
@@ -37,6 +38,50 @@ async function resolveAssignments(rawNames: string[], role: AssignmentRole): Pro
 
   return resolved;
 }
+
+const workflowItemSelect = {
+  id: true,
+  baseName: true,
+  rawFileName: true,
+  status: true,
+  hasFinalQc: true,
+  imageCategory: true,
+  targetEditMinutes: true,
+  designerName: true,
+  qcName: true,
+  isReverted: true,
+  hasWrongFolderStatus: true,
+  wrongFolderDetails: true,
+  wrongFolderAt: true,
+  fileFlags: {
+    select: {
+      id: true,
+      flagType: true,
+      details: true,
+      fileName: true,
+    },
+    orderBy: { createdAt: "asc" as const },
+  },
+  revertLogs: {
+    select: {
+      revertedByDesigner: true,
+      occurredAt: true,
+    },
+    orderBy: { occurredAt: "desc" as const },
+    take: 1,
+  },
+};
+
+const categoryOrderInclude = {
+  assignedDesigners: true,
+  assignedQcs: true,
+  workflowItems: {
+    select: workflowItemSelect,
+    orderBy: { baseName: "asc" as const },
+  },
+  fileRevertLogs: { orderBy: { occurredAt: "desc" as const } },
+  correctionLogs: { orderBy: { occurredAt: "desc" as const } },
+};
 
 async function addDesignersToOrder(orderId: string, shiftId: string, rawNames: string[]) {
   const order = await prisma.order.findUnique({ where: { id: orderId }, select: { folderPath: true } });
@@ -99,55 +144,52 @@ export async function GET(req: NextRequest) {
     await requireSession(["shift_incharge", "admin"]);
     const status = req.nextUrl.searchParams.get("status");
 
-    const orders = await prisma.order.findMany({
+    const mainOrdersRaw = await prisma.mainOrder.findMany({
       where: status ? { status } : undefined,
       include: {
-        assignedDesigners: true,
-        assignedQcs: true,
-        workflowItems: {
-          select: {
-            id: true,
-            baseName: true,
-            rawFileName: true,
-            status: true,
-            imageCategory: true,
-            targetEditMinutes: true,
-            designerName: true,
-            qcName: true,
-            isReverted: true,
-            hasWrongFolderStatus: true,
-            wrongFolderDetails: true,
-            wrongFolderAt: true,
-            fileFlags: {
-              select: {
-                id: true,
-                flagType: true,
-                details: true,
-                fileName: true,
-              },
-              orderBy: { createdAt: "asc" },
-            },
-            revertLogs: {
-              select: {
-                revertedByDesigner: true,
-                occurredAt: true,
-              },
-              orderBy: { occurredAt: "desc" },
-              take: 1,
-            },
-          },
-          orderBy: { baseName: "asc" },
-        },
-        fileRevertLogs: {
-          orderBy: { occurredAt: "desc" },
-        },
-        correctionLogs: {
-          orderBy: { occurredAt: "desc" },
+        categoryOrders: {
+          where: status ? { status } : undefined,
+          include: categoryOrderInclude,
+          orderBy: { orderCategoryName: "asc" },
         },
       },
       orderBy: { registeredAt: "desc" },
     });
-    return NextResponse.json({ orders });
+
+    const mainOrders = mainOrdersRaw.map((m) => enrichMainOrder(m));
+
+    const orphanOrders = await prisma.order.findMany({
+      where: {
+        mainOrderId: null,
+        ...(status ? { status } : {}),
+      },
+      include: categoryOrderInclude,
+      orderBy: { registeredAt: "desc" },
+    });
+
+    const orphanMainOrders = orphanOrders.map((order) =>
+      enrichMainOrder({
+        id: `orphan-${order.id}`,
+        mainFolderName: order.folderName.split(" - ")[0] ?? order.folderName,
+        mainFolderPath: order.folderPath,
+        clientName: order.clientName,
+        finalDoneRootPath: null,
+        status: order.status,
+        readyToUploadAt: order.readyToUploadAt,
+        categoryOrders: [order],
+      })
+    );
+
+    const orders = await prisma.order.findMany({
+      where: status ? { status } : undefined,
+      include: categoryOrderInclude,
+      orderBy: { registeredAt: "desc" },
+    });
+
+    return NextResponse.json({
+      mainOrders: [...mainOrders, ...orphanMainOrders],
+      orders,
+    });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";
     if (msg === "UNAUTHORIZED") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -173,14 +215,15 @@ export async function POST(req: NextRequest) {
       designerNames,
       qcNames,
       existingOrderId,
+      isPriority: bodyIsPriority,
     } = body;
 
     if (existingOrderId) {
-      const shift = await getCurrentShift();
+      const shiftId = await requireCurrentShiftId();
       const names: string[] = designerNames ?? [];
       const qcs: string[] = qcNames ?? [];
-      const addedDesigners = await addDesignersToOrder(existingOrderId, shift!.id, names);
-      await addQcsToOrder(existingOrderId, shift!.id, qcs);
+      const addedDesigners = await addDesignersToOrder(existingOrderId, shiftId, names);
+      await addQcsToOrder(existingOrderId, shiftId, qcs);
       await validateAssignmentFormats(existingOrderId, addedDesigners);
       publishEvent("order_updated", { orderId: existingOrderId });
       return NextResponse.json({ ok: true, orderId: existingOrderId });
@@ -227,11 +270,27 @@ export async function POST(req: NextRequest) {
       } catch {
         return NextResponse.json({ error: "_Final Done path does not exist" }, { status: 400 });
       }
-      finalDoneOrderPath = await ensureFinalDoneOrderFolder(finalDoneRootPath, mainFolderName || folderName);
+      finalDoneOrderPath = await ensureFinalDoneCategoryFolder(
+        finalDoneRootPath,
+        mainFolderName || folderName,
+        orderCategoryName
+      );
       if (!finalDoneOrderPath) {
-        return NextResponse.json({ error: "Invalid _Final Done path or main order name" }, { status: 400 });
+        return NextResponse.json({ error: "Invalid _Final Done path or folder names" }, { status: 400 });
       }
     }
+
+    if (!mainFolderPath || !mainFolderName) {
+      return NextResponse.json({ error: "Main order folder path and name are required" }, { status: 400 });
+    }
+
+    const mainOrder = await findOrCreateMainOrder({
+      mainFolderPath,
+      mainFolderName,
+      clientName,
+      finalDoneRootPath: finalDoneRootPath ?? null,
+      registeredById: session.id,
+    });
 
     const existing = await prisma.order.findUnique({ where: { folderPath: trackedFolderPath } });
     if (existing) {
@@ -243,7 +302,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "An order with this folder name already exists" }, { status: 409 });
     }
 
-    const shift = await getCurrentShift();
+    const shiftId = await requireCurrentShiftId();
     const names: string[] = (designerNames ?? []).map((n: string) => n.trim()).filter(Boolean);
     const qcs: string[] = (qcNames ?? []).map((n: string) => n.trim()).filter(Boolean);
     const uniqueNames = await resolveAssignments(names, "designer");
@@ -269,21 +328,24 @@ export async function POST(req: NextRequest) {
         folderPath: trackedFolderPath,
         clientName,
         imageCategory,
+        orderCategoryName,
         avgEditMinutes: orderAvgEditMinutes,
         status: "not_started",
         registeredById: session.id,
-        shiftId: shift?.id,
+        shiftId,
+        mainOrderId: mainOrder.id,
         finalDonePath: finalDoneOrderPath,
+        isPriority: Boolean(bodyIsPriority),
         assignedDesigners: {
           create: uniqueNames.map((designerName) => ({
             designerName,
-            shiftId: shift!.id,
+            shiftId,
           })),
         },
         assignedQcs: {
           create: uniqueQcs.map((qcName) => ({
             qcName,
-            shiftId: shift!.id,
+            shiftId,
           })),
         },
       },
@@ -292,6 +354,7 @@ export async function POST(req: NextRequest) {
     await registerOrderInventory(order.id, trackedFolderPath);
     await validateAssignmentFormats(order.id, uniqueNames);
     await registerWatch(order.id, trackedFolderPath);
+    await recalculateMainOrderStatus(mainOrder.id);
 
     publishEvent("order_created", { orderId: order.id });
 
@@ -300,6 +363,9 @@ export async function POST(req: NextRequest) {
     const msg = e instanceof Error ? e.message : "Error";
     if (msg === "UNAUTHORIZED") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     if (msg === "FORBIDDEN") return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (e instanceof NoShiftConfiguredError || msg === "NO_SHIFT_CONFIGURED") {
+      return NextResponse.json({ error: "No shift configured. Run db:seed first." }, { status: 503 });
+    }
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

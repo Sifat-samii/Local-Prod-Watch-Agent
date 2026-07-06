@@ -1,29 +1,30 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Search } from "lucide-react";
 import {
   Button,
   Card,
   CardHeader,
   CardTitle,
   EmptyState,
-  Input,
-  Label,
   LoadingState,
-  PageHeader,
-  ProgressBar,
+  WorkflowStatusBadge,
   StatusBadge,
   useRealtime,
 } from "@/components/ui";
 import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { designerKeysMatch } from "@/lib/folder-utils";
+import { computeCategoryQcProgress, formatCategoryStatusLabel, isQcCompletedItem } from "@/lib/order-progress";
+import { cn } from "@/lib/utils";
 
 interface WorkflowItem {
   id: string;
   baseName: string;
   rawFileName: string;
   status: string;
+  hasFinalQc?: boolean;
   imageCategory: string | null;
   targetEditMinutes: number | null;
   designerName: string | null;
@@ -69,12 +70,23 @@ interface CorrectionLog {
   correctionDurationSeconds: number | null;
 }
 
+interface CategoryDisplay {
+  primary: string;
+  badges: string[];
+  qcProgress: number;
+  qcComplete: boolean;
+  finalQcComplete: boolean;
+  hasFinalQc: boolean;
+}
+
 interface Order {
   id: string;
   folderName: string;
   folderPath: string;
   clientName: string | null;
   imageCategory: string | null;
+  orderCategoryName?: string | null;
+  isPriority?: boolean;
   status: string;
   avgEditMinutes: number;
   totalImageCount: number;
@@ -83,6 +95,27 @@ interface Order {
   workflowItems: WorkflowItem[];
   fileRevertLogs: FileRevertLog[];
   correctionLogs: CorrectionLog[];
+  display?: CategoryDisplay;
+}
+
+interface MainOrderDisplay {
+  primary: string;
+  badges: string[];
+  qcProgress: number;
+  allQcComplete: boolean;
+  allFinalQcComplete: boolean;
+  hasAnyFinalQc: boolean;
+  readyToUpload: boolean;
+}
+
+interface MainOrder {
+  id: string;
+  mainFolderName: string;
+  mainFolderPath: string;
+  clientName: string | null;
+  status: string;
+  categories: Order[];
+  display: MainOrderDisplay;
 }
 
 type WorkflowFilters = {
@@ -172,6 +205,10 @@ function filterWorkflowItems(items: WorkflowItem[], filters: WorkflowFilters): W
         if (!isRevertedNotStarted(item)) return false;
       } else if (filters.status === "wrong_folder") {
         if (!item.hasWrongFolderStatus) return false;
+      } else if (filters.status === "final_qc") {
+        if (!item.hasFinalQc && item.status !== "final_qc") return false;
+      } else if (filters.status === "completed") {
+        if (item.status !== "completed" || item.hasFinalQc) return false;
       } else if (item.status !== filters.status) {
         return false;
       }
@@ -194,8 +231,28 @@ function hasActiveFilters(filters: WorkflowFilters): boolean {
   return !!(filters.search.trim() || filters.status || filters.designer || filters.qc);
 }
 
+function flattenCategories(mainOrders: MainOrder[]): Order[] {
+  return mainOrders.flatMap((main) => main.categories);
+}
+
+function sortCategories(categories: Order[]): Order[] {
+  return [...categories].sort((a, b) => {
+    if (a.isPriority !== b.isPriority) return Number(b.isPriority) - Number(a.isPriority);
+    return (a.orderCategoryName ?? a.folderName).localeCompare(b.orderCategoryName ?? b.folderName);
+  });
+}
+
+function mainOrderBadgeStatus(badge: string): string {
+  if (badge === "QC Completed") return "qc_completed";
+  if (badge === "Final QC") return "final_qc";
+  if (badge === "Ready To Upload") return "ready_to_upload";
+  if (badge === "In Progress") return "in_progress";
+  if (badge === "Not Started") return "not_started";
+  return badge;
+}
+
 export default function ProductionPage() {
-  const [registeredOrders, setRegisteredOrders] = useState<Order[]>([]);
+  const [mainOrders, setMainOrders] = useState<MainOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadWarning, setLoadWarning] = useState("");
@@ -207,9 +264,9 @@ export default function ProductionPage() {
   });
 
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ orders?: Order[] }>("/api/orders");
+    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders");
     if (result.ok) {
-      setRegisteredOrders(result.data.orders ?? []);
+      setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
     } else {
       setLoadWarning(result.error);
@@ -259,17 +316,21 @@ export default function ProductionPage() {
 
   useRealtime(loadOrdersLive);
 
+  const allCategories = useMemo(() => flattenCategories(mainOrders), [mainOrders]);
+
   const activeFileCount = useMemo(
     () =>
-      registeredOrders.reduce(
+      allCategories.reduce(
         (n, o) =>
           n +
           o.workflowItems.filter(
-            (w) => w.status !== "not_started" && w.status !== "completed" && w.status !== "final_qc"
+            (w) =>
+              w.status !== "not_started" &&
+              !(w.status === "completed" || w.status === "final_qc" || w.hasFinalQc)
           ).length,
         0
       ),
-    [registeredOrders]
+    [allCategories]
   );
 
   const filterOptions = useMemo(() => {
@@ -277,9 +338,11 @@ export default function ProductionPage() {
     const designers = new Set<string>();
     const qcs = new Set<string>();
 
-    for (const order of registeredOrders) {
+    for (const order of allCategories) {
       for (const item of order.workflowItems) {
         statuses.add(item.status);
+        if (item.hasFinalQc || item.status === "final_qc") statuses.add("final_qc");
+        if (item.status === "completed" && !item.hasFinalQc) statuses.add("completed");
         if (isRevertedNotStarted(item)) statuses.add("reverted");
         if (item.hasWrongFolderStatus) statuses.add("wrong_folder");
         if (item.designerName) designers.add(item.designerName);
@@ -298,80 +361,81 @@ export default function ProductionPage() {
       designers: [...designers].sort(sortNames),
       qcs: [...qcs].sort(sortNames),
     };
-  }, [registeredOrders]);
+  }, [allCategories]);
 
-  const filteredOrderCount = useMemo(() => {
-    if (!hasActiveFilters(workflowFilters)) return registeredOrders.length;
-    return registeredOrders.filter(
+  const filtersActive = hasActiveFilters(workflowFilters);
+
+  const filteredCategoryCount = useMemo(() => {
+    if (!filtersActive) return allCategories.length;
+    return allCategories.filter(
       (o) => filterWorkflowItems(o.workflowItems, workflowFilters).length > 0
     ).length;
-  }, [registeredOrders, workflowFilters]);
+  }, [allCategories, workflowFilters, filtersActive]);
+
+  const filteredMainOrderCount = useMemo(() => {
+    if (!filtersActive) return mainOrders.length;
+    return mainOrders.filter((main) =>
+      main.categories.some(
+        (category) => filterWorkflowItems(category.workflowItems, workflowFilters).length > 0
+      )
+    ).length;
+  }, [mainOrders, workflowFilters, filtersActive]);
 
   const totalFilteredItems = useMemo(
     () =>
-      registeredOrders.reduce(
+      allCategories.reduce(
         (n, o) => n + filterWorkflowItems(o.workflowItems, workflowFilters).length,
         0
       ),
-    [registeredOrders, workflowFilters]
+    [allCategories, workflowFilters]
   );
 
   return (
-    <div className="w-full space-y-8 animate-fade-in">
-      <PageHeader
-        title="Live Workflow"
-        description="Track every file in real time as it moves through production"
-        badge={
-          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-success-muted text-success border border-success/20">
-            <span
-              className={`w-1.5 h-1.5 rounded-full bg-success ${refreshing ? "animate-ping" : "animate-pulse"}`}
-            />
-            {refreshing ? "Updating…" : "Live"}
-          </span>
-        }
-      />
+    <div className="live-workflow w-full animate-fade-in">
       {loadWarning && (
-        <p className="text-warning text-xs -mt-4">
+        <p className="mb-3 rounded-lg border border-amber-200/60 bg-amber-50/50 px-3 py-2 text-xs text-amber-800">
           Could not refresh data: {loadWarning}. Will retry on next event…
         </p>
       )}
 
-      <Card className="w-full">
-        <CardHeader>
-          <CardTitle>Live Workflow</CardTitle>
-          <p className="text-xs text-muted-foreground mt-1">
+      <Card className="lw-shell-card w-full !p-0">
+        <CardHeader className="mb-0 border-b border-[var(--lw-border-subtle)] px-5 pb-4 pt-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <CardTitle className="lw-page-title !text-[1.375rem]">Live Workflow</CardTitle>
+            <LiveStatusBadge refreshing={refreshing} />
+          </div>
+          <p className="lw-page-subtitle mt-1.5">
             Updates instantly when folders are created, files enter progress, or files move through QC
             {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
           </p>
         </CardHeader>
         {loading ? (
           <LoadingState message="Loading workflow…" />
-        ) : registeredOrders.length === 0 ? (
+        ) : mainOrders.length === 0 ? (
           <EmptyState message="No orders registered yet" />
         ) : (
           <>
-            <WorkflowFilterBar
-              filters={workflowFilters}
-              options={filterOptions}
-              onChange={setWorkflowFilters}
-              resultCount={totalFilteredItems}
-              orderCount={filteredOrderCount}
-              filtersActive={hasActiveFilters(workflowFilters)}
-            />
-            <div className="space-y-6 mt-5">
-              {registeredOrders.map((order) => {
-                const items = filterWorkflowItems(order.workflowItems, workflowFilters);
-                if (hasActiveFilters(workflowFilters) && items.length === 0) return null;
-                return (
-                  <LiveOrderWorkflow
-                    key={order.id}
-                    order={order}
-                    items={items}
-                    filtersActive={hasActiveFilters(workflowFilters)}
-                  />
-                );
-              })}
-              {hasActiveFilters(workflowFilters) && totalFilteredItems === 0 && (
+            <div className="px-5 pt-4">
+              <WorkflowFilterBar
+                filters={workflowFilters}
+                options={filterOptions}
+                onChange={setWorkflowFilters}
+                resultCount={totalFilteredItems}
+                categoryCount={filteredCategoryCount}
+                mainOrderCount={filteredMainOrderCount}
+                filtersActive={filtersActive}
+              />
+            </div>
+            <div className="space-y-5 px-5 pb-5 pt-5">
+              {mainOrders.map((mainOrder) => (
+                <LiveMainOrderPanel
+                  key={mainOrder.id}
+                  mainOrder={mainOrder}
+                  workflowFilters={workflowFilters}
+                  filtersActive={filtersActive}
+                />
+              ))}
+              {filtersActive && totalFilteredItems === 0 && (
                 <EmptyState message="No files match the current filters" />
               )}
             </div>
@@ -383,54 +447,88 @@ export default function ProductionPage() {
   );
 }
 
+function LiveStatusBadge({ refreshing }: { refreshing: boolean }) {
+  return (
+    <span className="lw-live-badge">
+      <span
+        className={cn("lw-live-dot", refreshing ? "animate-ping" : "animate-pulse")}
+      />
+      {refreshing ? "Updating…" : "Live"}
+    </span>
+  );
+}
+
+function LiveWorkflowProgress({ value }: { value: number }) {
+  const clamped = Math.min(100, Math.max(0, value));
+  return (
+    <div className="lw-progress-track">
+      <div className="lw-progress-fill" style={{ width: `${clamped}%` }} />
+    </div>
+  );
+}
+
+function FilterColumn({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <label className="lw-filter-label">{label}</label>
+      {children}
+    </div>
+  );
+}
+
 function WorkflowFilterBar({
   filters,
   options,
   onChange,
   resultCount,
-  orderCount,
+  categoryCount,
+  mainOrderCount,
   filtersActive,
 }: {
   filters: WorkflowFilters;
   options: { statuses: string[]; designers: string[]; qcs: string[] };
   onChange: (f: WorkflowFilters) => void;
   resultCount: number;
-  orderCount: number;
+  categoryCount: number;
+  mainOrderCount: number;
   filtersActive: boolean;
 }) {
-  const selectClass =
-    "input-base w-full min-w-0 text-sm appearance-none cursor-pointer bg-[length:1rem] bg-[right_0.65rem_center] bg-no-repeat pr-9";
-
   return (
-    <div className="space-y-3 pt-1 border-t border-border/50">
-      <div>
-        <Label hint="File name, employee name, or numeric ID">Search</Label>
-        <Input
-          value={filters.search}
-          onChange={(e) => onChange({ ...filters, search: e.target.value })}
-          placeholder="Search files, Abul Kalam, 1474, abul kalam_1474…"
-        />
-      </div>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div>
-          <Label>Status</Label>
+    <div className="space-y-3 border-t border-[var(--lw-border-subtle)] pt-4">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+        <FilterColumn label="Search">
+          <div className="lw-search-wrap">
+            <Search className="lw-search-icon" aria-hidden />
+            <input
+              type="search"
+              className="lw-search-input"
+              value={filters.search}
+              onChange={(e) => onChange({ ...filters, search: e.target.value })}
+              placeholder="Search files, name, or ID…"
+            />
+          </div>
+        </FilterColumn>
+        <FilterColumn label="Status">
           <select
-            className={selectClass}
+            className="lw-filter-select"
             value={filters.status}
             onChange={(e) => onChange({ ...filters, status: e.target.value })}
           >
             <option value="">All statuses</option>
             {options.statuses.map((s) => (
               <option key={s} value={s}>
-                {s.replace(/_/g, " ")}
+                {s === "completed"
+                  ? "QC Completed"
+                  : s === "final_qc"
+                    ? "QC Completed + Final QC"
+                    : s.replace(/_/g, " ")}
               </option>
             ))}
           </select>
-        </div>
-        <div>
-          <Label>Designer</Label>
+        </FilterColumn>
+        <FilterColumn label="Designer">
           <select
-            className={selectClass}
+            className="lw-filter-select"
             value={filters.designer}
             onChange={(e) => onChange({ ...filters, designer: e.target.value })}
           >
@@ -441,11 +539,10 @@ function WorkflowFilterBar({
               </option>
             ))}
           </select>
-        </div>
-        <div>
-          <Label>QC</Label>
+        </FilterColumn>
+        <FilterColumn label="QC">
           <select
-            className={selectClass}
+            className="lw-filter-select"
             value={filters.qc}
             onChange={(e) => onChange({ ...filters, qc: e.target.value })}
           >
@@ -456,12 +553,12 @@ function WorkflowFilterBar({
               </option>
             ))}
           </select>
-        </div>
+        </FilterColumn>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 lw-filter-meta">
         <span>
           {filtersActive
-            ? `${resultCount} file${resultCount === 1 ? "" : "s"} across ${orderCount} order${orderCount === 1 ? "" : "s"}`
+            ? `${resultCount} file${resultCount === 1 ? "" : "s"} across ${categoryCount} categor${categoryCount === 1 ? "y" : "ies"} in ${mainOrderCount} main order${mainOrderCount === 1 ? "" : "s"}`
             : "Showing all files"}
         </span>
         {filtersActive && (
@@ -479,22 +576,129 @@ function WorkflowFilterBar({
   );
 }
 
+function LiveMainOrderPanel({
+  mainOrder,
+  workflowFilters,
+  filtersActive,
+}: {
+  mainOrder: MainOrder;
+  workflowFilters: WorkflowFilters;
+  filtersActive: boolean;
+}) {
+  const visibleCategories = useMemo(() => {
+    const sorted = sortCategories(mainOrder.categories);
+    return sorted.filter(
+      (category) =>
+        !filtersActive ||
+        filterWorkflowItems(category.workflowItems, workflowFilters).length > 0
+    );
+  }, [mainOrder.categories, workflowFilters, filtersActive]);
+
+  const [activeTabId, setActiveTabId] = useState<string>(() => visibleCategories[0]?.id ?? "");
+
+  useEffect(() => {
+    if (visibleCategories.length === 0) return;
+    if (!visibleCategories.some((category) => category.id === activeTabId)) {
+      setActiveTabId(visibleCategories[0].id);
+    }
+  }, [visibleCategories, activeTabId]);
+
+  if (visibleCategories.length === 0) return null;
+
+  const activeOrder =
+    visibleCategories.find((category) => category.id === activeTabId) ?? visibleCategories[0];
+  const activeItems = filterWorkflowItems(activeOrder.workflowItems, workflowFilters);
+
+  return (
+    <div className="lw-main-panel">
+      <div className="lw-main-header">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="lw-main-title">{mainOrder.mainFolderName}</div>
+            <div className="lw-meta-mono mt-1">{mainOrder.mainFolderPath}</div>
+            {mainOrder.clientName && (
+              <div className="lw-meta mt-1.5">Client: {mainOrder.clientName}</div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {mainOrder.display.badges.map((badge) => (
+              <StatusBadge key={badge} status={mainOrderBadgeStatus(badge)} />
+            ))}
+          </div>
+        </div>
+        <div className="mt-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="lw-progress-label">Main order progress</span>
+            <span className="lw-progress-value">{mainOrder.display.qcProgress}%</span>
+          </div>
+          <LiveWorkflowProgress value={mainOrder.display.qcProgress} />
+          <div className="lw-meta">
+            {mainOrder.categories.length} category order{mainOrder.categories.length === 1 ? "" : "s"}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex overflow-x-auto border-b border-[var(--lw-border-subtle)] bg-white">
+        {visibleCategories.map((category) => {
+          const tabProgress =
+            category.display?.qcProgress ??
+            computeCategoryQcProgress(category.workflowItems, category.totalImageCount);
+          const tabLabel = category.orderCategoryName ?? category.folderName;
+          const isActive = category.id === activeOrder.id;
+
+          return (
+            <button
+              key={category.id}
+              type="button"
+              onClick={() => setActiveTabId(category.id)}
+              className={cn("lw-tab", isActive ? "lw-tab-active" : "lw-tab-inactive")}
+            >
+              <span className="flex items-center gap-1.5 truncate text-sm font-medium">
+                <span className="truncate">{tabLabel}</span>
+                {category.isPriority && <span className="lw-priority-pill">Priority</span>}
+              </span>
+              <span className="truncate text-xs tabular-nums text-[var(--lw-text-muted)]">
+                {tabProgress}% · {category.totalImageCount} files
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <LiveOrderWorkflow
+        order={activeOrder}
+        items={activeItems}
+        filtersActive={filtersActive}
+        embedded
+      />
+    </div>
+  );
+}
+
 function LiveOrderWorkflow({
   order,
   items,
   filtersActive,
+  embedded = false,
 }: {
   order: Order;
   items: WorkflowItem[];
   filtersActive: boolean;
+  embedded?: boolean;
 }) {
   const [openLog, setOpenLog] = useState<"revert" | "correction" | null>(null);
   const displayItems = filtersActive ? items : order.workflowItems;
-  const completed = order.workflowItems.filter((w) => w.status === "completed" || w.status === "final_qc").length;
-  const progress = order.totalImageCount > 0 ? Math.round((completed / order.totalImageCount) * 100) : 0;
+  const progress = computeCategoryQcProgress(order.workflowItems, order.totalImageCount);
+  const qcCompletedCount = order.workflowItems.filter(isQcCompletedItem).length;
 
   const statusCounts = displayItems.reduce<Record<string, number>>((acc, w) => {
-    acc[w.status] = (acc[w.status] ?? 0) + 1;
+    const key =
+      w.hasFinalQc || w.status === "final_qc"
+        ? "final_qc"
+        : w.status === "completed"
+          ? "completed"
+          : w.status;
+    acc[key] = (acc[key] ?? 0) + 1;
     return acc;
   }, {});
   const revertedCount = displayItems.filter(isRevertedNotStarted).length;
@@ -507,54 +711,81 @@ function LiveOrderWorkflow({
     ...Object.keys(statusCounts).filter((status) => !WORKFLOW_STATUS_ORDER.includes(status)),
   ];
 
+  const categoryTitle = order.orderCategoryName ?? order.folderName;
+  const categoryStatusLabel = order.display
+    ? formatCategoryStatusLabel(order.display)
+    : order.status.replace(/_/g, " ");
+
   return (
-    <div className="border border-border/60 rounded-lg overflow-hidden">
-      <div className="px-4 py-3 bg-background/40 border-b border-border/50">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="font-medium">{order.folderName}</div>
-            <div className="text-xs text-muted-foreground font-mono truncate">{order.folderPath}</div>
+    <div className={embedded ? "" : "lw-main-panel"}>
+      <div className={cn("lw-category-header", embedded && "bg-white")}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="lw-category-title">{categoryTitle}</div>
+              {order.isPriority && <StatusBadge status="priority" />}
+            </div>
+            <div className="lw-meta-mono mt-1">{order.folderPath}</div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <OrderTargetBadges order={order} />
-            <StatusBadge status={order.status} />
+            <StatusBadge
+              status={
+                order.display?.hasFinalQc && order.display.qcComplete
+                  ? "qc_completed_final_qc"
+                  : order.display?.qcComplete
+                    ? "qc_completed"
+                    : order.status
+              }
+            />
+            <span className="text-xs text-[var(--lw-text-muted)]">{categoryStatusLabel}</span>
           </div>
         </div>
-        <div className="mt-2 flex items-center gap-3">
-          <ProgressBar value={progress} />
-          <span className="text-xs text-muted whitespace-nowrap">
-            {completed}/{order.totalImageCount}
+        <div className="mt-3 flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <LiveWorkflowProgress value={progress} />
+          </div>
+          <span className="lw-progress-value whitespace-nowrap tabular-nums">
+            {qcCompletedCount}/{order.totalImageCount}
           </span>
         </div>
-        <div className="flex flex-wrap gap-2 mt-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {sortedStatuses.map((status) => (
-            <span key={status} className="text-xs flex items-center gap-1">
-              <StatusBadge status={status} />
-              <span className="text-muted-foreground">×{statusCounts[status]}</span>
+            <span key={status} className="lw-stat-chip">
+              <StatusBadge
+                status={
+                  status === "completed"
+                    ? "qc_completed"
+                    : status === "final_qc"
+                      ? "qc_completed_final_qc"
+                      : status
+                }
+              />
+              <span>×{statusCounts[status]}</span>
             </span>
           ))}
           {revertedCount > 0 && (
-            <span className="text-xs flex items-center gap-1">
+            <span className="lw-stat-chip">
               <StatusBadge status="reverted" />
-              <span className="text-muted-foreground">×{revertedCount}</span>
+              <span>×{revertedCount}</span>
             </span>
           )}
           {newlyAddedCount > 0 && (
-            <span className="text-xs flex items-center gap-1">
+            <span className="lw-stat-chip">
               <StatusBadge status="newly_added" />
-              <span className="text-muted-foreground">x{newlyAddedCount}</span>
+              <span>×{newlyAddedCount}</span>
             </span>
           )}
           {qcRevertCount > 0 && (
-            <span className="text-xs flex items-center gap-1">
+            <span className="lw-stat-chip">
               <StatusBadge status="qc_revert" />
-              <span className="text-muted-foreground">x{qcRevertCount}</span>
+              <span>×{qcRevertCount}</span>
             </span>
           )}
           {wrongFolderCount > 0 && (
-            <span className="text-xs flex items-center gap-1">
+            <span className="lw-stat-chip">
               <StatusBadge status="wrong_folder" />
-              <span className="text-muted-foreground">x{wrongFolderCount}</span>
+              <span>×{wrongFolderCount}</span>
             </span>
           )}
           <Button type="button" size="sm" variant="ghost" onClick={() => setOpenLog("revert")}>
@@ -564,18 +795,18 @@ function LiveOrderWorkflow({
             Correction Log
           </Button>
           {filtersActive && displayItems.length !== order.workflowItems.length && (
-            <span className="text-xs text-muted-foreground self-center">
+            <span className="self-center text-xs text-[var(--lw-text-muted)]">
               ({displayItems.length} of {order.workflowItems.length} shown)
             </span>
           )}
         </div>
       </div>
-      <div className="overflow-x-auto max-h-80 overflow-y-auto">
+      <div className="max-h-80 overflow-x-auto overflow-y-auto bg-white">
         {displayItems.length === 0 ? (
-          <p className="text-sm text-muted-foreground px-4 py-6 text-center">No files in this order</p>
+          <p className="px-5 py-8 text-center text-sm text-[var(--lw-text-muted)]">No files in this order</p>
         ) : (
-        <table className="table-base text-sm">
-          <thead className="sticky top-0 bg-card z-10">
+        <table className="lw-workflow-table">
+          <thead>
             <tr>
               <th>File</th>
               <th>Status</th>
@@ -593,7 +824,7 @@ function LiveOrderWorkflow({
 
               return (
                 <tr key={item.id}>
-                  <td className="font-mono text-xs max-w-[200px] truncate" title={item.rawFileName}>
+                  <td className="max-w-[220px] truncate" title={item.rawFileName}>
                     <div className="flex flex-wrap items-center gap-1">
                       <span>{item.rawFileName}</span>
                       {itemHasFlag(item, "newly_added") && <StatusBadge status="newly_added" />}
@@ -617,12 +848,12 @@ function LiveOrderWorkflow({
                   </td>
                   <td>
                     <div className="flex flex-wrap gap-1">
-                      <StatusBadge status={item.status} />
+                      <WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} />
                       {isRevertedNotStarted(item) && <StatusBadge status="reverted" />}
                     </div>
                   </td>
-                  <td className="text-xs">{designerLabel}</td>
-                  <td className="text-xs">{item.qcName ?? "—"}</td>
+                  <td className="!text-[13px]">{designerLabel}</td>
+                  <td className="!text-[13px]">{item.qcName ?? "—"}</td>
                 </tr>
               );
             })}
@@ -725,15 +956,15 @@ function CorrectionLogModal({ order, onClose }: { order: Order; onClose: () => v
 
 function LogModal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-      <div className="bg-card border border-border rounded-lg w-full max-w-5xl max-h-[80vh] overflow-y-auto shadow-xl">
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
-          <h3 className="font-semibold">{title}</h3>
+    <div className="lw-modal-overlay">
+      <div className="lw-modal-panel">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--lw-border-subtle)] px-5 py-3.5">
+          <h3 className="text-sm font-semibold text-[var(--lw-text)]">{title}</h3>
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>
             Close
           </Button>
         </div>
-        <div className="p-4">{children}</div>
+        <div className="p-5">{children}</div>
       </div>
     </div>
   );

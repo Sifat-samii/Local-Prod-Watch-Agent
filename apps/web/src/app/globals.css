@@ -175,4 +175,175 @@
   .table-base td {
     @apply px-3 py-2.5;
   }
+
+  /* Live Workflow — scoped visual tokens (layout unchanged) */
+  .live-workflow {
+    --lw-surface: #ffffff;
+    --lw-border: #e5e7eb;
+    --lw-border-subtle: #f0f1f3;
+    --lw-text: #111827;
+    --lw-text-secondary: #4b5563;
+    --lw-text-muted: #6b7280;
+    --lw-hover: #f9fafb;
+    --lw-selected: rgba(37, 99, 235, 0.06);
+  }
+
+  .live-workflow .lw-shell-card {
+    @apply border border-[var(--lw-border)] bg-[var(--lw-surface)] shadow-sm;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+
+  .live-workflow .lw-page-title {
+    @apply text-[1.375rem] font-semibold tracking-tight text-[var(--lw-text)];
+    letter-spacing: -0.02em;
+  }
+
+  .live-workflow .lw-page-subtitle {
+    @apply text-[13px] leading-relaxed text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-filter-label {
+    @apply mb-1 block text-[11px] font-medium uppercase tracking-wide text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-filter-select {
+    @apply h-10 w-full min-w-0 cursor-pointer appearance-none rounded-lg border border-[var(--lw-border)] bg-white px-3 text-sm text-[var(--lw-text)]
+      transition-colors duration-150
+      focus:border-primary focus:outline-none focus:ring-2 focus:ring-[var(--ring)]
+      bg-[length:1rem] bg-[right_0.65rem_center] bg-no-repeat pr-9;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  }
+
+  .live-workflow .lw-search-wrap {
+    @apply relative;
+  }
+
+  .live-workflow .lw-search-icon {
+    @apply pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400;
+  }
+
+  .live-workflow .lw-search-input {
+    @apply h-10 w-full min-w-0 rounded-lg border border-[var(--lw-border)] bg-white pl-9 pr-3 text-sm text-[var(--lw-text)]
+      transition-colors duration-150 placeholder:text-gray-400
+      focus:border-primary focus:outline-none focus:ring-2 focus:ring-[var(--ring)];
+  }
+
+  .live-workflow .lw-main-panel {
+    @apply overflow-hidden rounded-xl border border-[var(--lw-border)] bg-white;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+
+  .live-workflow .lw-main-header {
+    @apply border-b border-[var(--lw-border-subtle)] px-5 py-4;
+    background-color: color-mix(in srgb, var(--lw-hover) 40%, transparent);
+  }
+
+  .live-workflow .lw-main-title {
+    @apply text-[15px] font-semibold tracking-tight text-[var(--lw-text)];
+  }
+
+  .live-workflow .lw-meta {
+    @apply text-xs leading-relaxed text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-meta-mono {
+    @apply truncate font-mono text-[11px] leading-relaxed text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-tab {
+    @apply flex min-w-[9rem] max-w-[16rem] shrink-0 flex-col gap-0.5 border-b-2 px-4 py-3 text-left transition-all duration-150;
+  }
+
+  .live-workflow .lw-tab-active {
+    @apply border-primary bg-[var(--lw-selected)] text-[var(--lw-text)];
+  }
+
+  .live-workflow .lw-tab-inactive {
+    @apply border-transparent text-[var(--lw-text-muted)] hover:bg-[var(--lw-hover)] hover:text-[var(--lw-text-secondary)];
+  }
+
+  .live-workflow .lw-category-header {
+    @apply border-b border-[var(--lw-border-subtle)] px-5 py-4;
+  }
+
+  .live-workflow .lw-category-title {
+    @apply text-sm font-semibold text-[var(--lw-text)];
+  }
+
+  .live-workflow .lw-priority-pill {
+    @apply shrink-0 rounded-full border border-amber-200/70 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700;
+  }
+
+  .live-workflow .lw-progress-label {
+    @apply text-[11px] font-medium uppercase tracking-wide text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-progress-value {
+    @apply text-xs font-medium tabular-nums text-[var(--lw-text-secondary)];
+  }
+
+  .live-workflow .lw-progress-track {
+    @apply h-1.5 w-full overflow-hidden rounded-full bg-gray-100;
+  }
+
+  .live-workflow .lw-progress-fill {
+    @apply h-full rounded-full transition-all duration-500 ease-out;
+    background-color: var(--primary);
+  }
+
+  .live-workflow .lw-workflow-table {
+    @apply w-full text-sm;
+  }
+
+  .live-workflow .lw-workflow-table thead {
+    @apply sticky top-0 z-10 bg-gray-50/95 backdrop-blur-sm;
+  }
+
+  .live-workflow .lw-workflow-table thead tr {
+    @apply border-b border-[var(--lw-border)];
+  }
+
+  .live-workflow .lw-workflow-table th {
+    @apply px-4 py-2.5 text-left text-[10px] font-semibold uppercase tracking-wider text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-workflow-table tbody tr {
+    @apply border-b border-[var(--lw-border-subtle)] transition-colors duration-150;
+  }
+
+  .live-workflow .lw-workflow-table tbody tr:hover {
+    @apply bg-[var(--lw-hover)];
+  }
+
+  .live-workflow .lw-workflow-table td {
+    @apply px-4 py-3 align-middle text-[13px] leading-snug text-[var(--lw-text-secondary)];
+  }
+
+  .live-workflow .lw-workflow-table td:first-child {
+    @apply font-mono text-xs text-[var(--lw-text)];
+  }
+
+  .live-workflow .lw-live-badge {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-emerald-200/70 bg-emerald-50/80 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700;
+  }
+
+  .live-workflow .lw-live-dot {
+    @apply h-1.5 w-1.5 rounded-full bg-emerald-500;
+  }
+
+  .live-workflow .lw-filter-meta {
+    @apply text-xs text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-stat-chip {
+    @apply inline-flex items-center gap-1 text-xs text-[var(--lw-text-muted)];
+  }
+
+  .live-workflow .lw-modal-overlay {
+    @apply fixed inset-0 z-50 flex items-center justify-center bg-gray-900/40 p-4 backdrop-blur-[2px];
+  }
+
+  .live-workflow .lw-modal-panel {
+    @apply max-h-[80vh] w-full max-w-5xl overflow-y-auto rounded-xl border border-[var(--lw-border)] bg-white shadow-xl;
+  }
 }

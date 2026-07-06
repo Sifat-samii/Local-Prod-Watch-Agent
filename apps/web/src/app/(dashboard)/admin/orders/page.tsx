@@ -10,6 +10,7 @@ import {
   PerformanceArrow,
   ProgressBar,
   StatusBadge,
+  WorkflowStatusBadge,
   useRealtime,
 } from "@/components/ui";
 import { formatDuration } from "@/lib/utils";
@@ -29,6 +30,7 @@ interface WorkflowItem {
   baseName: string;
   rawFileName: string;
   status: string;
+  hasFinalQc?: boolean;
   designerName: string | null;
   qcName: string | null;
   editDurationSeconds: number | null;
@@ -239,7 +241,7 @@ export default function AdminOrdersPage() {
                       return (
                         <tr key={item.id}>
                           <td className="font-mono">{item.rawFileName}</td>
-                          <td><StatusBadge status={item.status} /></td>
+                          <td><WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} /></td>
                           <td>{item.designerName ?? "—"}</td>
                           <td>{item.qcName ?? "—"}</td>
                           <td>

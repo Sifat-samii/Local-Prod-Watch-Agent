@@ -1,6 +1,8 @@
 # Production Tracker
 
-On-prem image-editing production workflow tracker. The system watches order folders on local or network storage, tracks every image through designer -> Need QC -> QC In Progress -> _QC_Done -> Final QC, and gives Shift Incharge/Admin users live dashboards, flags, logs, and performance reports.
+On-prem image-editing production workflow tracker. The system watches order folders on local or network storage, tracks every image through designer -> Need QC -> QC In Progress -> QC Completed -> Final QC, and gives Shift Incharge/Admin users live dashboards, flags, logs, and performance reports.
+
+Each main client order can contain multiple category orders. Progress is measured at the QC Completed checkpoint; Final QC is an additive overlay before main-level Ready to Upload.
 
 **For AI agents / Codex:** start with [AGENTS.md](AGENTS.md), then read the documents in [docs/](docs/).
 
@@ -19,7 +21,7 @@ The original plan mentioned a .NET watch service and PostgreSQL. The current MVP
 | Role | Route | Purpose |
 |------|-------|---------|
 | Shift Incharge | `/shift-incharge/production` | Live Workflow only |
-| Shift Incharge | `/shift-incharge/orders` | New Order and Registered Orders management |
+| Shift Incharge | `/shift-incharge/orders` | Main-order registration and nested Registered Orders management |
 | Shift Incharge | `/shift-incharge/shift` | Shift dashboard |
 | Shift Incharge | `/shift-incharge/hourly` | Rolling employee performance report |
 | Admin | `/admin/orders` | Order analysis |
@@ -77,6 +79,8 @@ Login uses Employee ID, then auto-fills name and designation from the employee t
 10. Assign designers and QC from searchable employee selectors.
 11. Push to Production, then add the next category from the same main folder if needed.
 
+Each category is linked to a `MainOrder` record. The app creates per-category Final Done folders at `_Final Done/<main order name>/<category name>`.
+
 On registration, the app creates:
 
 ```text
@@ -99,8 +103,9 @@ not_started
   -> in_progress
   -> need_qc
   -> qc_in_progress
-  -> completed
-  -> final_qc
+  -> completed (QC Completed)
+
+Final QC overlay: hasFinalQc = true (QC Completed + Final QC)
 
 qc_in_progress -> need_correction -> in_progress
 qc_in_progress -> need_qc + qc_revert
@@ -115,9 +120,9 @@ Key rules:
 - A file inside the wrong designer folder under `_Need_QC` stays `need_qc` and receives `wrong_folder`.
 - Moving a QC In Progress file into `_Need_Correction` changes it to `need_correction`.
 - Moving a Need Correction file back to a designer folder changes it to `in_progress`.
-- Moving a QC In Progress file into `_QC_Done` changes it to `completed`; the category order becomes `qc_done` when all files are complete.
-- Moving/copying completed files into the saved `_Final Done/<main order>` folder is detected by reconciliation and changes files to `final_qc`.
-- Ready to Upload is a manual order action after all files are `final_qc`; it records the user and timestamp.
+- Moving a QC In Progress file into `_QC_Done` changes it to `completed` (displayed as **QC Completed**); the category order becomes `qc_done` when all files are complete.
+- Moving/copying completed files into the saved `_Final Done/<main order>/<category>` folder is detected by reconciliation and sets `hasFinalQc: true` (displayed as **QC Completed + Final QC**); `status` stays `completed`.
+- Ready to Upload is a manual **main-order** action on the Registered Orders page after all categories have every file at Final QC.
 - Invalid folder moves keep the last correct primary status and add secondary `wrong_folder`.
 - Same-basename supported image replacements update the displayed filename/extension without creating a duplicate workflow item.
 
@@ -137,11 +142,13 @@ Matching is case-insensitive through normalized keys. If no target row exists, t
 
 ## Inventory and Progress
 
-- Initial image inventory is captured at registration.
+- Initial image inventory is captured at registration per category order.
 - `orders.total_image_count` is set from the initial scan.
 - `_Notes` and `_Dont Touch` folders are ignored by inventory/tracking.
 - If a new image is later added to the tracked order category root, it becomes `not_started`, gets `newly_added`, and increments `total_image_count`.
-- Progress is `(completed + final_qc) / total_image_count`.
+- Category progress is `qc_completed_count / total_image_count` and caps at 100% at QC Completed.
+- Final QC does not increase progress beyond 100%.
+- Main order progress is the weighted average of category QC progress.
 
 ## Hourly Performance
 

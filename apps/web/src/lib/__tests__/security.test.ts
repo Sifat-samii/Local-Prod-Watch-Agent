@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { decodeSession, encodeSession } from "@/lib/auth";
 import {
   checkLoginRateLimit,
@@ -10,6 +10,7 @@ import {
   resetLoginRateLimitsForTests,
 } from "@/lib/login-rate-limit";
 import { isSameOriginRequest, isUnsafeMethod } from "@/lib/request-security";
+import { assertProductionSecrets, getProductionSecretIssues } from "@/lib/env-guard";
 
 function legacySessionToken(payload: object, secret: string): string {
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -88,6 +89,34 @@ describe("login rate limiting", () => {
 
     recordSuccessfulLogin(key);
     expect(checkLoginRateLimit(key, now + 7).allowed).toBe(true);
+  });
+});
+
+describe("production env guard", () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalSessionSecret = process.env.SESSION_SECRET;
+  const originalAgentKey = process.env.AGENT_API_KEY;
+
+  afterEach(() => {
+    process.env.NODE_ENV = originalNodeEnv;
+    process.env.SESSION_SECRET = originalSessionSecret;
+    process.env.AGENT_API_KEY = originalAgentKey;
+  });
+
+  it("allows development defaults", () => {
+    process.env.NODE_ENV = "development";
+    process.env.SESSION_SECRET = "change-me-in-production";
+    process.env.AGENT_API_KEY = "dev-agent-key";
+    expect(getProductionSecretIssues()).toEqual([]);
+    expect(() => assertProductionSecrets()).not.toThrow();
+  });
+
+  it("rejects insecure production secrets", () => {
+    process.env.NODE_ENV = "production";
+    process.env.SESSION_SECRET = "change-me-in-production";
+    process.env.AGENT_API_KEY = "dev-agent-key";
+    expect(getProductionSecretIssues().length).toBeGreaterThan(0);
+    expect(() => assertProductionSecrets()).toThrow(/SESSION_SECRET/);
   });
 });
 

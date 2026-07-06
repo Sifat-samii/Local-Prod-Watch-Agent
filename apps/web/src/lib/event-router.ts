@@ -54,6 +54,7 @@ import {
 import { reconcileOrderFromDisk } from "./order-reconcile";
 
 import { prisma } from "./db";
+import { NoShiftConfiguredError } from "./shift-resolve";
 
 
 
@@ -234,6 +235,21 @@ async function routeFileAtDestination(
 
 
 export async function routeAgentEvent(payload: AgentEventPayload): Promise<RouteAgentEventResult> {
+  if (!payload.orderId) {
+    return { ok: false, error: "Order id required", refreshTier: "none" as RefreshTier };
+  }
+
+  try {
+    return await routeAgentEventInner(payload);
+  } catch (error) {
+    if (error instanceof NoShiftConfiguredError) {
+      return { ok: false, error: "No shift configured in database", refreshTier: "none" as RefreshTier };
+    }
+    throw error;
+  }
+}
+
+async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAgentEventResult> {
   if (!payload.orderId) {
     return { ok: false, error: "Order id required", refreshTier: "none" as RefreshTier };
   }

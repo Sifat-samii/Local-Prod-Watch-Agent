@@ -13,6 +13,7 @@ import {
   StatusBadge,
   useRealtime,
 } from "@/components/ui";
+import { isQcCompletedItem } from "@/lib/order-progress";
 import { DeleteOrderButton } from "@/components/delete-order-dialog";
 
 export default function ShiftDashboardPage() {
@@ -95,7 +96,7 @@ export default function ShiftDashboardPage() {
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
             {data.orders.map((o) => {
-              const completed = o.workflowItems.filter((w) => w.status === "completed" || w.status === "final_qc").length;
+              const completed = o.workflowItems.filter(isQcCompletedItem).length;
               const pct = o.totalImageCount ? Math.round((completed / o.totalImageCount) * 100) : 0;
               return (
                 <Card key={o.id} className="flex justify-between gap-3 !p-4">
