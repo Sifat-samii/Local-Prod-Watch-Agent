@@ -112,6 +112,8 @@ interface TargetTimeOption {
   clientName: string;
   imageCategory: string;
   targetMinutesPerImage: number;
+  productionMinutesPerImage?: number | null;
+  qcMinutesPerImage?: number | null;
 }
 
 function assignmentOptionMatches(employee: EmployeeOption, query: string): boolean {
@@ -474,8 +476,8 @@ export default function OrdersPage() {
         row.imageCategory.toLowerCase() === nextImageCategory.toLowerCase()
     );
     if (target) {
-      setProductionMinutes(target.targetMinutesPerImage);
-      setQcMinutes(target.targetMinutesPerImage);
+      setProductionMinutes(target.productionMinutesPerImage ?? target.targetMinutesPerImage / 2);
+      setQcMinutes(target.qcMinutesPerImage ?? target.targetMinutesPerImage / 2);
       setClientAverageMinutes(target.targetMinutesPerImage);
     }
   }

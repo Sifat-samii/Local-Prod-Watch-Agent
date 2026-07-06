@@ -54,7 +54,8 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Reconciliation | Done | Maps disk location to active status |
 | Realtime UI | Done | SSE refresh |
 | Real employees | Partial | DB-backed at runtime and importable from employee CSV; no Admin management UI yet |
-| Client/category target times | Done | Seeded from CSV into `client_category_target_times` |
+| Client/category target times | Done | Seeded from CSV; production/QC/average per category; CRUD via Clients page |
+| Clients page | Done | `/admin/clients` and `/shift-incharge/clients` — registry, category timings, linked orders |
 | Weekly shift roster | Partial | Week 28_2026 imports into `WeeklyShiftAssignment`; static helper remains as fallback |
 | Hourly performance | Done | 8 rolling 5-minute buckets comparing edit time to target/order average |
 | Watch-agent tests | Missing | No dedicated test suite |
@@ -112,7 +113,7 @@ ready_to_upload
 - Local-open fields remain in `WorkflowItem` but are inactive.
 - Employee assignment is DB-backed at runtime; the production employee CSV is stored under Prisma data and static seed data remains as fallback.
 - Weekly shift labels in the Orders selector prefer DB-backed `WeeklyShiftAssignment` rows and fall back to `weekly-shift-roster.ts`.
-- Client/category target time is backed by `ClientCategoryTargetTime` with unique normalized client/category keys.
+- Client/category target time is backed by `Client` + `ClientCategoryTargetTime` with production minutes, QC minutes, and computed average (`targetMinutesPerImage`).
 - There is still no Prisma migration baseline; current schema changes have been applied with `db push`.
 
 ## Refactor Review

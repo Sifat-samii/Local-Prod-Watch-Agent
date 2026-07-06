@@ -107,19 +107,42 @@ model Order {
   hourlyPerformance   HourlyPerformance[]
 }
 
+model Client {
+  id            String   @id @default(cuid())
+  name          String
+  nameKey       String   @unique
+  code          String?
+  contactPerson String?
+  email         String?
+  phone         String?
+  status        String   @default("active")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  categoryTargetTimes ClientCategoryTargetTime[]
+
+  @@index([name])
+  @@index([status])
+}
+
 model ClientCategoryTargetTime {
-  id                    String   @id @default(cuid())
-  clientName            String   @map("client_name")
-  imageCategory         String   @map("image_category")
-  clientNameKey         String   @map("client_name_key")
-  imageCategoryKey      String   @map("image_category_key")
-  targetMinutesPerImage Float    @map("target_minutes_per_image")
-  createdAt             DateTime @default(now()) @map("created_at")
-  updatedAt             DateTime @updatedAt @map("updated_at")
+  id                        String   @id @default(cuid())
+  clientId                    String?
+  client                      Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  clientName                  String   @map("client_name")
+  imageCategory               String   @map("image_category")
+  clientNameKey               String   @map("client_name_key")
+  imageCategoryKey            String   @map("image_category_key")
+  targetMinutesPerImage       Float    @map("target_minutes_per_image")
+  productionMinutesPerImage Float?   @map("production_minutes_per_image")
+  qcMinutesPerImage           Float?   @map("qc_minutes_per_image")
+  createdAt                   DateTime @default(now()) @map("created_at")
+  updatedAt                   DateTime @updatedAt @map("updated_at")
 
   @@unique([clientNameKey, imageCategoryKey])
   @@index([clientName])
   @@index([imageCategory])
+  @@index([clientId])
   @@map("client_category_target_times")
 }
 

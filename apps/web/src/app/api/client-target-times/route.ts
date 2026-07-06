@@ -12,6 +12,8 @@ export async function GET() {
         clientName: true,
         imageCategory: true,
         targetMinutesPerImage: true,
+        productionMinutesPerImage: true,
+        qcMinutesPerImage: true,
       },
     });
     return NextResponse.json({ targetTimes });

@@ -11,6 +11,7 @@ import {
   Users,
   LogOut,
   Activity,
+  Building2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { SessionUser } from "@/lib/session-types";
@@ -23,6 +24,8 @@ const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   "/admin/shifts": Clock,
   "/admin/orders": Package,
   "/admin/employees": Users,
+  "/admin/clients": Building2,
+  "/shift-incharge/clients": Building2,
 };
 
 function getCurrentClockShift(date: Date): string {
@@ -45,6 +48,7 @@ export function DashboardShell({
   const shiftLinks = [
     { href: "/shift-incharge/production", label: "Live Workflow" },
     { href: "/shift-incharge/orders", label: "Orders" },
+    { href: "/shift-incharge/clients", label: "Clients" },
     { href: "/shift-incharge/shift", label: "Shift Dashboard" },
     { href: "/shift-incharge/hourly", label: "Performance Report" },
   ];
@@ -53,6 +57,7 @@ export function DashboardShell({
     { href: "/admin/shifts", label: "Shift Overview" },
     { href: "/admin/orders", label: "Orders Analysis" },
     { href: "/admin/employees", label: "Employee Performance" },
+    { href: "/admin/clients", label: "Clients" },
   ];
 
   const links = user.role === "admin" ? adminLinks : shiftLinks;

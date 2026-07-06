@@ -47,7 +47,8 @@ import {
   resolveEmployeeAssignment,
   type EmployeeRecord,
 } from "@/lib/employee-directory";
-import { normalizeTargetKey, parseTargetTimesCsv } from "@/lib/client-target-times";
+import { normalizeTargetKey, parseTargetTimesCsv, resolveCategoryTimings } from "@/lib/client-target-times";
+import { validateCreateClientInput } from "@/lib/clients";
 
 describe("folder-utils", () => {
   it("parses designer folder", () => {
@@ -228,6 +229,37 @@ describe("client-target-times CSV parsing", () => {
     expect(() => parseTargetTimesCsv("Client,Category,Minutes\nA,B,10")).toThrow(
       "CSV must include Client Name, Image Category, and Time columns"
     );
+  });
+});
+
+describe("category timing validation", () => {
+  it("computes average total from production and QC minutes", () => {
+    expect(resolveCategoryTimings({ productionMinutesPerImage: 12, qcMinutesPerImage: 8 })).toEqual({
+      productionMinutesPerImage: 12,
+      qcMinutesPerImage: 8,
+      targetMinutesPerImage: 20,
+    });
+  });
+
+  it("rejects negative or zero totals", () => {
+    expect(() => resolveCategoryTimings({ productionMinutesPerImage: -1, qcMinutesPerImage: 5 })).toThrow(
+      "Production time must be a non-negative number"
+    );
+    expect(() => resolveCategoryTimings({ productionMinutesPerImage: 0, qcMinutesPerImage: 0 })).toThrow(
+      "Average total time must be greater than 0"
+    );
+  });
+
+  it("validates client creation input", () => {
+    const input = validateCreateClientInput({ name: "  Acme Corp  ", code: "ACME", status: "active" });
+    expect(input.name).toBe("Acme Corp");
+    expect(input.nameKey).toBe("acme corp");
+    expect(input.code).toBe("ACME");
+    expect(input.status).toBe("active");
+  });
+
+  it("requires client name on create", () => {
+    expect(() => validateCreateClientInput({ name: "  " })).toThrow("Client name is required");
   });
 });
 

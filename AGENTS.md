@@ -34,7 +34,7 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Order progress + display labels | `apps/web/src/lib/order-progress.ts` |
 | Main order grouping + status | `apps/web/src/lib/main-order.ts` |
 | Folder creation/removal | `apps/web/src/lib/designer-folders.ts`, `apps/web/src/lib/remove-designer-from-order.ts` |
-| Target editing time | `apps/web/src/lib/client-target-times.ts` |
+| Target editing time | `apps/web/src/lib/client-target-times.ts`, `apps/web/src/lib/clients.ts` |
 | Employee assignment rules | `apps/web/src/lib/employee-directory.ts` |
 | Weekly shift selector labels | `apps/web/src/lib/weekly-shift-roster.ts` |
 | Hourly performance | `apps/web/src/lib/performance.ts`, `apps/web/src/lib/analytics.ts` |
@@ -49,8 +49,8 @@ packages/shared-types/ Shared enums and AgentEventPayload
 
 | Role | Routes |
 |------|--------|
-| shift_incharge | `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/shift`, `/shift-incharge/hourly` |
-| admin | `/admin/orders`, `/admin/employees`, `/admin/shifts` |
+| shift_incharge | `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/clients`, `/shift-incharge/shift`, `/shift-incharge/hourly` |
+| admin | `/admin/orders`, `/admin/clients`, `/admin/employees`, `/admin/shifts` |
 
 `/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`.
 

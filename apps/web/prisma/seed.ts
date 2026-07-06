@@ -12,6 +12,7 @@ import {
   targetTimesCsvPath,
   upsertClientCategoryTargetTimes,
 } from "../src/lib/client-target-times";
+import { syncClientsFromExistingData } from "../src/lib/clients";
 
 const prisma = new PrismaClient();
 
@@ -85,9 +86,10 @@ async function main() {
   const targetTimesCsv = await fs.readFile(targetTimesCsvPath(), "utf8");
   const targetTimeRows = parseTargetTimesCsv(targetTimesCsv);
   const targetTimeCount = await upsertClientCategoryTargetTimes(prisma, targetTimeRows);
+  const syncedClients = await syncClientsFromExistingData(prisma);
 
   console.log(
-    `Seed complete: shifts, ${users.length} real users, ${compatibilityUsers.length} compatibility users, ${employees.length} employees, ${targetTimeCount} target time rules (password: password)`
+    `Seed complete: shifts, ${users.length} real users, ${compatibilityUsers.length} compatibility users, ${employees.length} employees, ${targetTimeCount} target time rules, ${syncedClients} clients (password: password)`
   );
 }
 
