@@ -56,6 +56,10 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Real employees | Partial | DB-backed at runtime and importable from employee CSV; no Admin management UI yet |
 | Client/category target times | Done | Seeded from CSV; production/QC/average per category; CRUD via Clients page |
 | Clients page | Done | `/admin/clients` and `/shift-incharge/clients` — registry, category timings, linked orders |
+| Time tracking / variance | Done | Batch production + QC1 + QC2 vs client targets; `/admin/time-tracking` |
+| Shift dashboard | Done | Category-order centric; **From last shift** tab with prior-shift vs handoff scenarios; grouped KPIs |
+| Overtime tracking | Done | File-attributed OT after scheduled end; sessions `active` → `ended` → `approved`; hooks on need_qc/completed |
+| Overtime payroll export | Missing | Phase 3 — approved sessions CSV only |
 | Weekly shift roster | Partial | Week 28_2026 imports into `WeeklyShiftAssignment`; static helper remains as fallback |
 | Hourly performance | Done | 8 rolling 5-minute buckets comparing edit time to target/order average |
 | Watch-agent tests | Missing | No dedicated test suite |

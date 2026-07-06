@@ -7,6 +7,11 @@ export type EmployeeRecord = {
 export type AssignmentRole = "designer" | "qc";
 export type EmployeeLoginRole = "admin" | "shift_incharge";
 
+export const LOGIN_ADMIN_EMPLOYEES: EmployeeRecord[] = [
+  { name: "Sifat Sami", employeeId: "2061", designation: "Project Coordinator" },
+  { name: "Superadmin", employeeId: "1238", designation: "Boss" },
+];
+
 export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Sakil Khan", employeeId: "1003", designation: "Shift Operation Manager" },
   { name: "Raju Ahmed", employeeId: "1028", designation: "Shift Operation Manager" },
@@ -170,11 +175,15 @@ const SPECIAL_ACCESS_DESIGNATIONS = new Set([
   "team leader",
   "shift incharge",
   "shift operation manager",
+  "project coordinator",
+  "boss",
 ]);
 
 const ADMIN_LOGIN_DESIGNATIONS = new Set([
   "assistant production manager",
   "shift operation manager",
+  "project coordinator",
+  "boss",
 ]);
 
 export function normalizeEmployeeText(value: string): string {
@@ -195,6 +204,58 @@ export function isDesignerDesignation(designation: string): boolean {
 
 export function isQcDesignation(designation: string): boolean {
   return normalizeEmployeeText(designation) === "qc";
+}
+
+/** Sort order for shift roster columns: Incharge → Team Leader → QC → Designers → other */
+export function getRosterColumnSortRank(designation: string): number {
+  const normalized = normalizeEmployeeText(designation);
+  if (normalized === "shift incharge") return 0;
+  if (normalized === "team leader") return 1;
+  if (normalized === "qc") return 2;
+  if (isDesignerDesignation(designation)) return 3;
+  return 4;
+}
+
+export type RosterDesignationBucket =
+  | "shift_incharge"
+  | "team_leader"
+  | "qc"
+  | "designer"
+  | "other";
+
+export const ROSTER_SECTION_LABELS: Record<RosterDesignationBucket, string> = {
+  shift_incharge: "Shift Incharge",
+  team_leader: "Team Leader",
+  qc: "QC",
+  designer: "Designer",
+  other: "Other",
+};
+
+export const ROSTER_SECTION_ORDER: RosterDesignationBucket[] = [
+  "shift_incharge",
+  "team_leader",
+  "qc",
+  "designer",
+  "other",
+];
+
+export function getRosterDesignationBucket(designation: string): RosterDesignationBucket {
+  const rank = getRosterColumnSortRank(designation);
+  if (rank === 0) return "shift_incharge";
+  if (rank === 1) return "team_leader";
+  if (rank === 2) return "qc";
+  if (rank === 3) return "designer";
+  return "other";
+}
+
+export function compareRosterColumnEmployees(
+  a: { employeeId: string; designation?: string | null },
+  b: { employeeId: string; designation?: string | null }
+): number {
+  const rankDiff =
+    getRosterColumnSortRank(a.designation ?? "") - getRosterColumnSortRank(b.designation ?? "");
+  if (rankDiff !== 0) return rankDiff;
+  return Number(a.employeeId) - Number(b.employeeId);
 }
 
 export function isSpecialAccessDesignation(designation: string): boolean {

@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { Loader2 } from "lucide-react";
+import { Loader2, Star } from "lucide-react";
 
 export function PageHeader({
   title,
@@ -135,4 +135,62 @@ export function SuccessAlert({ message }: { message: string }) {
 
 export function Spinner({ className }: { className?: string }) {
   return <Loader2 className={cn("w-5 h-5 animate-spin text-primary", className)} />;
+}
+
+export function PriorityToggle({
+  checked,
+  onChange,
+  disabled = false,
+  label = "Priority",
+  size = "default",
+  className,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  label?: string;
+  size?: "default" | "sm";
+  className?: string;
+}) {
+  const compact = size === "sm";
+
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        "inline-flex items-center rounded-lg border font-medium transition-colors",
+        compact ? "gap-2 px-2 py-1 text-xs" : "gap-3 px-3 py-2 text-sm",
+        checked
+          ? "border-warning/40 bg-warning-muted text-warning"
+          : "border-border/60 bg-card text-muted-foreground hover:border-border hover:text-foreground",
+        disabled && "opacity-60 cursor-not-allowed hover:text-muted-foreground hover:border-border/60",
+        className
+      )}
+    >
+      <span
+        className={cn(
+          "relative inline-flex shrink-0 rounded-full transition-colors",
+          compact ? "h-4 w-7" : "h-5 w-9",
+          checked ? "bg-warning" : "bg-border"
+        )}
+      >
+        <span
+          className={cn(
+            "absolute top-0.5 left-0.5 rounded-full bg-white shadow-sm transition-transform",
+            compact ? "h-3 w-3" : "h-4 w-4",
+            checked && (compact ? "translate-x-3" : "translate-x-4")
+          )}
+        />
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <Star className={cn(compact ? "h-3 w-3" : "h-3.5 w-3.5", checked ? "fill-current" : "opacity-50")} />
+        {label}
+      </span>
+    </button>
+  );
 }

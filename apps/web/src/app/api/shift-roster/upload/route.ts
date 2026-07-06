@@ -1,0 +1,36 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireSession } from "@/lib/auth";
+import { prisma } from "@/lib/db";
+import { importWeeklyShiftRoster } from "@/lib/weekly-shift-roster-import";
+import { publishEvent } from "@/lib/realtime";
+
+export async function POST(req: NextRequest) {
+  try {
+    await requireSession(["shift_incharge", "admin"]);
+
+    const formData = await req.formData();
+    const file = formData.get("file");
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: "CSV file is required" }, { status: 400 });
+    }
+
+    const roleParam = (formData.get("role") as string | null) ?? "next";
+    if (roleParam !== "next" && roleParam !== "active") {
+      return NextResponse.json({ error: "role must be active or next" }, { status: 400 });
+    }
+
+    const csv = await file.text();
+    const result = await importWeeklyShiftRoster(prisma, csv, {
+      role: roleParam,
+      sourceFileName: file.name,
+    });
+
+    publishEvent("shift_roster_updated", result);
+
+    return NextResponse.json({ ok: true, ...result });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Error";
+    if (msg === "UNAUTHORIZED") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}

@@ -4,6 +4,7 @@ import fs from "fs/promises";
 import path from "path";
 import {
   EMPLOYEE_SEED_DATA,
+  LOGIN_ADMIN_EMPLOYEES,
   getLoginRoleForDesignation,
   parseEmployeeCsv,
 } from "../src/lib/employee-directory";
@@ -13,16 +14,41 @@ import {
   upsertClientCategoryTargetTimes,
 } from "../src/lib/client-target-times";
 import { syncClientsFromExistingData } from "../src/lib/clients";
+import { importWeeklyShiftRoster } from "../src/lib/weekly-shift-roster-import";
 
 const prisma = new PrismaClient();
+
+async function seedWeeklyShiftRoster() {
+  const csvPath = path.join(process.cwd(), "prisma", "data", "shift-details-week-28-2026.csv");
+  try {
+    const csv = await fs.readFile(csvPath, "utf8");
+    const result = await importWeeklyShiftRoster(prisma, csv, {
+      role: "active",
+      sourceFileName: "shift-details-week-28-2026.csv",
+    });
+    return result;
+  } catch (error) {
+    console.warn("Weekly shift roster seed skipped:", error);
+    return null;
+  }
+}
 
 async function loadEmployeeSeedData() {
   const csvPath = path.join(process.cwd(), "prisma", "data", "production-department-employees.csv");
   try {
     const csv = await fs.readFile(csvPath, "utf8");
-    return parseEmployeeCsv(csv);
+    const fromCsv = parseEmployeeCsv(csv);
+    const byId = new Map(fromCsv.map((employee) => [employee.employeeId, employee]));
+    for (const employee of LOGIN_ADMIN_EMPLOYEES) {
+      byId.set(employee.employeeId, employee);
+    }
+    return [...byId.values()];
   } catch {
-    return EMPLOYEE_SEED_DATA;
+    const byId = new Map(EMPLOYEE_SEED_DATA.map((employee) => [employee.employeeId, employee]));
+    for (const employee of LOGIN_ADMIN_EMPLOYEES) {
+      byId.set(employee.employeeId, employee);
+    }
+    return [...byId.values()];
   }
 }
 
@@ -87,9 +113,12 @@ async function main() {
   const targetTimeRows = parseTargetTimesCsv(targetTimesCsv);
   const targetTimeCount = await upsertClientCategoryTargetTimes(prisma, targetTimeRows);
   const syncedClients = await syncClientsFromExistingData(prisma);
+  const roster = await seedWeeklyShiftRoster();
 
   console.log(
-    `Seed complete: shifts, ${users.length} real users, ${compatibilityUsers.length} compatibility users, ${employees.length} employees, ${targetTimeCount} target time rules, ${syncedClients} clients (password: password)`
+    `Seed complete: shifts, ${users.length} real users, ${compatibilityUsers.length} compatibility users, ${employees.length} employees, ${targetTimeCount} target time rules, ${syncedClients} clients${
+      roster ? `, roster ${roster.weekLabel} (${roster.employeeCount} employees)` : ""
+    } (password: password)`
   );
 }
 

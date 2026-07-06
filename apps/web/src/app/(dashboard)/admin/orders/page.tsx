@@ -7,14 +7,13 @@ import {
   EmptyState,
   LoadingState,
   PageHeader,
-  PerformanceArrow,
+  PathWithCopy,
   ProgressBar,
   StatusBadge,
   WorkflowStatusBadge,
   useRealtime,
 } from "@/components/ui";
-import { formatDuration } from "@/lib/utils";
-import { cn } from "@/lib/utils";
+import { formatDuration, formatMinutes, cn } from "@/lib/utils";
 
 interface OrderListItem {
   id: string;
@@ -52,6 +51,23 @@ interface FileRevertLog {
   reviewed: boolean;
 }
 
+interface TimeReportFile {
+  workflowItemId: string;
+  allocatedProductionMinutes: number | null;
+  allocatedQc1Minutes: number | null;
+  allocatedQc2Minutes: number | null;
+  totalActualMinutes: number | null;
+  targetTotalMinutes: number | null;
+  gapTotalMinutes: number | null;
+}
+
+interface OrderTimeReport {
+  target: { productionMinutesPerImage: number; qcMinutesPerImage: number; targetMinutesPerImage: number } | null;
+  qc2MinutesPerFile: number | null;
+  files: TimeReportFile[];
+  summary: { averageActualMinutes: number | null; averageGapMinutes: number | null };
+}
+
 interface OrderDetail {
   order: OrderListItem & { folderPath: string; fileFlags?: FileFlag[] };
   workflowItems: WorkflowItem[];
@@ -65,6 +81,7 @@ export default function AdminOrdersPage() {
   const [orders, setOrders] = useState<OrderListItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const [timeReport, setTimeReport] = useState<OrderTimeReport | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadOrders = useCallback(async () => {
@@ -75,9 +92,14 @@ export default function AdminOrdersPage() {
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
-    const res = await fetch(`/api/orders/${id}`);
-    const data = await res.json();
+    const [detailRes, timeRes] = await Promise.all([
+      fetch(`/api/orders/${id}`),
+      fetch(`/api/analytics/time-tracking?orderId=${encodeURIComponent(id)}`),
+    ]);
+    const data = await detailRes.json();
+    const timeData = await timeRes.json();
     setDetail(data);
+    setTimeReport(timeRes.ok ? (timeData.report ?? null) : null);
     setSelectedId(id);
   }, []);
 
@@ -147,7 +169,7 @@ export default function AdminOrdersPage() {
             <Card className="space-y-5">
               <div>
                 <h2 className="text-xl font-semibold tracking-tight">{detail.order.folderName}</h2>
-                <p className="text-xs font-mono text-muted-foreground mt-1">{detail.order.folderPath}</p>
+                <PathWithCopy path={detail.order.folderPath} className="mt-1" />
                 <div className="mt-4">
                   <div className="flex justify-between text-sm mb-2">
                     <span className="text-muted">Progress</span>
@@ -157,6 +179,29 @@ export default function AdminOrdersPage() {
                   </div>
                   <ProgressBar value={detail.progress} />
                 </div>
+                {timeReport?.target && (
+                  <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+                    <div className="rounded-lg border border-border/60 p-2">
+                      <span className="text-muted-foreground">Client target</span>
+                      <div className="font-medium tabular-nums">
+                        {formatMinutes(timeReport.target.targetMinutesPerImage)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border/60 p-2">
+                      <span className="text-muted-foreground">Avg gap</span>
+                      <div
+                        className={cn(
+                          "font-medium tabular-nums",
+                          (timeReport.summary.averageGapMinutes ?? 0) > 0.01 ? "text-danger" : "text-foreground"
+                        )}
+                      >
+                        {timeReport.summary.averageGapMinutes != null
+                          ? `${timeReport.summary.averageGapMinutes > 0 ? "+" : ""}${timeReport.summary.averageGapMinutes.toFixed(2)} min`
+                          : "—"}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {revertLogs.length > 0 && (
@@ -227,33 +272,46 @@ export default function AdminOrdersPage() {
                       <th>File</th>
                       <th>Status</th>
                       <th>Designer</th>
-                      <th>QC</th>
-                      <th>Edit</th>
-                      <th>QC time</th>
+                      <th>Prod</th>
+                      <th>QC1</th>
+                      <th>QC2</th>
+                      <th>Total</th>
+                      <th>Gap</th>
                     </tr>
                   </thead>
                   <tbody>
                     {detail.workflowItems.map((item) => {
-                      const avg = detail.order.avgEditMinutes;
-                      const inProgMin = (item.editDurationSeconds ?? 0) / 60;
-                      const arrow =
-                        inProgMin < avg - 0.5 ? "up" : inProgMin > avg + 0.5 ? "down" : "neutral";
+                      const timing = timeReport?.files.find((file) => file.workflowItemId === item.id);
+                      const gap = timing?.gapTotalMinutes ?? null;
                       return (
                         <tr key={item.id}>
                           <td className="font-mono">{item.rawFileName}</td>
                           <td><WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} /></td>
                           <td>{item.designerName ?? "—"}</td>
-                          <td>{item.qcName ?? "—"}</td>
-                          <td>
-                            {formatDuration(item.editDurationSeconds)}
-                            {item.editDurationSeconds != null && (
-                              <PerformanceArrow
-                                arrow={arrow}
-                                emphasize={item.status !== "error_file_name"}
-                              />
-                            )}
+                          <td className="tabular-nums text-xs">
+                            {timing?.allocatedProductionMinutes != null
+                              ? formatMinutes(timing.allocatedProductionMinutes)
+                              : formatDuration(item.editDurationSeconds)}
                           </td>
-                          <td>{formatDuration(item.qcDurationSeconds)}</td>
+                          <td className="tabular-nums text-xs">
+                            {timing?.allocatedQc1Minutes != null
+                              ? formatMinutes(timing.allocatedQc1Minutes)
+                              : formatDuration(item.qcDurationSeconds)}
+                          </td>
+                          <td className="tabular-nums text-xs">
+                            {timing?.allocatedQc2Minutes != null ? formatMinutes(timing.allocatedQc2Minutes) : "—"}
+                          </td>
+                          <td className="tabular-nums text-xs font-medium">
+                            {timing?.totalActualMinutes != null ? formatMinutes(timing.totalActualMinutes) : "—"}
+                          </td>
+                          <td
+                            className={cn(
+                              "tabular-nums text-xs font-medium",
+                              (gap ?? 0) > 0.01 ? "text-danger" : (gap ?? 0) < -0.01 ? "text-success" : ""
+                            )}
+                          >
+                            {gap != null ? `${gap > 0 ? "+" : ""}${gap.toFixed(2)} min` : "—"}
+                          </td>
                         </tr>
                       );
                     })}

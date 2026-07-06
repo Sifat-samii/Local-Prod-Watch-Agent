@@ -56,6 +56,15 @@ model WeeklyShiftAssignment {
   @@map("weekly_shift_assignments")
 }
 
+model ShiftRosterConfig {
+  id              String   @id @default("default")
+  activeWeekLabel String?
+  nextWeekLabel   String?
+  updatedAt       DateTime @updatedAt
+
+  @@map("shift_roster_config")
+}
+
 model MainOrder {
   id                 String   @id @default(cuid())
   mainFolderName     String
@@ -347,6 +356,55 @@ model HourlyPerformance {
 
   @@unique([shiftId, designerName, hourStart])
   @@index([shiftId, hourStart])
+}
+
+model OvertimeSession {
+  id                     String   @id @default(cuid())
+  employeeId             String
+  employeeName           String
+  workDate               String
+  scheduledShiftId       String?
+  scheduledStartAt       DateTime
+  scheduledEndAt         DateTime
+  overtimeStartedAt      DateTime
+  overtimeEndedAt        DateTime?
+  status                 String   @default("active")
+  startMode              String   @default("auto")
+  totalProductionSeconds Int      @default(0)
+  totalQcSeconds         Int      @default(0)
+  totalOvertimeSeconds   Int      @default(0)
+  approvedById           String?
+  approvedAt             DateTime?
+  notes                  String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  activities OvertimeActivity[]
+
+  @@index([employeeId, workDate])
+  @@index([status])
+  @@index([workDate])
+  @@map("overtime_sessions")
+}
+
+model OvertimeActivity {
+  id                String          @id @default(cuid())
+  overtimeSessionId String
+  overtimeSession   OvertimeSession @relation(fields: [overtimeSessionId], references: [id], onDelete: Cascade)
+  workflowItemId    String?
+  orderId           String
+  mainOrderId       String?
+  activityType      String
+  startedAt         DateTime
+  endedAt           DateTime?
+  durationSeconds   Int             @default(0)
+  fileName          String?
+  orderFolderName   String?
+  isLive            Boolean         @default(false)
+
+  @@index([overtimeSessionId])
+  @@index([orderId])
+  @@map("overtime_activities")
 }
 
 model AgentWatch {

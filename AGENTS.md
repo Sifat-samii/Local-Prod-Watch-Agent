@@ -38,6 +38,8 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Employee assignment rules | `apps/web/src/lib/employee-directory.ts` |
 | Weekly shift selector labels | `apps/web/src/lib/weekly-shift-roster.ts` |
 | Hourly performance | `apps/web/src/lib/performance.ts`, `apps/web/src/lib/analytics.ts` |
+| Shift dashboard | `apps/web/src/lib/shift-dashboard.ts`, `apps/web/src/app/api/shift-dashboard/route.ts` |
+| Overtime tracking | `apps/web/src/lib/overtime-tracking.ts`, `apps/web/src/lib/shift-window.ts` |
 | Watch agent | `apps/watch-agent/src/index.ts` |
 | Event ingest API | `apps/web/src/app/api/events/ingest/route.ts` |
 | Orders API | `apps/web/src/app/api/orders/route.ts` |
@@ -49,8 +51,8 @@ packages/shared-types/ Shared enums and AgentEventPayload
 
 | Role | Routes |
 |------|--------|
-| shift_incharge | `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/clients`, `/shift-incharge/shift`, `/shift-incharge/hourly` |
-| admin | `/admin/orders`, `/admin/clients`, `/admin/employees`, `/admin/shifts` |
+| shift_incharge | `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/shift-dashboard`, `/shift-incharge/hourly` |
+| admin | `/admin/orders`, `/admin/clients`, `/admin/time-tracking`, `/admin/shift-dashboard`, `/admin/employees`, `/admin/shifts` |
 
 `/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`.
 

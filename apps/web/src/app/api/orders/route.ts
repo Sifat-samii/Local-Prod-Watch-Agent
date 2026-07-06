@@ -73,6 +73,7 @@ const workflowItemSelect = {
 };
 
 const categoryOrderInclude = {
+  shift: { select: { id: true, name: true } },
   assignedDesigners: true,
   assignedQcs: true,
   workflowItems: {

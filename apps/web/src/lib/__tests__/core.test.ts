@@ -25,6 +25,12 @@ import {
   isCategoryFinalQcComplete,
 } from "@/lib/order-progress";
 import {
+  getShiftWindow,
+  getPreviousShiftWindow,
+  overtimeSecondsAfterScheduledEnd,
+  overlapSeconds,
+} from "@/lib/shift-window";
+import {
   deleteDesignerFolder,
   deleteQcFolder,
   ensureDesignerFolders,
@@ -49,6 +55,33 @@ import {
 } from "@/lib/employee-directory";
 import { normalizeTargetKey, parseTargetTimesCsv, resolveCategoryTimings } from "@/lib/client-target-times";
 import { validateCreateClientInput } from "@/lib/clients";
+import {
+  buildCategoryTimeReport,
+  computeBatchAverageMinutes,
+  computeQc2MinutesPerFile,
+  productionBatchKey,
+} from "@/lib/time-tracking";
+import {
+  computeIssueSummary,
+  computeStatusCounts,
+} from "@/lib/order-overview";
+import {
+  parseRosterCsv,
+  parseWeekMetaFromCsv,
+  buildRosterGridRows,
+  buildShiftColumnCells,
+  buildShiftColumnSections,
+  shiftCodeFromHour,
+} from "@/lib/weekly-shift-roster-import";
+import {
+  buildWorkflowItemTimeline,
+  resolveWorkflowItemCurrentPath,
+} from "@/lib/workflow-item-timeline";
+import {
+  buildHourlySeries,
+  getShiftWindowForWorkDate,
+  itemTouchesWindow,
+} from "@/lib/performance-report";
 
 describe("folder-utils", () => {
   it("parses designer folder", () => {
@@ -152,6 +185,8 @@ describe("employee-directory", () => {
   it("maps only production managers and shift incharges to login roles", () => {
     expect(getLoginRoleForDesignation("Assistant Production Manager")).toBe("admin");
     expect(getLoginRoleForDesignation("Shift Operation Manager")).toBe("admin");
+    expect(getLoginRoleForDesignation("Project Coordinator")).toBe("admin");
+    expect(getLoginRoleForDesignation("Boss")).toBe("admin");
     expect(getLoginRoleForDesignation("Shift Incharge")).toBe("shift_incharge");
     expect(getLoginRoleForDesignation("Graphic Designer")).toBeNull();
     expect(getLoginRoleForDesignation("QC")).toBeNull();
@@ -260,6 +295,120 @@ describe("category timing validation", () => {
 
   it("requires client name on create", () => {
     expect(() => validateCreateClientInput({ name: "  " })).toThrow("Client name is required");
+  });
+});
+
+describe("time tracking batches and variance", () => {
+  it("computes production batch average from individual file durations", () => {
+    const needQcAt = new Date("2026-01-01T23:20:00.000Z");
+    const items = [
+      { editDurationSeconds: 18 * 60, designerName: "test_designer_ID", needQcAt },
+      { editDurationSeconds: 14 * 60, designerName: "test_designer_ID", needQcAt },
+      { editDurationSeconds: 13 * 60, designerName: "test_designer_ID", needQcAt },
+      { editDurationSeconds: 13 * 60, designerName: "test_designer_ID", needQcAt },
+      { editDurationSeconds: 11 * 60, designerName: "test_designer_ID", needQcAt },
+      { editDurationSeconds: 9 * 60, designerName: "test_designer_ID", needQcAt },
+    ].map((row, index) => ({
+      id: `f${index + 1}`,
+      baseName: `test_image_${index + 1}`,
+      rawFileName: `test_image_${index + 1}.tif`,
+      qcName: null,
+      qcDurationSeconds: null,
+      completedAt: null,
+      finalQcAt: null,
+      durationInferred: false,
+      status: "need_qc",
+      hasFinalQc: false,
+      ...row,
+    }));
+
+    const batches = computeBatchAverageMinutes(
+      items,
+      (item) => productionBatchKey(item.designerName, item.needQcAt),
+      (item) => item.editDurationSeconds
+    );
+
+    const key = productionBatchKey("test_designer_ID", needQcAt)!;
+    expect(batches.get(key)?.batchSize).toBe(6);
+    expect(batches.get(key)?.averageMinutes).toBe(13);
+  });
+
+  it("computes QC2 minutes per file from main-order ready window", () => {
+    const finalQcAt = new Date("2026-01-01T22:00:00.000Z");
+    const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
+    const items = Array.from({ length: 120 }, (_, index) => ({
+      status: "completed",
+      hasFinalQc: true,
+      finalQcAt,
+      id: `f${index}`,
+    }));
+
+    const qc2 = computeQc2MinutesPerFile({
+      items,
+      totalImageCount: 120,
+      readyToUploadAt,
+    });
+
+    expect(qc2.minutesPerFile).toBe(1.25);
+  });
+
+  it("builds file variance using batch averages and client target", () => {
+    const needQcAt = new Date("2026-01-01T23:20:00.000Z");
+    const completedAt = new Date("2026-01-02T00:10:00.000Z");
+    const report = buildCategoryTimeReport({
+      orderId: "order-1",
+      folderName: "Order A - Retouch",
+      imageCategory: "Retouch",
+      totalImageCount: 120,
+      target: {
+        productionMinutesPerImage: 11,
+        qcMinutesPerImage: 4,
+        targetMinutesPerImage: 15,
+      },
+      qc2MinutesPerFile: 1.25,
+      qc2WindowStart: new Date("2026-01-01T22:00:00.000Z"),
+      qc2WindowEnd: new Date("2026-01-02T00:30:00.000Z"),
+      items: [
+        {
+          id: "img2",
+          baseName: "test_image_2",
+          rawFileName: "test_image_2.tif",
+          designerName: "test_designer_ID",
+          qcName: "test_qc_ID",
+          editDurationSeconds: 14 * 60,
+          qcDurationSeconds: 2 * 60,
+          needQcAt,
+          completedAt,
+          finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
+          durationInferred: false,
+          status: "completed",
+          hasFinalQc: true,
+        },
+        {
+          id: "img2b",
+          baseName: "test_image_2b",
+          rawFileName: "test_image_2b.tif",
+          designerName: "other_designer",
+          qcName: "test_qc_ID",
+          editDurationSeconds: 12 * 60,
+          qcDurationSeconds: 3 * 60,
+          needQcAt: new Date("2026-01-01T23:00:00.000Z"),
+          completedAt,
+          finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
+          durationInferred: false,
+          status: "completed",
+          hasFinalQc: true,
+        },
+      ],
+    });
+
+    const img2 = report.files.find((file) => file.workflowItemId === "img2");
+    expect(img2?.allocatedProductionMinutes).toBe(14);
+    expect(img2?.allocatedQc1Minutes).toBe(2.5);
+    expect(img2?.totalActualMinutes).toBe(17.75);
+    expect(img2?.gapTotalMinutes).toBe(2.75);
+    expect(report.summary.averageProductionMinutes).toBe(13);
+    expect(report.summary.averageActualMinutes).toBe(16.75);
   });
 });
 
@@ -496,6 +645,284 @@ describe("order progress", () => {
         { status: "completed", hasFinalQc: true },
       ])
     ).toBe(true);
+  });
+});
+
+describe("shift window and overtime split", () => {
+  it("computes morning shift window on same calendar day", () => {
+    const now = new Date(2026, 6, 6, 10, 30, 0);
+    const window = getShiftWindow(now, { id: "a", name: "Morning", startHour: 7, endHour: 15 });
+    expect(window.windowStart.getHours()).toBe(7);
+    expect(window.windowEnd.getHours()).toBe(15);
+    expect(window.workDate).toBe("2026-07-06");
+  });
+
+  it("splits production segment at scheduled end for OT seconds only", () => {
+    const segmentStart = new Date(2026, 6, 6, 14, 0, 0);
+    const segmentEnd = new Date(2026, 6, 6, 15, 30, 0);
+    const scheduledEnd = new Date(2026, 6, 6, 15, 0, 0);
+    expect(overtimeSecondsAfterScheduledEnd(segmentStart, segmentEnd, scheduledEnd)).toBe(30 * 60);
+    expect(overtimeSecondsAfterScheduledEnd(segmentStart, scheduledEnd, scheduledEnd)).toBe(0);
+  });
+
+  it("overlapSeconds returns zero when ranges do not intersect", () => {
+    const a = new Date(2026, 6, 6, 7, 0, 0);
+    const b = new Date(2026, 6, 6, 8, 0, 0);
+    const c = new Date(2026, 6, 6, 9, 0, 0);
+    const d = new Date(2026, 6, 6, 10, 0, 0);
+    expect(overlapSeconds(a, b, c, d)).toBe(0);
+    expect(overlapSeconds(a, d, b, c)).toBe(3600);
+  });
+
+  it("getPreviousShiftWindow ends where current window starts", () => {
+    const now = new Date(2026, 6, 6, 10, 0, 0);
+    const current = getShiftWindow(now, { id: "a", name: "Morning", startHour: 7, endHour: 15 });
+    const previous = getPreviousShiftWindow(current, [
+      { id: "a", name: "Morning", startHour: 7, endHour: 15 },
+      { id: "b", name: "Night", startHour: 23, endHour: 7 },
+    ]);
+    expect(previous.windowEnd.getTime()).toBeLessThanOrEqual(current.windowStart.getTime() + 1000);
+  });
+});
+
+describe("weekly-shift-roster-import", () => {
+  const sampleHeader = "Week 28_2026 (06 July 2026 to 10 July 2026),,,,,\n";
+  const sampleRows =
+    "Shift - A,Shift - B,Shift - C\nName,ID No,Name,ID No,Name,ID No\nMd. Mizanur Rahman Riyad,1032,Raju Ahmed,1028,Sakil Khan,1003\n";
+
+  it("parses week metadata from CSV header", () => {
+    const meta = parseWeekMetaFromCsv(sampleHeader + sampleRows);
+    expect(meta.weekLabel).toBe("28_2026");
+    expect(meta.weekDates).toEqual([
+      "2026-07-06",
+      "2026-07-07",
+      "2026-07-08",
+      "2026-07-09",
+      "2026-07-10",
+    ]);
+  });
+
+  it("parses employees from shift columns", () => {
+    const roster = parseRosterCsv(sampleHeader + sampleRows);
+    expect(roster).toHaveLength(3);
+    expect(roster.find((e) => e.employeeId === "1032")?.shiftCode).toBe("A");
+    expect(roster.find((e) => e.employeeId === "1028")?.shiftCode).toBe("B");
+    expect(roster.find((e) => e.employeeId === "1003")?.shiftCode).toBe("C");
+  });
+
+  it("maps wall-clock hour to shift code", () => {
+    expect(shiftCodeFromHour(8)).toBe("A");
+    expect(shiftCodeFromHour(16)).toBe("B");
+    expect(shiftCodeFromHour(23)).toBe("C");
+  });
+
+  it("builds aligned roster grid rows across shifts", () => {
+    const byShift = {
+      A: buildShiftColumnCells([
+        { employeeId: "1001", employeeName: "Alice", sourceNote: null, designation: "Graphic Designer" },
+      ]),
+      B: buildShiftColumnCells([
+        { employeeId: "2001", employeeName: "Bob", sourceNote: "Shift change note", designation: "QC" },
+      ]),
+      C: buildShiftColumnCells([]),
+    };
+    const rows = buildRosterGridRows(byShift);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.[0]).toEqual({ kind: "employee", name: "Alice", employeeId: "1001" });
+    expect(rows[0]?.[1]).toEqual({ kind: "note", text: "Shift change note" });
+    expect(rows[1]?.[1]).toEqual({ kind: "employee", name: "Bob", employeeId: "2001" });
+  });
+
+  it("sorts roster column by incharge, team leader, qc, then designers", () => {
+    const cells = buildShiftColumnCells([
+      { employeeId: "1004", employeeName: "Designer", sourceNote: null, designation: "Graphic Designer" },
+      { employeeId: "1003", employeeName: "QC User", sourceNote: null, designation: "QC" },
+      { employeeId: "1002", employeeName: "Leader", sourceNote: null, designation: "Team Leader" },
+      { employeeId: "1001", employeeName: "Incharge", sourceNote: null, designation: "Shift Incharge" },
+    ]);
+    expect(cells.map((c) => (c.kind === "employee" ? c.employeeId : null))).toEqual([
+      "1001",
+      "1002",
+      "1003",
+      "1004",
+    ]);
+  });
+
+  it("groups roster employees into designation sections with counts", () => {
+    const sections = buildShiftColumnSections([
+      { employeeId: "1004", employeeName: "Designer", sourceNote: null, designation: "Graphic Designer" },
+      { employeeId: "1003", employeeName: "QC User", sourceNote: null, designation: "QC" },
+      { employeeId: "1002", employeeName: "Leader", sourceNote: null, designation: "Team Leader" },
+      { employeeId: "1001", employeeName: "Incharge", sourceNote: null, designation: "Shift Incharge" },
+    ]);
+    expect(sections.map((s) => [s.label, s.count])).toEqual([
+      ["Shift Incharge", 1],
+      ["Team Leader", 1],
+      ["QC", 1],
+      ["Designer", 1],
+    ]);
+  });
+});
+
+describe("workflow-item-timeline", () => {
+  const baseInput = {
+    id: "item-1",
+    baseName: "photo",
+    rawFileName: "photo.jpg",
+    rawRelativePath: "photo.jpg",
+    status: "in_progress",
+    hasFinalQc: false,
+    finalQcAt: null,
+    finalQcFileName: null,
+    claimedAt: null,
+    inProgressAt: new Date("2026-07-06T08:00:00.000Z"),
+    needQcAt: null,
+    inQcAt: null,
+    qcInProgressAt: null,
+    completedAt: null,
+    wrongFolderAt: null,
+    order: {
+      folderPath: "D:\\Orders\\CategoryA",
+      finalDonePath: null,
+      registeredAt: new Date("2026-07-06T07:00:00.000Z"),
+    },
+    fileEvents: [
+      {
+        eventType: "in_progress",
+        filePath: "D:\\Orders\\CategoryA\\Designer_1001\\photo.jpg",
+        fromPath: null,
+        toPath: null,
+        occurredAt: new Date("2026-07-06T08:00:00.000Z"),
+      },
+    ],
+    fileInstances: [
+      {
+        relativePath: "Designer_1001/photo.jpg",
+        folderType: "designer",
+        detectedAt: new Date("2026-07-06T08:00:00.000Z"),
+      },
+    ],
+    revertLogs: [],
+    correctionLogs: [],
+  };
+
+  it("resolves current path from latest file event", () => {
+    const resolved = resolveWorkflowItemCurrentPath({
+      orderFolderPath: baseInput.order.folderPath,
+      finalDonePath: null,
+      rawRelativePath: baseInput.rawRelativePath,
+      rawFileName: baseInput.rawFileName,
+      hasFinalQc: false,
+      finalQcFileName: null,
+      fileInstances: baseInput.fileInstances,
+      fileEvents: baseInput.fileEvents,
+    });
+    expect(resolved.fullPath).toBe("D:\\Orders\\CategoryA\\Designer_1001\\photo.jpg");
+  });
+
+  it("builds chronological timeline with events and snapshots", () => {
+    const timeline = buildWorkflowItemTimeline(baseInput);
+    expect(timeline.currentPath).toContain("Designer_1001");
+    expect(timeline.timeline.some((e) => e.state === "In progress")).toBe(true);
+    expect(timeline.timeline[0]?.state).toBe("Registered");
+  });
+});
+
+describe("order-overview", () => {
+  it("computes status counts with final_qc bucket", () => {
+    const counts = computeStatusCounts([
+      { id: "1", status: "in_progress", hasFinalQc: false, rawFileName: "a", designerName: null, qcName: null },
+      { id: "2", status: "completed", hasFinalQc: true, rawFileName: "b", designerName: null, qcName: null },
+    ]);
+    expect(counts.in_progress).toBe(1);
+    expect(counts.final_qc).toBe(1);
+  });
+
+  it("summarizes file issues and unreclaimed reverts", () => {
+    const issues = computeIssueSummary(
+      [
+        {
+          id: "1",
+          status: "need_qc",
+          hasWrongFolderStatus: true,
+          rawFileName: "a",
+          designerName: null,
+          qcName: null,
+          fileFlags: [{ flagType: "qc_revert" }],
+        },
+      ],
+      [{ reclaimedAt: null }, { reclaimedAt: new Date() }]
+    );
+    expect(issues.wrongFolder).toBe(1);
+    expect(issues.qcRevert).toBe(1);
+    expect(issues.unreclaimedReverts).toBe(1);
+    expect(issues.total).toBe(3);
+  });
+});
+
+describe("performance report helpers", () => {
+  const morningShift = { id: "morning", name: "Morning", startHour: 7, endHour: 15 };
+
+  it("builds shift window for explicit work date", () => {
+    const window = getShiftWindowForWorkDate(morningShift, "2026-07-06");
+    expect(window.workDate).toBe("2026-07-06");
+    expect(window.windowStart.getHours()).toBe(7);
+    expect(window.windowEnd.getHours()).toBe(15);
+  });
+
+  it("detects workflow item overlap with shift window", () => {
+    const window = getShiftWindowForWorkDate(morningShift, "2026-07-06");
+    const now = new Date("2026-07-06T12:00:00");
+
+    expect(
+      itemTouchesWindow(
+        {
+          inProgressAt: new Date("2026-07-06T08:00:00"),
+          needQcAt: new Date("2026-07-06T09:00:00"),
+          qcInProgressAt: null,
+          completedAt: null,
+          finalQcAt: null,
+        },
+        window,
+        now
+      )
+    ).toBe(true);
+
+    expect(
+      itemTouchesWindow(
+        {
+          inProgressAt: new Date("2026-07-05T08:00:00"),
+          needQcAt: new Date("2026-07-05T09:00:00"),
+          qcInProgressAt: null,
+          completedAt: null,
+          finalQcAt: null,
+        },
+        window,
+        now
+      )
+    ).toBe(false);
+  });
+
+  it("aggregates hourly throughput buckets", () => {
+    const window = getShiftWindowForWorkDate(morningShift, "2026-07-06");
+    const series = buildHourlySeries(
+      [
+        {
+          inProgressAt: new Date("2026-07-06T08:15:00"),
+          needQcAt: new Date("2026-07-06T09:30:00"),
+          completedAt: new Date("2026-07-06T10:05:00"),
+        },
+      ],
+      window
+    );
+
+    const eight = series.find((bucket) => bucket.label === "08:00");
+    const nine = series.find((bucket) => bucket.label === "09:00");
+    const ten = series.find((bucket) => bucket.label === "10:00");
+
+    expect(eight?.editsStarted).toBe(1);
+    expect(nine?.submittedToQc).toBe(1);
+    expect(ten?.qcCompleted).toBe(1);
   });
 });
 

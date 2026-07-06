@@ -43,7 +43,7 @@ flowchart LR
 | Orders | `/shift-incharge/orders` | Main-order registration, nested Registered Orders panels, category assignment management |
 | Shift Dashboard | `/shift-incharge/shift` | Shift-level operational view |
 | Performance Report | `/shift-incharge/hourly` | Rolling 5-minute employee performance buckets |
-| Clients | `/shift-incharge/clients`, `/admin/clients` | Client registry, category timings (production/QC/average), linked orders |
+| Time Tracking | `/shift-incharge/time-tracking`, `/admin/time-tracking` | Batch-adjusted production/QC1/QC2 variance vs client targets |
 | Admin Orders | `/admin/orders` | Admin order analysis |
 | Admin Employees | `/admin/employees` | Employee performance |
 | Admin Shifts | `/admin/shifts` | Shift overview |
@@ -72,7 +72,8 @@ Final QC is additive: `WorkflowItem.status` stays `completed` and `hasFinalQc: t
 | `folder-utils.ts` | Parses designer/QC/system folders, basenames, extensions |
 | `designer-folders.ts` | Creates system, designer, and QC folders |
 | `client-target-times.ts` | Parses/seeds/matches client-category target editing times |
-| `clients.ts` | Client registry sync, order stats, validation for client/category CRUD |
+| `time-tracking.ts` | Batch production/QC1 averages, QC2 allocation, client target variance |
+| `time-tracking-report.ts` | Loads orders and builds time-tracking reports from workflow timestamps |
 | `employee-directory.ts` | Employee assignment eligibility and formatting |
 | `weekly-shift-assignments.ts` | Looks up current/upcoming DB-backed weekly shift labels for employee selectors |
 | `weekly-shift-roster.ts` | Static fallback helper for weekly shift labels in employee selectors |
@@ -140,7 +141,7 @@ Current master-data sources:
 | `GET/POST /api/clients` | Client list, summary, create |
 | `GET/PATCH /api/clients/[id]` | Client detail, metadata update |
 | `POST /api/clients/[id]/categories` | Add category timing for a client |
-| `PATCH /api/client-target-times/[id]` | Update category production/QC/average timing |
+| `GET /api/analytics/time-tracking` | Main-order or category time variance report |
 | `GET /api/performance/hourly` | Performance report data |
 | `GET /api/sse` | Realtime UI stream |
 

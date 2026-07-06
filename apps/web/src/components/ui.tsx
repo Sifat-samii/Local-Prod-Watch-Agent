@@ -16,7 +16,9 @@ export {
   Button,
   SuccessAlert,
   Spinner,
+  PriorityToggle,
 } from "./ui-primitives";
+export { CopyPathButton, PathWithCopy } from "./copy-path-button";
 
 const REALTIME_EVENT_TYPES = new Set([
   "activity_instant",

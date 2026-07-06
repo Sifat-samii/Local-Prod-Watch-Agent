@@ -9,6 +9,7 @@ import {
   CardTitle,
   EmptyState,
   LoadingState,
+  PathWithCopy,
   WorkflowStatusBadge,
   StatusBadge,
   useRealtime,
@@ -17,6 +18,7 @@ import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { designerKeysMatch } from "@/lib/folder-utils";
 import { computeCategoryQcProgress, formatCategoryStatusLabel, isQcCompletedItem } from "@/lib/order-progress";
+import type { WorkflowItemTimeline } from "@/lib/workflow-item-timeline";
 import { cn } from "@/lib/utils";
 
 interface WorkflowItem {
@@ -116,6 +118,7 @@ interface MainOrder {
   status: string;
   categories: Order[];
   display: MainOrderDisplay;
+  registrationShift?: { id: string | null; name: string | null } | null;
 }
 
 type WorkflowFilters = {
@@ -398,16 +401,18 @@ export default function ProductionPage() {
         </p>
       )}
 
-      <Card className="lw-shell-card w-full !p-0">
-        <CardHeader className="mb-0 border-b border-[var(--lw-border-subtle)] px-5 pb-4 pt-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <CardTitle className="lw-page-title !text-[1.375rem]">Live Workflow</CardTitle>
-            <LiveStatusBadge refreshing={refreshing} />
+      <Card className="lw-shell-card w-full !p-0 overflow-hidden rounded-xl">
+        <CardHeader className="mb-0 border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <CardTitle className="lw-page-title">Live Workflow</CardTitle>
+              <LiveStatusBadge refreshing={refreshing} />
+            </div>
+            <p className="lw-page-subtitle max-w-xl text-left sm:text-right">
+              Updates instantly when folders are created, files enter progress, or files move through QC
+              {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
+            </p>
           </div>
-          <p className="lw-page-subtitle mt-1.5">
-            Updates instantly when folders are created, files enter progress, or files move through QC
-            {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
-          </p>
         </CardHeader>
         {loading ? (
           <LoadingState message="Loading workflow…" />
@@ -415,7 +420,7 @@ export default function ProductionPage() {
           <EmptyState message="No orders registered yet" />
         ) : (
           <>
-            <div className="px-5 pt-4">
+            <div className="px-6 pt-4">
               <WorkflowFilterBar
                 filters={workflowFilters}
                 options={filterOptions}
@@ -426,7 +431,7 @@ export default function ProductionPage() {
                 filtersActive={filtersActive}
               />
             </div>
-            <div className="space-y-5 px-5 pb-5 pt-5">
+            <div className="space-y-5 px-6 pb-6 pt-5">
               {mainOrders.map((mainOrder) => (
                 <LiveMainOrderPanel
                   key={mainOrder.id}
@@ -495,7 +500,7 @@ function WorkflowFilterBar({
 }) {
   return (
     <div className="space-y-3 border-t border-[var(--lw-border-subtle)] pt-4">
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <FilterColumn label="Search">
           <div className="lw-search-wrap">
             <Search className="lw-search-icon" aria-hidden />
@@ -576,6 +581,29 @@ function WorkflowFilterBar({
   );
 }
 
+function mainOrderAssignmentCounts(categories: Order[]) {
+  const designers = new Set<string>();
+  const qcs = new Set<string>();
+  for (const category of categories) {
+    for (const designer of category.assignedDesigners) designers.add(designer.designerName);
+    for (const qc of category.assignedQcs) qcs.add(qc.qcName);
+  }
+  return {
+    orderCount: categories.length,
+    designerCount: designers.size,
+    qcCount: qcs.size,
+  };
+}
+
+function MainOrderStatPill({ value, label }: { value: number; label: string }) {
+  return (
+    <div className="lw-main-stat">
+      <span className="lw-main-stat-value">{value}</span>
+      <span className="lw-main-stat-label">{label}</span>
+    </div>
+  );
+}
+
 function LiveMainOrderPanel({
   mainOrder,
   workflowFilters,
@@ -608,6 +636,7 @@ function LiveMainOrderPanel({
   const activeOrder =
     visibleCategories.find((category) => category.id === activeTabId) ?? visibleCategories[0];
   const activeItems = filterWorkflowItems(activeOrder.workflowItems, workflowFilters);
+  const { orderCount, designerCount, qcCount } = mainOrderAssignmentCounts(mainOrder.categories);
 
   return (
     <div className="lw-main-panel">
@@ -615,30 +644,58 @@ function LiveMainOrderPanel({
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="lw-main-title">{mainOrder.mainFolderName}</div>
-            <div className="lw-meta-mono mt-1">{mainOrder.mainFolderPath}</div>
-            {mainOrder.clientName && (
-              <div className="lw-meta mt-1.5">Client: {mainOrder.clientName}</div>
+            <PathWithCopy
+              path={mainOrder.mainFolderPath}
+              inline
+              className="mt-1"
+              pathClassName="text-[var(--lw-text-muted)]"
+            />
+            {(mainOrder.clientName || mainOrder.registrationShift?.name) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+                {mainOrder.clientName && (
+                  <span className="text-sm font-medium text-[var(--lw-text-secondary)]">
+                    Client: {mainOrder.clientName}
+                  </span>
+                )}
+                {mainOrder.registrationShift?.name && (
+                  <span className="text-sm text-[var(--lw-text-muted)]">
+                    Registered shift:{" "}
+                    <span className="font-medium text-[var(--lw-text-secondary)]">
+                      {mainOrder.registrationShift.name}
+                    </span>
+                  </span>
+                )}
+              </div>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {mainOrder.display.badges.map((badge) => (
-              <StatusBadge key={badge} status={mainOrderBadgeStatus(badge)} />
-            ))}
+          <div className="flex shrink-0 flex-col items-end gap-2">
+            <div className="flex flex-wrap items-stretch justify-end gap-2">
+              <MainOrderStatPill value={orderCount} label={orderCount === 1 ? "Order" : "Orders"} />
+              <MainOrderStatPill
+                value={designerCount}
+                label={designerCount === 1 ? "Designer" : "Designers"}
+              />
+              <MainOrderStatPill value={qcCount} label="QC" />
+            </div>
+            {mainOrder.display.badges.length > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                {mainOrder.display.badges.map((badge) => (
+                  <StatusBadge key={badge} status={mainOrderBadgeStatus(badge)} />
+                ))}
+              </div>
+            )}
           </div>
         </div>
-        <div className="mt-4 space-y-2">
+        <div className="mt-3 space-y-2">
           <div className="flex items-center justify-between">
             <span className="lw-progress-label">Main order progress</span>
             <span className="lw-progress-value">{mainOrder.display.qcProgress}%</span>
           </div>
           <LiveWorkflowProgress value={mainOrder.display.qcProgress} />
-          <div className="lw-meta">
-            {mainOrder.categories.length} category order{mainOrder.categories.length === 1 ? "" : "s"}
-          </div>
         </div>
       </div>
 
-      <div className="flex overflow-x-auto border-b border-[var(--lw-border-subtle)] bg-white">
+      <div className="lw-tabs-bar">
         {visibleCategories.map((category) => {
           const tabProgress =
             category.display?.qcProgress ??
@@ -687,6 +744,7 @@ function LiveOrderWorkflow({
   embedded?: boolean;
 }) {
   const [openLog, setOpenLog] = useState<"revert" | "correction" | null>(null);
+  const [selectedItem, setSelectedItem] = useState<WorkflowItem | null>(null);
   const displayItems = filtersActive ? items : order.workflowItems;
   const progress = computeCategoryQcProgress(order.workflowItems, order.totalImageCount);
   const qcCompletedCount = order.workflowItems.filter(isQcCompletedItem).length;
@@ -717,15 +775,19 @@ function LiveOrderWorkflow({
     : order.status.replace(/_/g, " ");
 
   return (
-    <div className={embedded ? "" : "lw-main-panel"}>
-      <div className={cn("lw-category-header", embedded && "bg-white")}>
+    <div className={embedded ? "lw-order-panel" : "lw-main-panel"}>
+      <div className="lw-category-header">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <div className="lw-category-title">{categoryTitle}</div>
               {order.isPriority && <StatusBadge status="priority" />}
             </div>
-            <div className="lw-meta-mono mt-1">{order.folderPath}</div>
+            <PathWithCopy
+              path={order.folderPath}
+              className="mt-1"
+              pathClassName="text-[var(--lw-text-muted)]"
+            />
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <OrderTargetBadges order={order} />
@@ -749,7 +811,7 @@ function LiveOrderWorkflow({
             {qcCompletedCount}/{order.totalImageCount}
           </span>
         </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2 lw-stat-chip-row">
           {sortedStatuses.map((status) => (
             <span key={status} className="lw-stat-chip">
               <StatusBadge
@@ -801,7 +863,7 @@ function LiveOrderWorkflow({
           )}
         </div>
       </div>
-      <div className="max-h-80 overflow-x-auto overflow-y-auto bg-white">
+      <div className="lw-order-table-wrap max-h-80 overflow-x-auto overflow-y-auto">
         {displayItems.length === 0 ? (
           <p className="px-5 py-8 text-center text-sm text-[var(--lw-text-muted)]">No files in this order</p>
         ) : (
@@ -823,8 +885,13 @@ function LiveOrderWorkflow({
                   : item.designerName ?? "—";
 
               return (
-                <tr key={item.id}>
-                  <td className="max-w-[220px] truncate" title={item.rawFileName}>
+                <tr
+                  key={item.id}
+                  className="lw-row-clickable"
+                  onClick={() => setSelectedItem(item)}
+                  title="View file timeline and location"
+                >
+                  <td className="max-w-[220px] truncate lw-file-cell" title={item.rawFileName}>
                     <div className="flex flex-wrap items-center gap-1">
                       <span>{item.rawFileName}</span>
                       {itemHasFlag(item, "newly_added") && <StatusBadge status="newly_added" />}
@@ -863,7 +930,121 @@ function LiveOrderWorkflow({
       </div>
       {openLog === "revert" && <RevertLogModal order={order} onClose={() => setOpenLog(null)} />}
       {openLog === "correction" && <CorrectionLogModal order={order} onClose={() => setOpenLog(null)} />}
+      {selectedItem && (
+        <FileTimelineModal
+          itemId={selectedItem.id}
+          fileName={selectedItem.rawFileName}
+          status={selectedItem.status}
+          hasFinalQc={selectedItem.hasFinalQc}
+          onClose={() => setSelectedItem(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function FileTimelineModal({
+  itemId,
+  fileName,
+  status,
+  hasFinalQc,
+  onClose,
+}: {
+  itemId: string;
+  fileName: string;
+  status: string;
+  hasFinalQc?: boolean;
+  onClose: () => void;
+}) {
+  const [data, setData] = useState<WorkflowItemTimeline | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    const result = await clientFetchJson<WorkflowItemTimeline>(`/api/workflow-items/${itemId}/timeline`);
+    setLoading(false);
+    if (result.ok) {
+      setData(result.data);
+    } else {
+      setData(null);
+      setError(result.error);
+    }
+  }, [itemId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <LogModal title={`File timeline — ${fileName}`} onClose={onClose}>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <WorkflowStatusBadge status={status} hasFinalQc={hasFinalQc} />
+        {data && (
+          <span className="text-xs text-[var(--lw-text-muted)]">{data.currentStatus}</span>
+        )}
+      </div>
+
+      <div className="mb-5 rounded-lg border border-[var(--lw-border)] bg-[var(--lw-row-base)] p-4">
+        <span className="lw-progress-label mb-2 block">Current location</span>
+        {loading && <p className="text-sm text-[var(--lw-text-muted)]">Loading path…</p>}
+        {!loading && data?.currentPath && (
+          <PathWithCopy
+            path={data.currentPath}
+            multiline
+            pathClassName="text-[var(--lw-text-muted)]"
+          />
+        )}
+        {!loading && !data?.currentPath && (
+          <p className="text-sm text-[var(--lw-text-muted)]">
+            Path unavailable — run reconcile or wait for the next folder event.
+          </p>
+        )}
+      </div>
+
+      {loading && <LoadingState message="Loading timeline…" />}
+      {!loading && error && (
+        <p className="text-sm text-[var(--lw-text-muted)] py-4 text-center">{error}</p>
+      )}
+      {!loading && data && data.timeline.length === 0 && (
+        <p className="text-sm text-[var(--lw-text-muted)] py-4 text-center">No state history recorded yet.</p>
+      )}
+      {!loading && data && data.timeline.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-[var(--lw-border)]">
+          <table className="lw-timeline-table w-full text-sm">
+            <thead>
+              <tr>
+                <th>State</th>
+                <th>Timestamp</th>
+                <th>Path</th>
+                <th>Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.timeline.map((entry, index) => (
+                <tr key={`${entry.occurredAt}-${entry.eventType ?? entry.state}-${index}`}>
+                  <td className="font-medium text-[var(--lw-text)]">{entry.state}</td>
+                  <td className="whitespace-nowrap tabular-nums">{formatDateTime(entry.occurredAt)}</td>
+                  <td className="max-w-[240px] truncate lw-meta-mono" title={entry.path ?? undefined}>
+                    {entry.path ?? "—"}
+                  </td>
+                  <td className="text-[var(--lw-text-muted)]">{entry.note ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </LogModal>
   );
 }
 

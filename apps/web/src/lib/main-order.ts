@@ -122,6 +122,23 @@ export function enrichCategoryOrder(order: {
   return { ...order, display };
 }
 
+export function resolveMainOrderRegistrationShift(
+  categories: Array<{
+    registeredAt: Date | string;
+    shiftId: string | null;
+    shift?: { id: string; name: string } | null;
+  }>
+): { id: string | null; name: string | null } | null {
+  if (categories.length === 0) return null;
+  const first = [...categories].sort(
+    (a, b) => new Date(a.registeredAt).getTime() - new Date(b.registeredAt).getTime()
+  )[0];
+  return {
+    id: first.shiftId ?? first.shift?.id ?? null,
+    name: first.shift?.name ?? null,
+  };
+}
+
 export function enrichMainOrder(mainOrder: {
   id: string;
   mainFolderName: string;
@@ -141,6 +158,9 @@ export function enrichMainOrder(mainOrder: {
     avgEditMinutes: number;
     totalImageCount: number;
     finalDonePath: string | null;
+    registeredAt: Date | string;
+    shiftId: string | null;
+    shift?: { id: string; name: string } | null;
     assignedDesigners: unknown[];
     assignedQcs: unknown[];
     workflowItems: WorkflowItemProgressInput[];
@@ -156,6 +176,7 @@ export function enrichMainOrder(mainOrder: {
     ...mainOrder,
     categories,
     display,
+    registrationShift: resolveMainOrderRegistrationShift(mainOrder.categoryOrders),
   };
 }
 

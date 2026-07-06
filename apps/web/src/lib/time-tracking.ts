@@ -1,0 +1,462 @@
+import { isFinalQcItem, type WorkflowItemProgressInput } from "./order-progress";
+
+export type TimeTrackingItemInput = {
+  id: string;
+  baseName: string;
+  rawFileName: string;
+  designerName: string | null;
+  qcName: string | null;
+  editDurationSeconds: number | null;
+  qcDurationSeconds: number | null;
+  needQcAt: Date | null;
+  completedAt: Date | null;
+  finalQcAt: Date | null;
+  durationInferred: boolean;
+  status: string;
+  hasFinalQc: boolean;
+};
+
+export type ClientTargetMinutes = {
+  productionMinutesPerImage: number;
+  qcMinutesPerImage: number;
+  targetMinutesPerImage: number;
+};
+
+export type FileTimeBreakdown = {
+  workflowItemId: string;
+  baseName: string;
+  rawFileName: string;
+  designerName: string | null;
+  qcName: string | null;
+  reliable: boolean;
+  productionBatchKey: string | null;
+  productionBatchSize: number;
+  qc1BatchKey: string | null;
+  qc1BatchSize: number;
+  rawProductionMinutes: number | null;
+  rawQc1Minutes: number | null;
+  allocatedProductionMinutes: number | null;
+  allocatedQc1Minutes: number | null;
+  allocatedQc2Minutes: number | null;
+  totalActualMinutes: number | null;
+  targetProductionMinutes: number | null;
+  targetQcMinutes: number | null;
+  targetTotalMinutes: number | null;
+  gapProductionMinutes: number | null;
+  gapQcMinutes: number | null;
+  gapTotalMinutes: number | null;
+};
+
+export type BatchSummary = {
+  batchKey: string;
+  assignee: string;
+  batchSize: number;
+  averageMinutes: number;
+  targetMinutes: number | null;
+  gapMinutes: number | null;
+  fileIds: string[];
+};
+
+export type CategoryTimeReport = {
+  orderId: string;
+  folderName: string;
+  imageCategory: string | null;
+  totalImageCount: number;
+  target: ClientTargetMinutes | null;
+  qc2MinutesPerFile: number | null;
+  qc2WindowStart: string | null;
+  qc2WindowEnd: string | null;
+  files: FileTimeBreakdown[];
+  productionBatches: BatchSummary[];
+  qc1Batches: BatchSummary[];
+  summary: {
+    filesTracked: number;
+    filesWithTotal: number;
+    averageActualMinutes: number | null;
+    averageProductionMinutes: number | null;
+    averageTargetMinutes: number | null;
+    averageGapMinutes: number | null;
+    slowFileCount: number;
+  };
+};
+
+export type MainOrderTimeReport = {
+  mainOrderId: string;
+  mainFolderName: string;
+  clientName: string | null;
+  readyToUploadAt: string | null;
+  totalImageCount: number;
+  allFinalQcComplete: boolean;
+  qc2MinutesPerFile: number | null;
+  categories: CategoryTimeReport[];
+  summary: CategoryTimeReport["summary"];
+};
+
+export function productionBatchKey(designerName: string | null, needQcAt: Date | null): string | null {
+  if (!designerName?.trim() || !needQcAt) return null;
+  return `${designerName.trim()}::${needQcAt.toISOString()}`;
+}
+
+export function qc1BatchKey(qcName: string | null, completedAt: Date | null): string | null {
+  if (!qcName?.trim() || !completedAt) return null;
+  return `${qcName.trim()}::${completedAt.toISOString()}`;
+}
+
+function secondsToMinutes(seconds: number): number {
+  return seconds / 60;
+}
+
+function roundMinutes(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function averageSeconds(durations: number[]): number {
+  if (durations.length === 0) return 0;
+  return durations.reduce((sum, value) => sum + value, 0) / durations.length;
+}
+
+export function computeBatchAverageMinutes(
+  items: TimeTrackingItemInput[],
+  keyFn: (item: TimeTrackingItemInput) => string | null,
+  durationSecondsFn: (item: TimeTrackingItemInput) => number | null
+): Map<string, { averageMinutes: number; batchSize: number; fileIds: string[] }> {
+  const groups = new Map<string, { durations: number[]; fileIds: string[] }>();
+
+  for (const item of items) {
+    const key = keyFn(item);
+    const seconds = durationSecondsFn(item);
+    if (!key || seconds == null || seconds < 0) continue;
+    const group = groups.get(key) ?? { durations: [], fileIds: [] };
+    group.durations.push(seconds);
+    group.fileIds.push(item.id);
+    groups.set(key, group);
+  }
+
+  const result = new Map<string, { averageMinutes: number; batchSize: number; fileIds: string[] }>();
+  for (const [key, group] of groups) {
+    result.set(key, {
+      averageMinutes: roundMinutes(secondsToMinutes(averageSeconds(group.durations))),
+      batchSize: group.durations.length,
+      fileIds: group.fileIds,
+    });
+  }
+  return result;
+}
+
+export function computeQc2MinutesPerFile(input: {
+  items: Array<WorkflowItemProgressInput & { finalQcAt?: Date | null }>;
+  totalImageCount: number;
+  readyToUploadAt: Date | null;
+}): { minutesPerFile: number | null; windowStart: Date | null; windowEnd: Date | null } {
+  const total = input.totalImageCount > 0 ? input.totalImageCount : input.items.length;
+  if (!input.readyToUploadAt || total <= 0) {
+    return { minutesPerFile: null, windowStart: null, windowEnd: null };
+  }
+
+  const finalQcItems = input.items.filter((item) => isFinalQcItem(item) && item.finalQcAt);
+  if (finalQcItems.length < total) {
+    return { minutesPerFile: null, windowStart: null, windowEnd: null };
+  }
+
+  const finalQcAtValues = finalQcItems
+    .map((item) => item.finalQcAt)
+    .filter((value): value is Date => value instanceof Date);
+
+  if (finalQcAtValues.length === 0) {
+    return { minutesPerFile: null, windowStart: null, windowEnd: null };
+  }
+
+  const windowStart = new Date(Math.max(...finalQcAtValues.map((value) => value.getTime())));
+  const windowEnd = input.readyToUploadAt;
+  const durationSeconds = (windowEnd.getTime() - windowStart.getTime()) / 1000;
+  if (durationSeconds < 0) {
+    return { minutesPerFile: null, windowStart: null, windowEnd: null };
+  }
+
+  return {
+    minutesPerFile: roundMinutes(secondsToMinutes(durationSeconds / total)),
+    windowStart,
+    windowEnd,
+  };
+}
+
+export function resolveClientTarget(input: {
+  productionMinutesPerImage?: number | null;
+  qcMinutesPerImage?: number | null;
+  targetMinutesPerImage?: number | null;
+  fallbackAvgEditMinutes?: number | null;
+}): ClientTargetMinutes | null {
+  const production =
+    input.productionMinutesPerImage != null && input.productionMinutesPerImage > 0
+      ? input.productionMinutesPerImage
+      : null;
+  const qc =
+    input.qcMinutesPerImage != null && input.qcMinutesPerImage > 0 ? input.qcMinutesPerImage : null;
+  const total =
+    input.targetMinutesPerImage != null && input.targetMinutesPerImage > 0
+      ? input.targetMinutesPerImage
+      : input.fallbackAvgEditMinutes != null && input.fallbackAvgEditMinutes > 0
+        ? input.fallbackAvgEditMinutes
+        : null;
+
+  if (production != null && qc != null) {
+    return {
+      productionMinutesPerImage: production,
+      qcMinutesPerImage: qc,
+      targetMinutesPerImage: roundMinutes(production + qc),
+    };
+  }
+
+  if (total != null) {
+    const half = total / 2;
+    return {
+      productionMinutesPerImage: roundMinutes(half),
+      qcMinutesPerImage: roundMinutes(total - half),
+      targetMinutesPerImage: roundMinutes(total),
+    };
+  }
+
+  return null;
+}
+
+function buildBatchSummaries(
+  batches: Map<string, { averageMinutes: number; batchSize: number; fileIds: string[] }>,
+  targetMinutes: number | null,
+  assigneeFromKey: (key: string) => string
+): BatchSummary[] {
+  return [...batches.entries()]
+    .map(([batchKey, batch]) => ({
+      batchKey,
+      assignee: assigneeFromKey(batchKey),
+      batchSize: batch.batchSize,
+      averageMinutes: batch.averageMinutes,
+      targetMinutes,
+      gapMinutes: targetMinutes != null ? roundMinutes(batch.averageMinutes - targetMinutes) : null,
+      fileIds: batch.fileIds,
+    }))
+    .sort((a, b) => (b.gapMinutes ?? -Infinity) - (a.gapMinutes ?? -Infinity));
+}
+
+export function buildCategoryTimeReport(input: {
+  orderId: string;
+  folderName: string;
+  imageCategory: string | null;
+  totalImageCount: number;
+  target: ClientTargetMinutes | null;
+  items: TimeTrackingItemInput[];
+  qc2MinutesPerFile: number | null;
+  qc2WindowStart: Date | null;
+  qc2WindowEnd: Date | null;
+}): CategoryTimeReport {
+  const productionBatches = computeBatchAverageMinutes(
+    input.items,
+    (item) => productionBatchKey(item.designerName, item.needQcAt),
+    (item) => item.editDurationSeconds
+  );
+
+  const qc1Batches = computeBatchAverageMinutes(
+    input.items,
+    (item) => qc1BatchKey(item.qcName, item.completedAt),
+    (item) => item.qcDurationSeconds
+  );
+
+  const files: FileTimeBreakdown[] = input.items.map((item) => {
+    const prodKey = productionBatchKey(item.designerName, item.needQcAt);
+    const qcKey = qc1BatchKey(item.qcName, item.completedAt);
+    const prodBatch = prodKey ? productionBatches.get(prodKey) : undefined;
+    const qcBatch = qcKey ? qc1Batches.get(qcKey) : undefined;
+
+    const rawProductionMinutes =
+      item.editDurationSeconds != null ? roundMinutes(secondsToMinutes(item.editDurationSeconds)) : null;
+    const rawQc1Minutes =
+      item.qcDurationSeconds != null ? roundMinutes(secondsToMinutes(item.qcDurationSeconds)) : null;
+
+    const allocatedProductionMinutes = prodBatch?.averageMinutes ?? rawProductionMinutes;
+    const allocatedQc1Minutes = qcBatch?.averageMinutes ?? rawQc1Minutes;
+    const allocatedQc2Minutes = input.qc2MinutesPerFile;
+
+    const totalActualMinutes =
+      allocatedProductionMinutes != null &&
+      allocatedQc1Minutes != null &&
+      allocatedQc2Minutes != null
+        ? roundMinutes(allocatedProductionMinutes + allocatedQc1Minutes + allocatedQc2Minutes)
+        : allocatedProductionMinutes != null && allocatedQc1Minutes != null
+          ? roundMinutes(allocatedProductionMinutes + allocatedQc1Minutes)
+          : null;
+
+    const target = input.target;
+    const gapProductionMinutes =
+      target && allocatedProductionMinutes != null
+        ? roundMinutes(allocatedProductionMinutes - target.productionMinutesPerImage)
+        : null;
+    const gapQcMinutes =
+      target && allocatedQc1Minutes != null && allocatedQc2Minutes != null
+        ? roundMinutes(
+            allocatedQc1Minutes + allocatedQc2Minutes - target.qcMinutesPerImage
+          )
+        : target && allocatedQc1Minutes != null
+          ? roundMinutes(allocatedQc1Minutes - target.qcMinutesPerImage)
+          : null;
+    const gapTotalMinutes =
+      target && totalActualMinutes != null
+        ? roundMinutes(totalActualMinutes - target.targetMinutesPerImage)
+        : null;
+
+    return {
+      workflowItemId: item.id,
+      baseName: item.baseName,
+      rawFileName: item.rawFileName,
+      designerName: item.designerName,
+      qcName: item.qcName,
+      reliable: !item.durationInferred,
+      productionBatchKey: prodKey,
+      productionBatchSize: prodBatch?.batchSize ?? (rawProductionMinutes != null ? 1 : 0),
+      qc1BatchKey: qcKey,
+      qc1BatchSize: qcBatch?.batchSize ?? (rawQc1Minutes != null ? 1 : 0),
+      rawProductionMinutes,
+      rawQc1Minutes,
+      allocatedProductionMinutes,
+      allocatedQc1Minutes,
+      allocatedQc2Minutes,
+      totalActualMinutes,
+      targetProductionMinutes: target?.productionMinutesPerImage ?? null,
+      targetQcMinutes: target?.qcMinutesPerImage ?? null,
+      targetTotalMinutes: target?.targetMinutesPerImage ?? null,
+      gapProductionMinutes,
+      gapQcMinutes,
+      gapTotalMinutes,
+    };
+  });
+
+  const filesWithTotal = files.filter((file) => file.totalActualMinutes != null);
+  const filesWithProduction = files.filter((file) => file.allocatedProductionMinutes != null);
+  const averageActualMinutes =
+    filesWithTotal.length > 0
+      ? roundMinutes(
+          filesWithTotal.reduce((sum, file) => sum + (file.totalActualMinutes ?? 0), 0) /
+            filesWithTotal.length
+        )
+      : null;
+  const averageProductionMinutes =
+    filesWithProduction.length > 0
+      ? roundMinutes(
+          filesWithProduction.reduce((sum, file) => sum + (file.allocatedProductionMinutes ?? 0), 0) /
+            filesWithProduction.length
+        )
+      : null;
+  const averageTargetMinutes = input.target?.targetMinutesPerImage ?? null;
+  const averageGapMinutes =
+    averageActualMinutes != null && averageTargetMinutes != null
+      ? roundMinutes(averageActualMinutes - averageTargetMinutes)
+      : null;
+
+  return {
+    orderId: input.orderId,
+    folderName: input.folderName,
+    imageCategory: input.imageCategory,
+    totalImageCount: input.totalImageCount,
+    target: input.target,
+    qc2MinutesPerFile: input.qc2MinutesPerFile,
+    qc2WindowStart: input.qc2WindowStart?.toISOString() ?? null,
+    qc2WindowEnd: input.qc2WindowEnd?.toISOString() ?? null,
+    files,
+    productionBatches: buildBatchSummaries(
+      productionBatches,
+      input.target?.productionMinutesPerImage ?? null,
+      (key) => key.split("::")[0] ?? key
+    ),
+    qc1Batches: buildBatchSummaries(
+      qc1Batches,
+      input.target?.qcMinutesPerImage ?? null,
+      (key) => key.split("::")[0] ?? key
+    ),
+    summary: {
+      filesTracked: files.length,
+      filesWithTotal: filesWithTotal.length,
+      averageActualMinutes,
+      averageProductionMinutes,
+      averageTargetMinutes,
+      averageGapMinutes,
+      slowFileCount: files.filter((file) => (file.gapTotalMinutes ?? 0) > 0.01).length,
+    },
+  };
+}
+
+export function buildMainOrderTimeReport(input: {
+  mainOrderId: string;
+  mainFolderName: string;
+  clientName: string | null;
+  readyToUploadAt: Date | null;
+  categories: Array<{
+    orderId: string;
+    folderName: string;
+    imageCategory: string | null;
+    totalImageCount: number;
+    avgEditMinutes: number;
+    target: ClientTargetMinutes | null;
+    items: TimeTrackingItemInput[];
+  }>;
+}): MainOrderTimeReport {
+  const allItems = input.categories.flatMap((category) => category.items);
+  const totalImageCount = input.categories.reduce(
+    (sum, category) => sum + Math.max(category.totalImageCount, category.items.length),
+    0
+  );
+
+  const qc2 = computeQc2MinutesPerFile({
+    items: allItems,
+    totalImageCount,
+    readyToUploadAt: input.readyToUploadAt,
+  });
+
+  const categories = input.categories.map((category) =>
+    buildCategoryTimeReport({
+      orderId: category.orderId,
+      folderName: category.folderName,
+      imageCategory: category.imageCategory,
+      totalImageCount: category.totalImageCount,
+      target: category.target,
+      items: category.items,
+      qc2MinutesPerFile: qc2.minutesPerFile,
+      qc2WindowStart: qc2.windowStart,
+      qc2WindowEnd: qc2.windowEnd,
+    })
+  );
+
+  const allFiles = categories.flatMap((category) => category.files);
+  const filesWithTotal = allFiles.filter((file) => file.totalActualMinutes != null);
+  const filesWithProduction = allFiles.filter((file) => file.allocatedProductionMinutes != null);
+
+  return {
+    mainOrderId: input.mainOrderId,
+    mainFolderName: input.mainFolderName,
+    clientName: input.clientName,
+    readyToUploadAt: input.readyToUploadAt?.toISOString() ?? null,
+    totalImageCount,
+    allFinalQcComplete: qc2.minutesPerFile != null,
+    qc2MinutesPerFile: qc2.minutesPerFile,
+    categories,
+    summary: {
+      filesTracked: allFiles.length,
+      filesWithTotal: filesWithTotal.length,
+      averageActualMinutes:
+        filesWithTotal.length > 0
+          ? roundMinutes(
+              filesWithTotal.reduce((sum, file) => sum + (file.totalActualMinutes ?? 0), 0) /
+                filesWithTotal.length
+            )
+          : null,
+      averageProductionMinutes:
+        filesWithProduction.length > 0
+          ? roundMinutes(
+              filesWithProduction.reduce((sum, file) => sum + (file.allocatedProductionMinutes ?? 0), 0) /
+                filesWithProduction.length
+            )
+          : null,
+      averageTargetMinutes:
+        categories.find((category) => category.target)?.target?.targetMinutesPerImage ?? null,
+      averageGapMinutes: null,
+      slowFileCount: allFiles.filter((file) => (file.gapTotalMinutes ?? 0) > 0.01).length,
+    },
+  };
+}

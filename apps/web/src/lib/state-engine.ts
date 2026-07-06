@@ -1221,6 +1221,12 @@ export async function processNeedQcPaste(
   });
 
   await logEvent(orderId, shiftId, "need_qc", filePath, fileName, match.id);
+  try {
+    const { processOvertimeForWorkflowItem } = await import("./overtime-tracking");
+    await processOvertimeForWorkflowItem(match.id);
+  } catch {
+    /* OT tracking is best-effort */
+  }
 }
 
 export async function processQcFolderPaste(
@@ -1551,6 +1557,12 @@ export async function processReadyToDeliverPaste(
 
   await logEvent(orderId, shiftId, "completed", filePath, fileName, matchItem.id);
   await validateOrderCompletion(orderId);
+  try {
+    const { processOvertimeForWorkflowItem } = await import("./overtime-tracking");
+    await processOvertimeForWorkflowItem(matchItem.id);
+  } catch {
+    /* OT tracking is best-effort */
+  }
 }
 
 export async function validateAssignmentFormats(orderId: string, names: string[]) {

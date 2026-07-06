@@ -1,0 +1,31 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requireSession } from "@/lib/auth";
+import { buildShiftDashboard, type ShiftDashboardFilter } from "@/lib/shift-dashboard";
+
+const VALID_FILTERS = new Set<ShiftDashboardFilter>([
+  "all_active",
+  "registered_this_shift",
+  "from_last_shift",
+  "priority",
+  "has_issues",
+]);
+
+export async function GET(req: NextRequest) {
+  try {
+    await requireSession(["shift_incharge", "admin"]);
+    const filterParam = req.nextUrl.searchParams.get("filter") ?? "all_active";
+    const filter = VALID_FILTERS.has(filterParam as ShiftDashboardFilter)
+      ? (filterParam as ShiftDashboardFilter)
+      : "all_active";
+
+    const data = await buildShiftDashboard(filter);
+    if ("error" in data && data.error === "NO_SHIFT_CONFIGURED") {
+      return NextResponse.json({ error: "No shift configured" }, { status: 503 });
+    }
+    return NextResponse.json(data);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Error";
+    if (msg === "UNAUTHORIZED") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
