@@ -13,6 +13,10 @@ import {
   Activity,
   Building2,
   Timer,
+  BarChart3,
+  AlertTriangle,
+  CalendarDays,
+  AlarmClock,
 } from "lucide-react";
 import { ShiftRosterPopup } from "@/components/shift-roster-popup";
 import { cn } from "@/lib/utils";
@@ -28,9 +32,15 @@ const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   "/shift-incharge/shift-dashboard": LayoutDashboard,
   "/shift-incharge/shift": LayoutDashboard,
   "/shift-incharge/hourly": Clock,
+  "/admin/overview": BarChart3,
+  "/admin/workflow": ClipboardList,
+  "/admin/performance": Clock,
   "/admin/shift-dashboard": LayoutDashboard,
   "/admin/shifts": Clock,
   "/admin/orders": Package,
+  "/admin/issues": AlertTriangle,
+  "/admin/overtime": AlarmClock,
+  "/admin/roster": CalendarDays,
   "/admin/employees": Users,
   "/admin/clients": Building2,
   "/admin/time-tracking": Timer,
@@ -63,10 +73,15 @@ export function DashboardShell({
   ];
 
   const adminLinks = [
+    { href: "/admin/overview", label: "Overview" },
+    { href: "/admin/workflow", label: "Live Workflow" },
+    { href: "/admin/performance", label: "Performance" },
     { href: "/admin/shift-dashboard", label: "Shift Dashboard" },
-    { href: "/admin/shifts", label: "Shift Overview" },
     { href: "/admin/orders", label: "Orders Analysis" },
-    { href: "/admin/employees", label: "Employee Performance" },
+    { href: "/admin/issues", label: "Issues" },
+    { href: "/admin/overtime", label: "Overtime" },
+    { href: "/admin/roster", label: "Roster" },
+    { href: "/admin/employees", label: "Employees" },
     { href: "/admin/clients", label: "Clients" },
     { href: "/admin/time-tracking", label: "Time Tracking" },
   ];

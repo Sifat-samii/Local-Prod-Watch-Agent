@@ -54,6 +54,8 @@ import {
   type EmployeeRecord,
 } from "@/lib/employee-directory";
 import { normalizeTargetKey, parseTargetTimesCsv, resolveCategoryTimings } from "@/lib/client-target-times";
+import { approvedOvertimeToCsv } from "@/lib/admin-overtime";
+import { escapeCsvCell, rowsToCsv } from "@/lib/csv-export";
 import { validateCreateClientInput } from "@/lib/clients";
 import {
   buildCategoryTimeReport,
@@ -923,6 +925,285 @@ describe("performance report helpers", () => {
     expect(eight?.editsStarted).toBe(1);
     expect(nine?.submittedToQc).toBe(1);
     expect(ten?.qcCompleted).toBe(1);
+  });
+});
+
+describe("admin-filters", () => {
+  const shifts = [
+    { id: "morning", name: "Morning", startHour: 8, endHour: 16 },
+    { id: "evening", name: "Evening", startHour: 16, endHour: 0 },
+    { id: "night", name: "Night", startHour: 0, endHour: 8 },
+  ];
+
+  it("validates work dates", async () => {
+    const { isValidWorkDate } = await import("@/lib/admin-filters");
+    expect(isValidWorkDate("2026-07-06")).toBe(true);
+    expect(isValidWorkDate("2026-13-01")).toBe(false);
+    expect(isValidWorkDate("bad")).toBe(false);
+  });
+
+  it("parses shift and work date into a window", async () => {
+    const { parseAdminFilters } = await import("@/lib/admin-filters");
+    const parsed = parseAdminFilters(
+      { workDate: "2026-07-06", shiftId: "morning" },
+      { shifts, now: new Date("2026-07-06T10:00:00") }
+    );
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.filters.shiftId).toBe("morning");
+    expect(parsed.shiftWindow?.workDate).toBe("2026-07-06");
+    expect(parsed.shiftWindow?.windowStart.getHours()).toBe(8);
+  });
+
+  it("rejects invalid work dates", async () => {
+    const { parseAdminFilters } = await import("@/lib/admin-filters");
+    const parsed = parseAdminFilters(
+      { workDate: "not-a-date", shiftId: "morning" },
+      { shifts, now: new Date("2026-07-06T10:00:00") }
+    );
+    expect(parsed.error).toBe("Invalid workDate");
+    expect(parsed.shiftWindow).toBeNull();
+  });
+});
+
+describe("getEmployeeStats shift window", () => {
+  it("maps performance report rows when shift options are provided", async () => {
+    const { buildPerformanceReport } = await import("@/lib/performance-report");
+    const { getEmployeeStats } = await import("@/lib/analytics");
+
+    const report = await buildPerformanceReport({
+      shiftId: "morning",
+      workDate: "2026-07-06",
+      now: new Date("2026-07-06T10:00:00"),
+    });
+
+    const employees = await getEmployeeStats(undefined, {
+      shiftId: "morning",
+      workDate: "2026-07-06",
+      now: new Date("2026-07-06T10:00:00"),
+    });
+
+    if (!report) {
+      expect(employees).toEqual([]);
+      return;
+    }
+
+    expect(employees.length).toBe(report.employees.length);
+    if (employees[0]) {
+      expect(employees[0]).toHaveProperty("paceStatus");
+      expect(employees[0]).toHaveProperty("activityCount");
+    }
+  });
+});
+
+describe("admin-analytics helpers", () => {
+  it("aggregates status distribution labels", async () => {
+    const {
+      aggregateStatusDistribution,
+      buildTopEmployeesBySubmissions,
+      buildTopClientsByVolume,
+    } = await import("@/lib/admin-analytics");
+
+    const slices = aggregateStatusDistribution({
+      in_progress: 3,
+      need_qc: 2,
+      completed: 0,
+    });
+    expect(slices).toHaveLength(2);
+    expect(slices[0]?.status).toBe("in_progress");
+
+    const employees = buildTopEmployeesBySubmissions(
+      [
+        {
+          employeeId: "1",
+          name: "Alice",
+          designation: "Designer",
+          rosterShift: null,
+          roles: ["designer"],
+          filesStarted: 2,
+          filesSubmitted: 5,
+          filesQcCompleted: 0,
+          filesActive: 1,
+          avgEditMinutes: null,
+          avgQcMinutes: null,
+          avgProductionGapMinutes: null,
+          slowFiles: 0,
+          reverts: 0,
+          corrections: 0,
+          wrongFolder: 0,
+          overtimeSeconds: 0,
+          paceStatus: "active",
+          files: [],
+        },
+        {
+          employeeId: "2",
+          name: "Bob",
+          designation: "Designer",
+          rosterShift: null,
+          roles: ["designer"],
+          filesStarted: 1,
+          filesSubmitted: 8,
+          filesQcCompleted: 0,
+          filesActive: 0,
+          avgEditMinutes: null,
+          avgQcMinutes: null,
+          avgProductionGapMinutes: null,
+          slowFiles: 0,
+          reverts: 0,
+          corrections: 0,
+          wrongFolder: 0,
+          overtimeSeconds: 0,
+          paceStatus: "active",
+          files: [],
+        },
+      ],
+      1
+    );
+    expect(employees).toHaveLength(1);
+    expect(employees[0]?.name).toBe("Bob");
+
+    const clients = buildTopClientsByVolume(
+      [
+        { clientName: "Acme" },
+        { clientName: "Acme" },
+        { clientName: "Beta" },
+      ],
+      2
+    );
+    expect(clients[0]?.name).toBe("Acme");
+    expect(clients[0]?.value).toBe(2);
+  });
+});
+
+describe("issues-analytics helpers", () => {
+  it("builds hourly issue buckets and filters by type", async () => {
+    const { buildIssuesHourlySeries, filterIssuesByType } = await import("@/lib/issues-analytics");
+
+    const window = {
+      windowStart: new Date("2026-07-06T08:00:00"),
+      windowEnd: new Date("2026-07-06T11:00:00"),
+    };
+
+    const series = buildIssuesHourlySeries(
+      [
+        { occurredAt: new Date("2026-07-06T08:30:00"), kind: "revert" },
+        { occurredAt: new Date("2026-07-06T09:15:00"), kind: "correction" },
+        { occurredAt: new Date("2026-07-06T09:45:00"), kind: "flag" },
+      ],
+      window
+    );
+
+    expect(series).toHaveLength(3);
+    expect(series[0]?.reverts).toBe(1);
+    expect(series[1]?.corrections).toBe(1);
+    expect(series[1]?.flags).toBe(1);
+
+    const items = [
+      {
+        id: "1",
+        kind: "revert" as const,
+        type: "designer_revert",
+        severity: "warning" as const,
+        title: "t",
+        details: "d",
+        fileName: "f",
+        orderId: "o",
+        orderFolderName: "of",
+        mainOrderId: null,
+        employeeName: null,
+        occurredAt: new Date().toISOString(),
+        reviewed: false,
+        ageHours: 1,
+      },
+      {
+        id: "2",
+        kind: "flag" as const,
+        type: "missing_target_time",
+        severity: "warning" as const,
+        title: "t",
+        details: "d",
+        fileName: "f",
+        orderId: "o",
+        orderFolderName: "of",
+        mainOrderId: null,
+        employeeName: null,
+        occurredAt: new Date().toISOString(),
+        reviewed: true,
+        ageHours: 1,
+      },
+    ];
+
+    expect(filterIssuesByType(items, "revert")).toHaveLength(1);
+    expect(filterIssuesByType(items, "all")).toHaveLength(2);
+  });
+});
+
+describe("csv-export", () => {
+  it("escapes commas and quotes in CSV cells", () => {
+    expect(escapeCsvCell('say "hello"')).toBe('"say ""hello"""');
+    expect(escapeCsvCell("a,b")).toBe('"a,b"');
+  });
+
+  it("builds CSV with header row", () => {
+    const csv = rowsToCsv(
+      ["Name", "Count"],
+      [
+        ["Alice", 3],
+        ["Bob", 1],
+      ]
+    );
+    expect(csv).toContain("Name,Count");
+    expect(csv).toContain("Alice,3");
+    expect(csv).toContain("Bob,1");
+  });
+});
+
+describe("admin-overtime CSV", () => {
+  it("exports only approved sessions", () => {
+    const csv = approvedOvertimeToCsv([
+      {
+        id: "1",
+        employeeId: "1001",
+        employeeName: "Alice",
+        workDate: "2026-07-06",
+        scheduledShiftId: "A",
+        scheduledStartAt: "2026-07-06T07:00:00.000Z",
+        scheduledEndAt: "2026-07-06T15:00:00.000Z",
+        overtimeStartedAt: "2026-07-06T15:00:00.000Z",
+        overtimeEndedAt: "2026-07-06T16:00:00.000Z",
+        status: "approved",
+        startMode: "auto",
+        totalProductionSeconds: 1800,
+        totalQcSeconds: 600,
+        totalOvertimeSeconds: 2400,
+        approvedById: "admin",
+        approvedAt: "2026-07-06T16:05:00.000Z",
+        notes: null,
+        activities: [],
+      },
+      {
+        id: "2",
+        employeeId: "1002",
+        employeeName: "Bob",
+        workDate: "2026-07-06",
+        scheduledShiftId: "A",
+        scheduledStartAt: "2026-07-06T07:00:00.000Z",
+        scheduledEndAt: "2026-07-06T15:00:00.000Z",
+        overtimeStartedAt: "2026-07-06T15:00:00.000Z",
+        overtimeEndedAt: null,
+        status: "active",
+        startMode: "auto",
+        totalProductionSeconds: 0,
+        totalQcSeconds: 0,
+        totalOvertimeSeconds: 0,
+        approvedById: null,
+        approvedAt: null,
+        notes: null,
+        activities: [],
+      },
+    ]);
+    expect(csv).toContain("Alice");
+    expect(csv).not.toContain("Bob");
+    expect(csv).toContain("40");
   });
 });
 

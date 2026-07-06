@@ -261,8 +261,11 @@ function CategoryDetail({ category }: { category: CategoryReport }) {
   );
 }
 
-export function TimeTrackingPage() {
+export function TimeTrackingPage({ showClientRollup = false }: { showClientRollup?: boolean }) {
   const [mainOrders, setMainOrders] = useState<MainOrderOption[]>([]);
+  const [clientRollup, setClientRollup] = useState<
+    Array<{ clientName: string; avgGapMinutes: number | null; filesWithTiming: number }>
+  >([]);
   const [search, setSearch] = useState("");
   const [selectedMainOrderId, setSelectedMainOrderId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -272,11 +275,19 @@ export function TimeTrackingPage() {
 
   const loadMainOrders = useCallback(async () => {
     setLoading(true);
-    const res = await fetch("/api/analytics/time-tracking?list=mainOrders");
-    const data = await res.json();
+    const requests = [fetch("/api/analytics/time-tracking?list=mainOrders")];
+    if (showClientRollup) {
+      requests.push(fetch("/api/analytics/time-tracking?rollup=clients"));
+    }
+    const [ordersRes, rollupRes] = await Promise.all(requests);
+    const data = await ordersRes.json();
     setMainOrders(data.mainOrders ?? []);
+    if (rollupRes) {
+      const rollupData = await rollupRes.json();
+      setClientRollup(rollupData.clients ?? []);
+    }
     setLoading(false);
-  }, []);
+  }, [showClientRollup]);
 
   const loadReport = useCallback(async (mainOrderId: string, silent = false) => {
     if (!silent) setReportLoading(true);
@@ -352,6 +363,44 @@ export function TimeTrackingPage() {
           </span>
         }
       />
+
+      {showClientRollup && clientRollup.length > 0 ? (
+        <Card className="p-4">
+          <h3 className="text-sm font-semibold mb-1">Avg production gap by client</h3>
+          <p className="text-xs text-muted-foreground mb-4">
+            Clients ranked by average edit-time gap vs target (submitted files).
+          </p>
+          <div className="space-y-2">
+            {clientRollup.slice(0, 12).map((row) => (
+              <div
+                key={row.clientName}
+                className="grid grid-cols-[minmax(120px,1fr)_minmax(0,2fr)_80px] items-center gap-3 text-sm"
+              >
+                <span className="truncate font-medium">{row.clientName}</span>
+                <div className="h-2 rounded-full bg-muted/40 overflow-hidden">
+                  <div
+                    className={cn(
+                      "h-full rounded-full",
+                      (row.avgGapMinutes ?? 0) > 0.5 ? "bg-red-500" : "bg-primary"
+                    )}
+                    style={{
+                      width: `${Math.min(100, Math.max(8, ((row.avgGapMinutes ?? 0) / Math.max(...clientRollup.map((c) => c.avgGapMinutes ?? 0), 0.1)) * 100))}%`,
+                    }}
+                  />
+                </div>
+                <span
+                  className={cn(
+                    "text-right tabular-nums text-xs font-medium",
+                    (row.avgGapMinutes ?? 0) > 0.5 ? "text-danger" : "text-foreground"
+                  )}
+                >
+                  {row.avgGapMinutes != null ? gapLabel(row.avgGapMinutes) : "—"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
 
       <div className="grid w-full min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)]">
         <Card className="min-w-0 flex flex-col gap-4">

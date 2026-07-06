@@ -5,6 +5,7 @@ import {
   getMainOrderTimeReport,
   listMainOrdersForTimeTracking,
 } from "@/lib/time-tracking-report";
+import { buildClientGapRollup } from "@/lib/client-analytics";
 
 export async function GET(req: NextRequest) {
   try {
@@ -13,6 +14,12 @@ export async function GET(req: NextRequest) {
     const mainOrderId = req.nextUrl.searchParams.get("mainOrderId");
     const orderId = req.nextUrl.searchParams.get("orderId");
     const list = req.nextUrl.searchParams.get("list");
+    const rollup = req.nextUrl.searchParams.get("rollup");
+
+    if (rollup === "clients") {
+      const clients = await buildClientGapRollup();
+      return NextResponse.json({ clients });
+    }
 
     if (list === "mainOrders") {
       const mainOrders = await listMainOrdersForTimeTracking();

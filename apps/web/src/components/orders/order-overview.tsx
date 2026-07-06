@@ -27,6 +27,7 @@ import {
   useRealtime,
 } from "@/components/ui";
 import { DeleteOrderButton } from "@/components/delete-order-dialog";
+import { AdminOrderCharts } from "@/components/admin/admin-order-charts";
 import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { formatCategoryStatusLabel } from "@/lib/order-progress";
@@ -241,18 +242,28 @@ function FilterBtn({
   );
 }
 
-function DesignerTag({ name, onRemove }: { name: string; onRemove: () => void }) {
+function DesignerTag({ name, onRemove }: { name: string; onRemove?: () => void }) {
   return (
     <span className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/60 px-2 py-0.5 text-xs">
       {name}
-      <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onRemove}>
-        ×
-      </button>
+      {onRemove ? (
+        <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onRemove}>
+          ×
+        </button>
+      ) : null}
     </span>
   );
 }
 
-export function OrderOverview() {
+export function OrderOverview({
+  readOnly = false,
+  liveWorkflowHref = "/shift-incharge/production",
+  timeTrackingHref = "/shift-incharge/time-tracking",
+}: {
+  readOnly?: boolean;
+  liveWorkflowHref?: string;
+  timeTrackingHref?: string;
+}) {
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [categoryDetail, setCategoryDetail] = useState<CategoryDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -456,12 +467,18 @@ export function OrderOverview() {
         </div>
       )}
 
+      {readOnly && data?.mainOrders ? (
+        <AdminOrderCharts mainOrders={data.mainOrders} />
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-2">
+        {!readOnly ? (
         <Button size="sm" variant="secondary" disabled={acting || refreshing} onClick={() => void reconcile()}>
           <RefreshCw className={cn("w-3.5 h-3.5 mr-1.5", refreshing && "animate-spin")} />
           Reconcile all
         </Button>
-        <Link href="/shift-incharge/production">
+        ) : null}
+        <Link href={liveWorkflowHref}>
           <Button size="sm" variant="secondary">
             <ExternalLink className="w-3.5 h-3.5 mr-1.5" />
             Live Workflow
@@ -589,6 +606,8 @@ export function OrderOverview() {
               detail={categoryDetail}
               timing={timing}
               acting={acting}
+              readOnly={readOnly}
+              liveWorkflowHref={liveWorkflowHref}
               assignDesigner={assignDesigner}
               assignQc={assignQc}
               onAssignDesignerChange={setAssignDesigner}
@@ -613,6 +632,8 @@ export function OrderOverview() {
               main={selectedMain}
               timing={timing}
               acting={acting}
+              readOnly={readOnly}
+              timeTrackingHref={timeTrackingHref}
               onReadyToUpload={() => void markReadyToUpload(selectedMain.id)}
               onSelectCategory={(id) => setSelectedOrderId(id)}
             />
@@ -627,12 +648,16 @@ function MainOrderDetailPanel({
   main,
   timing,
   acting,
+  readOnly = false,
+  timeTrackingHref = "/shift-incharge/time-tracking",
   onReadyToUpload,
   onSelectCategory,
 }: {
   main: MainOrderSummary;
   timing: TimingSummary | null;
   acting: boolean;
+  readOnly?: boolean;
+  timeTrackingHref?: string;
   onReadyToUpload: () => void;
   onSelectCategory: (id: string) => void;
 }) {
@@ -654,12 +679,12 @@ function MainOrderDetailPanel({
         {main.display.badges.map((badge) => (
           <StatusBadge key={badge} status={badge.toLowerCase().replace(/\s+/g, "_")} />
         ))}
-        {canUpload && (
+        {canUpload && !readOnly && (
           <Button size="sm" disabled={acting} onClick={onReadyToUpload}>
             Ready to Upload
           </Button>
         )}
-        <Link href="/shift-incharge/time-tracking">
+        <Link href={timeTrackingHref}>
           <Button size="sm" variant="secondary">
             <Timer className="w-3.5 h-3.5 mr-1" />
             Time Tracking
@@ -757,6 +782,8 @@ function CategoryDetailPanel({
   detail,
   timing,
   acting,
+  readOnly = false,
+  liveWorkflowHref = "/shift-incharge/production",
   assignDesigner,
   assignQc,
   onAssignDesignerChange,
@@ -770,6 +797,8 @@ function CategoryDetailPanel({
   detail: CategoryDetail;
   timing: TimingSummary | null;
   acting: boolean;
+  readOnly?: boolean;
+  liveWorkflowHref?: string;
   assignDesigner: string;
   assignQc: string;
   onAssignDesignerChange: (v: string) => void;
@@ -817,7 +846,7 @@ function CategoryDetailPanel({
         <PriorityToggle
           size="sm"
           checked={detail.isPriority}
-          disabled={acting}
+          disabled={acting || readOnly}
           onChange={(checked) => void onSetPriority(detail.id, checked)}
           className="ml-auto"
         />
@@ -887,13 +916,14 @@ function CategoryDetailPanel({
               <DesignerTag
                 key={d.id}
                 name={d.designerName}
-                onRemove={() => onRemoveAssignment(detail.id, d.id, "designer")}
+                onRemove={readOnly ? undefined : () => onRemoveAssignment(detail.id, d.id, "designer")}
               />
             ))}
             {detail.assignedDesigners.length === 0 && (
               <span className="text-xs text-muted-foreground">None</span>
             )}
           </div>
+          {!readOnly ? (
           <div className="flex gap-2">
             <Input
               className="text-sm"
@@ -906,6 +936,7 @@ function CategoryDetailPanel({
               Add
             </Button>
           </div>
+          ) : null}
         </div>
         <div>
           <h4 className="text-xs font-semibold mb-2">Assigned QC</h4>
@@ -914,11 +945,12 @@ function CategoryDetailPanel({
               <DesignerTag
                 key={q.id}
                 name={q.qcName}
-                onRemove={() => onRemoveAssignment(detail.id, q.id, "qc")}
+                onRemove={readOnly ? undefined : () => onRemoveAssignment(detail.id, q.id, "qc")}
               />
             ))}
             {detail.assignedQcs.length === 0 && <span className="text-xs text-muted-foreground">None</span>}
           </div>
+          {!readOnly ? (
           <div className="flex gap-2">
             <Input
               className="text-sm"
@@ -931,6 +963,7 @@ function CategoryDetailPanel({
               Add
             </Button>
           </div>
+          ) : null}
         </div>
       </div>
 
@@ -948,16 +981,20 @@ function CategoryDetailPanel({
       )}
 
       <div className="flex flex-wrap gap-2">
+        {!readOnly ? (
         <Button size="sm" variant="secondary" disabled={acting} onClick={onReconcile}>
           Reconcile
         </Button>
-        <Link href="/shift-incharge/production">
+        ) : null}
+        <Link href={liveWorkflowHref}>
           <Button size="sm" variant="secondary">
             <ExternalLink className="w-3.5 h-3.5 mr-1" />
             Live Workflow
           </Button>
         </Link>
+        {!readOnly ? (
         <DeleteOrderButton orderId={detail.id} folderName={detail.folderName} onDeleted={onDeleted} />
+        ) : null}
       </div>
 
       {(detail.recentReverts.length > 0 || detail.recentCorrections.length > 0) && (

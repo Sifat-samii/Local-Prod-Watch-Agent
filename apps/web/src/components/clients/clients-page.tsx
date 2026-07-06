@@ -214,7 +214,7 @@ function useClientOrderSync(onRefresh: () => void) {
   }, []);
 }
 
-export function ClientsPage() {
+export function ClientsPage({ showAnalytics = false }: { showAnalytics?: boolean }) {
   const [search, setSearch] = useState("");
   const [clients, setClients] = useState<ClientSummaryRow[]>([]);
   const [summary, setSummary] = useState<GlobalSummary | null>(null);
@@ -239,6 +239,35 @@ export function ClientsPage() {
   const [formCategory, setFormCategory] = useState("");
   const [formProduction, setFormProduction] = useState("10");
   const [formQc, setFormQc] = useState("5");
+  const [detailTab, setDetailTab] = useState<"overview" | "analytics">("overview");
+  const [analytics, setAnalytics] = useState<{
+    totals: {
+      mainOrders: number;
+      categoryOrders: number;
+      totalImages: number;
+      completedFiles: number;
+      avgProductionMinutes: number | null;
+      avgQcMinutes: number | null;
+      avgGapMinutes: number | null;
+      issueRatePer100: number | null;
+    };
+    categories: Array<{
+      imageCategory: string;
+      targetProductionMinutes: number;
+      orderCount: number;
+      avgGapMinutes: number | null;
+      avgActualMinutes: number | null;
+    }>;
+    recentOrders: Array<{
+      id: string;
+      folderName: string;
+      status: string;
+      registeredAt: string;
+      avgGapMinutes: number | null;
+      issueCount: number;
+    }>;
+  } | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const hasLoadedListRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
@@ -274,11 +303,22 @@ export function ClientsPage() {
     const data = await res.json();
     if (res.ok) {
       setDetail(data.client ?? null);
+      setDetailTab("overview");
+      setAnalytics(null);
     } else {
       setDetail(null);
       setError(data.error ?? "Failed to load client details");
     }
     if (!opts?.silent) setDetailLoading(false);
+  }, []);
+
+  const loadAnalytics = useCallback(async (clientId: string) => {
+    setAnalyticsLoading(true);
+    const res = await fetch(`/api/admin/clients/${clientId}/analytics`);
+    const data = await res.json();
+    if (res.ok) setAnalytics(data.analytics ?? null);
+    else setAnalytics(null);
+    setAnalyticsLoading(false);
   }, []);
 
   const silentRefresh = useCallback(() => {
@@ -526,6 +566,141 @@ export function ClientsPage() {
                   </div>
                 </CardHeader>
 
+                {showAnalytics ? (
+                  <div className="flex gap-2 border-b border-border/60 pb-1">
+                    {(["overview", "analytics"] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => {
+                          setDetailTab(tab);
+                          if (tab === "analytics" && selectedId && !analytics) {
+                            void loadAnalytics(selectedId);
+                          }
+                        }}
+                        className={cn(
+                          "rounded-t-md px-3 py-1.5 text-xs font-medium capitalize",
+                          detailTab === tab
+                            ? "bg-card border border-border/60 border-b-transparent -mb-px text-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {tab}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {detailTab === "analytics" && showAnalytics ? (
+                  analyticsLoading ? (
+                    <LoadingState message="Loading analytics…" />
+                  ) : !analytics ? (
+                    <EmptyState message="No analytics available for this client." />
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-2 gap-3">
+                        <StatCard label="Main orders" value={analytics.totals.mainOrders} />
+                        <StatCard label="Total images" value={analytics.totals.totalImages} />
+                        <StatCard
+                          label="Avg production"
+                          value={
+                            analytics.totals.avgProductionMinutes != null
+                              ? formatMinutes(analytics.totals.avgProductionMinutes)
+                              : "—"
+                          }
+                        />
+                        <StatCard
+                          label="Avg gap"
+                          value={
+                            analytics.totals.avgGapMinutes != null
+                              ? formatMinutes(analytics.totals.avgGapMinutes)
+                              : "—"
+                          }
+                        />
+                        <StatCard label="QC completed files" value={analytics.totals.completedFiles} />
+                        <StatCard
+                          label="Issue rate"
+                          value={
+                            analytics.totals.issueRatePer100 != null
+                              ? `${analytics.totals.issueRatePer100}/100`
+                              : "—"
+                          }
+                        />
+                      </div>
+                      {analytics.categories.length > 0 ? (
+                        <div>
+                          <h3 className="text-sm font-semibold mb-2">Category gaps</h3>
+                          <div className="overflow-x-auto rounded-lg border border-border/60">
+                            <table className="table-base text-xs">
+                              <thead>
+                                <tr>
+                                  <th>Category</th>
+                                  <th>Orders</th>
+                                  <th>Target prod</th>
+                                  <th>Avg actual</th>
+                                  <th>Avg gap</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {analytics.categories.map((cat) => (
+                                  <tr key={cat.imageCategory}>
+                                    <td className="font-medium">{cat.imageCategory}</td>
+                                    <td>{cat.orderCount}</td>
+                                    <td>{formatMinutes(cat.targetProductionMinutes)}</td>
+                                    <td>
+                                      {cat.avgActualMinutes != null
+                                        ? formatMinutes(cat.avgActualMinutes)
+                                        : "—"}
+                                    </td>
+                                    <td
+                                      className={cn(
+                                        (cat.avgGapMinutes ?? 0) > 0.5 ? "text-danger font-medium" : ""
+                                      )}
+                                    >
+                                      {cat.avgGapMinutes != null
+                                        ? formatMinutes(cat.avgGapMinutes)
+                                        : "—"}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : null}
+                      {analytics.recentOrders.length > 0 ? (
+                        <div>
+                          <h3 className="text-sm font-semibold mb-2">Recent main orders</h3>
+                          <div className="space-y-2">
+                            {analytics.recentOrders.map((order) => (
+                              <div
+                                key={order.id}
+                                className="flex items-center justify-between rounded-lg border border-border/60 px-3 py-2 text-xs"
+                              >
+                                <div>
+                                  <div className="font-medium">{order.folderName}</div>
+                                  <div className="text-muted-foreground">
+                                    {formatDate(order.registeredAt)} · {order.status}
+                                  </div>
+                                </div>
+                                <div className="text-right">
+                                  <div>
+                                    Gap:{" "}
+                                    {order.avgGapMinutes != null
+                                      ? formatMinutes(order.avgGapMinutes)
+                                      : "—"}
+                                  </div>
+                                  <div className="text-muted-foreground">{order.issueCount} issues</div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                ) : (
+                <>
                 <div className="grid grid-cols-2 gap-3">
                   <StatCard label="Total orders" value={detail.totalOrders || "—"} />
                   <StatCard label="Active orders" value={detail.activeOrders || "—"} />
@@ -648,6 +823,8 @@ export function ClientsPage() {
                     </div>
                   )}
                 </div>
+                </>
+                )}
               </div>
             )}
           </Card>

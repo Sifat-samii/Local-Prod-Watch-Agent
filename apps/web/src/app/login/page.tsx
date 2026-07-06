@@ -68,7 +68,7 @@ export default function LoginPage() {
       setError(data.error ?? "Login failed");
       return;
     }
-    router.push(data.user.role === "admin" ? "/admin/orders" : "/shift-incharge/production");
+    router.push(data.user.role === "admin" ? "/admin/overview" : "/shift-incharge/production");
   }
 
   return (

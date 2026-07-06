@@ -14,6 +14,10 @@ import {
   type EmployeeRecord,
 } from "./employee-directory";
 import { computeCategoryQcProgress, isQcCompletedItem } from "./order-progress";
+import {
+  buildPerformanceReport,
+  type EmployeePerformanceRow,
+} from "./performance-report";
 
 export async function getShifts(): Promise<ShiftInfo[]> {
   const shifts = await prisma.shift.findMany({ orderBy: { startHour: "asc" } });
@@ -307,7 +311,33 @@ function buildUnregisteredEmployeeStat(label: string): EmployeeStatAccumulator {
   };
 }
 
-export async function getEmployeeStats(search?: string) {
+export async function getEmployeeStats(
+  search?: string,
+  options?: { shiftId?: string; workDate?: string; now?: Date }
+) {
+  if (options?.shiftId || options?.workDate) {
+    const report = await buildPerformanceReport({
+      shiftId: options.shiftId,
+      workDate: options.workDate,
+      now: options.now,
+    });
+    if (!report) return [];
+
+    const query = normalizeEmployeeSearch(search ?? "");
+    return report.employees
+      .filter((employee) => {
+        if (!query) return true;
+        return [employee.employeeId ?? "", employee.name, employee.designation].some((value) =>
+          normalizeEmployeeSearch(value).includes(query)
+        );
+      })
+      .map((employee) => mapPerformanceEmployeeRow(employee))
+      .sort((a, b) => {
+        if (b.activityCount !== a.activityCount) return b.activityCount - a.activityCount;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+      });
+  }
+
   const employees = (await prisma.employee.findMany({
     orderBy: [{ name: "asc" }, { employeeId: "asc" }],
   })) as EmployeeRecord[];
@@ -387,4 +417,51 @@ export async function getEmployeeStats(search?: string) {
       if (b.activityCount !== a.activityCount) return b.activityCount - a.activityCount;
       return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
     });
+}
+
+function mapPerformanceEmployeeRow(row: EmployeePerformanceRow) {
+  const displayName = row.employeeId
+    ? `${row.name}_${row.employeeId}_${row.designation}`
+    : row.name;
+  const totalEditSeconds = row.files.reduce(
+    (sum, file) => sum + (file.editMinutes != null ? Math.round(file.editMinutes * 60) : 0),
+    0
+  );
+  const totalQcSeconds = row.files.reduce(
+    (sum, file) => sum + (file.qcMinutes != null ? Math.round(file.qcMinutes * 60) : 0),
+    0
+  );
+  const orders = [...new Set(row.files.map((file) => file.orderId))];
+  const errors = row.files.filter(
+    (file) => file.status === "error_file_name" || file.status === "critical_error"
+  ).length;
+
+  return {
+    employeeKey: row.employeeId ?? `unregistered:${row.name}`,
+    employeeId: row.employeeId,
+    name: row.name,
+    designation: row.designation,
+    displayName,
+    designerName: displayName,
+    filesCompleted: row.filesQcCompleted,
+    filesSubmittedToQc: row.filesSubmitted,
+    activeFiles: row.filesActive,
+    qcFiles: row.roles.includes("qc") ? row.filesStarted : 0,
+    qcCompleted: row.filesQcCompleted,
+    totalEditSeconds,
+    totalQcSeconds,
+    errors,
+    slowHours: row.slowFiles,
+    proActiveHours: row.paceStatus === "pro_active" ? 1 : 0,
+    orders,
+    activityCount: row.filesSubmitted + row.filesQcCompleted + row.filesActive,
+    paceStatus: row.paceStatus,
+    avgProductionGapMinutes: row.avgProductionGapMinutes,
+    reverts: row.reverts,
+    corrections: row.corrections,
+    wrongFolder: row.wrongFolder,
+    overtimeSeconds: row.overtimeSeconds,
+    rosterShift: row.rosterShift,
+    roles: row.roles,
+  };
 }
