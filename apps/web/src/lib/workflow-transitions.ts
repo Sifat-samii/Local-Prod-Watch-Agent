@@ -1,0 +1,244 @@
+import type { Prisma } from "@prisma/client";
+import { getExtension, isImageFile } from "./folder-utils";
+import { markCorrectionPickup, markCorrectionSubmitted } from "./correction-workflow";
+import { prisma } from "./db";
+import { WRONG_FOLDER_CLEAR_FIELDS } from "./wrong-folder-recovery";
+
+export { WRONG_FOLDER_CLEAR_FIELDS };
+
+export function latestImageFileData(fileName: string): {
+  rawFileName?: string;
+  extension?: string;
+} {
+  return isImageFile(fileName)
+    ? {
+        rawFileName: fileName,
+        extension: getExtension(fileName),
+      }
+    : {};
+}
+
+export function computeEditDurationSeconds(
+  inProgressAt: Date | null | undefined,
+  claimedAt: Date | null | undefined,
+  occurredAt: Date
+): { editDurationSeconds: number | null; durationInferred: boolean } {
+  const startedAt = inProgressAt ?? claimedAt;
+  if (!startedAt) {
+    return { editDurationSeconds: null, durationInferred: true };
+  }
+  return {
+    editDurationSeconds: Math.max(0, Math.floor((occurredAt.getTime() - startedAt.getTime()) / 1000)),
+    durationInferred: false,
+  };
+}
+
+export function buildInProgressPatch(options: {
+  fileName: string;
+  designerLabel: string;
+  occurredAt: Date;
+  inProgressAt?: Date | null;
+}): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "in_progress",
+    ...latestImageFileData(options.fileName),
+    designerName: options.designerLabel,
+    inProgressAt: options.inProgressAt ?? options.occurredAt,
+    claimedAt: null,
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+/** need_correction pickup: resume normal in_progress editing with a fresh timer. */
+export function buildNeedCorrectionPickupPatch(options: {
+  fileName: string;
+  designerLabel: string;
+  occurredAt: Date;
+}): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "in_progress",
+    ...latestImageFileData(options.fileName),
+    designerName: options.designerLabel,
+    inProgressAt: options.occurredAt,
+    claimedAt: null,
+    isReverted: false,
+    qcName: null,
+    needQcAt: null,
+    needQcFileName: null,
+    inQcAt: null,
+    qcInProgressAt: null,
+    completedAt: null,
+    completedFileName: null,
+    editDurationSeconds: null,
+    qcDurationSeconds: null,
+    durationInferred: false,
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export function buildNeedQcSubmitPatch(options: {
+  fileName: string;
+  occurredAt: Date;
+  needQcAt?: Date | null;
+  editDurationSeconds?: number | null;
+  durationInferred?: boolean;
+}): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "need_qc",
+    ...latestImageFileData(options.fileName),
+    needQcAt: options.needQcAt ?? options.occurredAt,
+    needQcFileName: options.fileName,
+    completedAt: null,
+    completedFileName: null,
+    qcName: null,
+    inQcAt: null,
+    qcInProgressAt: null,
+    qcDurationSeconds: null,
+    ...(options.editDurationSeconds !== undefined
+      ? { editDurationSeconds: options.editDurationSeconds, durationInferred: options.durationInferred ?? false }
+      : {}),
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export function buildNeedQcTouchPatch(fileName: string): Prisma.WorkflowItemUpdateInput {
+  return {
+    ...latestImageFileData(fileName),
+    needQcFileName: fileName,
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export function buildQcRevertPatch(fileName: string): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "need_qc",
+    ...latestImageFileData(fileName),
+    needQcFileName: fileName,
+    qcName: null,
+    inQcAt: null,
+    qcInProgressAt: null,
+    qcDurationSeconds: null,
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export function buildQcInProgressPatch(options: {
+  fileName: string;
+  qcName: string;
+  occurredAt: Date;
+  inQcAt?: Date | null;
+  qcInProgressAt?: Date | null;
+}): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "qc_in_progress",
+    ...latestImageFileData(options.fileName),
+    needQcFileName: options.fileName,
+    qcName: options.qcName,
+    inQcAt: options.inQcAt ?? options.occurredAt,
+    qcInProgressAt: options.qcInProgressAt ?? options.inQcAt ?? options.occurredAt,
+    completedAt: null,
+    completedFileName: null,
+    qcDurationSeconds: null,
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export function buildNeedCorrectionPatch(): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "need_correction",
+    completedAt: null,
+    completedFileName: null,
+    qcDurationSeconds: null,
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export function buildCompletedPatch(options: {
+  fileName: string;
+  occurredAt: Date;
+  completedAt?: Date | null;
+  qcDurationSeconds?: number | null;
+}): Prisma.WorkflowItemUpdateInput {
+  return {
+    status: "completed",
+    ...latestImageFileData(options.fileName),
+    completedFileName: options.fileName,
+    completedAt: options.completedAt ?? options.occurredAt,
+    ...(options.qcDurationSeconds !== undefined ? { qcDurationSeconds: options.qcDurationSeconds } : {}),
+    ...WRONG_FOLDER_CLEAR_FIELDS,
+  };
+}
+
+export type WorkflowItemForTransition = {
+  id: string;
+  orderId: string;
+  baseName: string;
+  status: string;
+  designerName: string | null;
+  inProgressAt?: Date | null;
+  claimedAt?: Date | null;
+  needQcAt?: Date | null;
+};
+
+/** Whether a file in _Need_QC can promote this item to need_qc. */
+export function canSubmitItemToNeedQc(item: WorkflowItemForTransition): boolean {
+  return item.status === "in_progress";
+}
+
+export async function applyCorrectionPickupTransition(
+  item: WorkflowItemForTransition,
+  options: {
+    fileName: string;
+    designerLabel: string;
+    occurredAt: Date;
+    clearNeedCorrectionInstances?: boolean;
+  }
+): Promise<boolean> {
+  // #region agent log
+  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'workflow-transitions.ts:applyCorrectionPickupTransition',message:'pickup attempt',data:{itemId:item.id,itemStatus:item.status,designerLabel:options.designerLabel,fileName:options.fileName},timestamp:Date.now(),hypothesisId:'H3'})}).catch(()=>{});
+  // #endregion
+  if (item.status !== "need_correction") return false;
+
+  if (options.clearNeedCorrectionInstances) {
+    await prisma.fileInstance.deleteMany({
+      where: { workflowItemId: item.id, folderType: "need_correction" },
+    });
+  }
+
+  await prisma.workflowItem.update({
+    where: { id: item.id },
+    data: buildNeedCorrectionPickupPatch({
+      fileName: options.fileName,
+      designerLabel: options.designerLabel,
+      occurredAt: options.occurredAt,
+    }),
+  });
+  await markCorrectionPickup(item.id, options.designerLabel, options.occurredAt);
+  return true;
+}
+
+export async function applyNeedQcSubmitTransition(
+  item: WorkflowItemForTransition,
+  options: { fileName: string; occurredAt: Date }
+): Promise<boolean> {
+  if (!canSubmitItemToNeedQc(item)) return false;
+
+  await markCorrectionSubmitted(item.id, options.occurredAt);
+
+  const { editDurationSeconds, durationInferred } = computeEditDurationSeconds(
+    item.inProgressAt,
+    item.claimedAt,
+    options.occurredAt
+  );
+  await prisma.workflowItem.update({
+    where: { id: item.id },
+    data: buildNeedQcSubmitPatch({
+      fileName: options.fileName,
+      occurredAt: options.occurredAt,
+      needQcAt: options.occurredAt,
+      editDurationSeconds,
+      durationInferred,
+    }),
+  });
+  return true;
+}

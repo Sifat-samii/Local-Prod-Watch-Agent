@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Search } from "lucide-react";
+import { RefreshCw, Search } from "lucide-react";
 import {
   Button,
   Card,
@@ -276,25 +276,53 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
     }
   }, []);
 
-  const reconcileOrders = useCallback(
-    async (orderId?: string) => {
+  const reloadFromDisk = useCallback(
+    async (orderIds?: string[]) => {
       setRefreshing(true);
       try {
-        const result = await clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(orderId ? { orderId } : {}),
-        });
-        if (result.ok) {
-          await fetchOrders();
+        if (orderIds && orderIds.length > 0) {
+          const results = await Promise.all(
+            orderIds.map((orderId) =>
+              clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ orderId }),
+              })
+            )
+          );
+          const failed = results.find((result) => !result.ok);
+          if (failed && !failed.ok) {
+            setLoadWarning(failed.error);
+          } else {
+            setLoadWarning("");
+          }
         } else {
-          setLoadWarning(result.error);
+          const result = await clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (!result.ok) {
+            setLoadWarning(result.error);
+          } else {
+            setLoadWarning("");
+          }
         }
+        await fetchOrders();
       } finally {
         setRefreshing(false);
       }
     },
     [fetchOrders]
+  );
+
+  const reconcileOrders = useCallback(async () => {
+    await reloadFromDisk();
+  }, [reloadFromDisk]);
+
+  const reloadMainOrder = useCallback(
+    (mainOrder: MainOrder) => reloadFromDisk(mainOrder.categories.map((category) => category.id)),
+    [reloadFromDisk]
   );
 
   const loadOrdersInitial = useCallback(async () => {
@@ -322,21 +350,6 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
   useRealtime(loadOrdersLive);
 
   const allCategories = useMemo(() => flattenCategories(mainOrders), [mainOrders]);
-
-  const activeFileCount = useMemo(
-    () =>
-      allCategories.reduce(
-        (n, o) =>
-          n +
-          o.workflowItems.filter(
-            (w) =>
-              w.status !== "not_started" &&
-              !(w.status === "completed" || w.status === "final_qc" || w.hasFinalQc)
-          ).length,
-        0
-      ),
-    [allCategories]
-  );
 
   const filterOptions = useMemo(() => {
     const statuses = new Set<string>();
@@ -405,19 +418,12 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
       <Card className="lw-shell-card w-full !p-0 overflow-hidden rounded-xl">
         <CardHeader className="mb-0 border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
               <CardTitle className="lw-page-title">
                 {readOnly ? "Live Workflow" : "Live Workflow"}
               </CardTitle>
               <LiveStatusBadge refreshing={refreshing} />
             </div>
-            <p className="lw-page-subtitle max-w-xl text-left sm:text-right">
-              {readOnly
-                ? "Read-only floor view — updates when files move on disk"
-                : "Updates instantly when folders are created, files enter progress, or files move through QC"}
-              {activeFileCount > 0 && ` · ${activeFileCount} active file${activeFileCount === 1 ? "" : "s"}`}
-            </p>
           </div>
         </CardHeader>
         {loading ? (
@@ -444,6 +450,9 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
                   mainOrder={mainOrder}
                   workflowFilters={workflowFilters}
                   filtersActive={filtersActive}
+                  readOnly={readOnly}
+                  refreshing={refreshing}
+                  onReload={() => void reloadMainOrder(mainOrder)}
                 />
               ))}
               {filtersActive && totalFilteredItems === 0 && (
@@ -466,6 +475,30 @@ function LiveStatusBadge({ refreshing }: { refreshing: boolean }) {
       />
       {refreshing ? "Updating…" : "Live"}
     </span>
+  );
+}
+
+function LiveWorkflowReloadButton({
+  onReload,
+  refreshing,
+}: {
+  onReload: () => void;
+  refreshing: boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      className="lw-reload-btn"
+      title="Sync from disk — update statuses, file names, and paths"
+      aria-label="Sync workflow from disk"
+      disabled={refreshing}
+      onClick={onReload}
+    >
+      <RefreshCw className={cn("lw-reload-btn-icon", refreshing && "animate-spin")} />
+      <span>{refreshing ? "Syncing…" : "Sync"}</span>
+    </Button>
   );
 }
 
@@ -614,10 +647,16 @@ function LiveMainOrderPanel({
   mainOrder,
   workflowFilters,
   filtersActive,
+  readOnly,
+  refreshing,
+  onReload,
 }: {
   mainOrder: MainOrder;
   workflowFilters: WorkflowFilters;
   filtersActive: boolean;
+  readOnly: boolean;
+  refreshing: boolean;
+  onReload: () => void;
 }) {
   const visibleCategories = useMemo(() => {
     const sorted = sortCategories(mainOrder.categories);
@@ -676,6 +715,12 @@ function LiveMainOrderPanel({
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
             <div className="flex flex-wrap items-stretch justify-end gap-2">
+              {!readOnly && (
+                <>
+                  <LiveWorkflowReloadButton onReload={onReload} refreshing={refreshing} />
+                  <span className="lw-stat-divider" aria-hidden />
+                </>
+              )}
               <MainOrderStatPill value={orderCount} label={orderCount === 1 ? "Order" : "Orders"} />
               <MainOrderStatPill
                 value={designerCount}

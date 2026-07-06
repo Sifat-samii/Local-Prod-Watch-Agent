@@ -13,7 +13,6 @@ import { NoShiftConfiguredError, requireCurrentShiftId } from "@/lib/shift-resol
 import { designerKeysMatch, isValidAssignmentFormat, isValidQcAssignmentFormat, qcKeysMatch } from "@/lib/folder-utils";
 import {
   ensureDesignerFolders,
-  ensureDesignerSubmissionFolders,
   ensureFinalDoneCategoryFolder,
   ensureQcFolders,
   ensureSystemOrderFolders,
@@ -101,7 +100,6 @@ async function addDesignersToOrder(orderId: string, shiftId: string, rawNames: s
   }
 
   await ensureDesignerFolders(order.folderPath, toAdd);
-  await ensureDesignerSubmissionFolders(order.folderPath, toAdd);
 
   for (const designerName of toAdd) {
     await prisma.orderAssignedDesigner.create({
@@ -320,7 +318,6 @@ export async function POST(req: NextRequest) {
 
     await ensureSystemOrderFolders(trackedFolderPath);
     await ensureDesignerFolders(trackedFolderPath, uniqueNames);
-    await ensureDesignerSubmissionFolders(trackedFolderPath, uniqueNames);
     await ensureQcFolders(trackedFolderPath, uniqueQcs);
 
     const order = await prisma.order.create({

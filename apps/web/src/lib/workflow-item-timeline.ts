@@ -225,11 +225,11 @@ export function buildWorkflowItemTimeline(input: WorkflowItemTimelineInput): Wor
     });
     if (log.reclaimedAt) {
       entries.push({
-        state: "Correction reclaimed",
-        eventType: "correction_reclaimed",
+        state: "In progress",
+        eventType: "in_progress",
         occurredAt: toIso(log.reclaimedAt),
         path: null,
-        note: log.reclaimedByDesigner ? `By ${log.reclaimedByDesigner}` : null,
+        note: log.reclaimedByDesigner ? `Correction pickup by ${log.reclaimedByDesigner}` : null,
       });
     }
   }

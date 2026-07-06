@@ -36,35 +36,11 @@ function resolveQcFolderPath(orderPath: string, qcName: string): string | null {
   return folderPath;
 }
 
-function resolveDesignerSubmissionFolderPath(orderPath: string, designerName: string): string | null {
-  const name = designerName.trim();
-  if (!isValidAssignmentFormat(name)) return null;
-
-  const orderRoot = path.resolve(orderPath);
-  const needQcRoot = path.resolve(orderRoot, NEED_QC_FOLDER_NAME);
-  const folderPath = path.resolve(needQcRoot, name);
-  if (path.dirname(folderPath) !== needQcRoot) return null;
-  return folderPath;
-}
-
 export async function ensureDesignerFolders(orderPath: string, designerNames: string[]): Promise<string[]> {
   const createdOrExisting: string[] = [];
 
   for (const designerName of designerNames) {
     const folderPath = resolveDesignerFolderPath(orderPath, designerName);
-    if (!folderPath) continue;
-    await fs.mkdir(folderPath, { recursive: true });
-    createdOrExisting.push(path.basename(folderPath));
-  }
-
-  return createdOrExisting;
-}
-
-export async function ensureDesignerSubmissionFolders(orderPath: string, designerNames: string[]): Promise<string[]> {
-  const createdOrExisting: string[] = [];
-
-  for (const designerName of designerNames) {
-    const folderPath = resolveDesignerSubmissionFolderPath(orderPath, designerName);
     if (!folderPath) continue;
     await fs.mkdir(folderPath, { recursive: true });
     createdOrExisting.push(path.basename(folderPath));

@@ -332,6 +332,43 @@
     background: linear-gradient(90deg, color-mix(in srgb, var(--primary) 88%, #1e40af) 0%, var(--primary) 100%);
   }
 
+  .live-workflow .lw-reload-btn {
+    @apply inline-flex min-h-[3.25rem] shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold shadow-sm transition-all duration-150;
+    border-color: color-mix(in srgb, var(--primary) 40%, var(--lw-border));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 10%, white) 0%,
+      color-mix(in srgb, var(--primary) 4%, white) 100%
+    );
+    color: var(--primary);
+  }
+
+  .live-workflow .lw-reload-btn:hover:not(:disabled) {
+    border-color: var(--primary);
+    background-color: var(--primary-muted);
+    color: var(--primary);
+  }
+
+  .live-workflow .lw-reload-btn:focus-visible {
+    @apply outline-none ring-2 ring-primary ring-offset-1;
+  }
+
+  .live-workflow .lw-reload-btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .live-workflow .lw-reload-btn-icon {
+    @apply h-3.5 w-3.5 shrink-0;
+  }
+
+  .live-workflow .lw-reload-btn:disabled {
+    @apply cursor-not-allowed opacity-60;
+  }
+
+  .live-workflow .lw-stat-divider {
+    @apply mx-0.5 w-px self-stretch bg-[var(--lw-border)];
+  }
+
   .live-workflow .lw-workflow-table {
     @apply w-full text-sm;
   }

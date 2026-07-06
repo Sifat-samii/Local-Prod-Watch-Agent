@@ -17,6 +17,7 @@ import {
   parseDesignerFolder,
   parseQcFolder,
   designerKeysMatch,
+  isDesignerRootFilePath,
 } from "@/lib/folder-utils";
 import { pickAuthoritativeFileLocation } from "@/lib/file-location";
 import {
@@ -55,6 +56,13 @@ import {
 } from "@/lib/employee-directory";
 import { normalizeTargetKey, parseTargetTimesCsv, resolveCategoryTimings } from "@/lib/client-target-times";
 import { approvedOvertimeToCsv } from "@/lib/admin-overtime";
+import {
+  formatWrongFolderDetails,
+  formatWrongFolderRecoveryHint,
+  getValidRecoveryFolders,
+  isWrongFolderRecoveryDestination,
+  shouldSkipWrongFolderMark,
+} from "@/lib/wrong-folder-recovery";
 import { escapeCsvCell, rowsToCsv } from "@/lib/csv-export";
 import { validateCreateClientInput } from "@/lib/clients";
 import {
@@ -476,8 +484,6 @@ describe("designer folder filesystem helpers", () => {
       expect(created).toEqual(["Abul Kalam_1474", "Md Asif Babu_1473"]);
       expect((await fs.stat(path.join(dir, "Abul Kalam_1474"))).isDirectory()).toBe(true);
       expect((await fs.stat(path.join(dir, "Md Asif Babu_1473"))).isDirectory()).toBe(true);
-      await expect(fs.stat(path.join(dir, "Abul Kalam_1474", "Claimed"))).rejects.toBeTruthy();
-      await expect(fs.stat(path.join(dir, "Md Asif Babu_1473", "Claimed"))).rejects.toBeTruthy();
       await expect(fs.stat(path.join(dir, "bad"))).rejects.toBeTruthy();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -1134,6 +1140,48 @@ describe("issues-analytics helpers", () => {
 
     expect(filterIssuesByType(items, "revert")).toHaveLength(1);
     expect(filterIssuesByType(items, "all")).toHaveLength(2);
+  });
+});
+
+describe("wrong-folder recovery", () => {
+  it("maps recovery folders per workflow status", () => {
+    expect(getValidRecoveryFolders("need_qc")).toEqual({
+      previous: ["need_qc"],
+      forward: ["qc"],
+    });
+    expect(getValidRecoveryFolders("in_progress")).toEqual({
+      previous: ["designer"],
+      forward: ["need_qc"],
+    });
+  });
+
+  it("accepts previous or forward destinations while wrong-folder is active", () => {
+    expect(isWrongFolderRecoveryDestination("need_qc", "need_qc")).toBe(true);
+    expect(isWrongFolderRecoveryDestination("need_qc", "qc")).toBe(true);
+    expect(isWrongFolderRecoveryDestination("need_qc", "ready_to_deliver")).toBe(false);
+    expect(shouldSkipWrongFolderMark({ status: "need_qc", hasWrongFolderStatus: true }, "qc")).toBe(
+      true
+    );
+    expect(shouldSkipWrongFolderMark({ status: "need_qc", hasWrongFolderStatus: false }, "qc")).toBe(
+      false
+    );
+  });
+
+  it("formats dual recovery hints", () => {
+    expect(formatWrongFolderRecoveryHint("need_qc")).toContain("return to _Need_QC");
+    expect(formatWrongFolderRecoveryHint("need_qc")).toContain("move forward to QC folder");
+    expect(formatWrongFolderDetails("photo.psd", "need_qc", "_QC_Done")).toContain("photo.psd");
+  });
+});
+
+describe("designer root file paths", () => {
+  it("detects files directly in designer folders", () => {
+    const order = "C:/orders/Test";
+    expect(isDesignerRootFilePath(order, "C:/orders/Test/Abul Kalam_1474/photo.psd")).toBe(true);
+    expect(isDesignerRootFilePath(order, "C:/orders/Test/Abul Kalam_1474/_Claimed/photo.psd")).toBe(
+      false
+    );
+    expect(isDesignerRootFilePath(order, "C:/orders/Test/Abul Kalam_1474/sub/photo.psd")).toBe(false);
   });
 });
 

@@ -57,7 +57,7 @@ not_started -> in_progress -> need_qc -> qc_in_progress -> completed
 
 Final QC is additive: `WorkflowItem.status` stays `completed` and `hasFinalQc: true` is set when a file is detected in `_Final Done/<main order>/<category>`. The UI shows **QC Completed + Final QC**.
 
-`claimed` and `in_qc` are legacy concepts only. `WorkflowItem.status` does not actively use them.
+Designer folder entry writes `in_progress`. `in_qc` is a legacy concept only; active QC status uses `qc_in_progress`.
 
 ## Core Modules
 
@@ -116,7 +116,7 @@ Current master-data sources:
 | Physical Event | Function | Result |
 |----------------|----------|--------|
 | File enters designer folder | `processFileInDesignerFolder` | `in_progress` |
-| File enters Need QC root/designer subfolder | `processNeedQcPaste` | `need_qc`, plus `wrong_folder` if the designer subfolder is not the assigned designer |
+| File enters Need QC root or nested subfolder (except QC folders) | `processNeedQcPaste` | `need_qc` |
 | File enters `_Need_QC/_CH_<Name>_<ID>_QC` | `processQcFolderPaste` | `qc_in_progress`, clears `qc_revert` |
 | File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
 | File enters `_QC_Done` | `processReadyToDeliverPaste` | `completed` |

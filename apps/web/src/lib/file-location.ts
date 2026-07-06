@@ -6,6 +6,7 @@ export const FILE_LOCATION_PRIORITY = [
   "need_qc",
   "designer",
   "root",
+  "inventory",
   "unknown",
 ] as const;
 

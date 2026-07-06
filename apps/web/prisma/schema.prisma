@@ -192,6 +192,7 @@ model WorkflowItem {
   orderId              String
   order                Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   baseName             String
+  inventoryRelativePath String @default("")
   rawFileName          String
   rawRelativePath      String
   extension            String
@@ -205,6 +206,7 @@ model WorkflowItem {
   needQcAt             DateTime?
   inQcAt               DateTime?
   qcInProgressAt       DateTime?
+  correctionInProgressAt DateTime?
   completedAt          DateTime?
   editDurationSeconds  Int?
   qcDurationSeconds    Int?
@@ -229,7 +231,8 @@ model WorkflowItem {
   revertLogs    FileRevertLog[]
   correctionLogs CorrectionLog[]
 
-  @@unique([orderId, baseName])
+  @@unique([orderId, inventoryRelativePath])
+  @@index([orderId, baseName])
   @@index([orderId, status])
 }
 

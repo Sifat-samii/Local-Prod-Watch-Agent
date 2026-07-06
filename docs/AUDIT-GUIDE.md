@@ -58,7 +58,6 @@ Expected result: tests pass, lint passes, build succeeds.
 |------|----------|
 | Designer folder entry | `not_started` -> `in_progress` |
 | Need QC paste | `in_progress` -> `need_qc` |
-| Need QC wrong designer subfolder | Stays `need_qc` and shows secondary `wrong_folder`; clears when moved to the correct designer folder |
 | QC folder entry | `need_qc` -> `qc_in_progress` |
 | Need Correction paste | Only `qc_in_progress` -> `need_correction` |
 | Need Correction reclaim | Only `need_correction` -> `in_progress` through designer folder |
@@ -98,7 +97,7 @@ Expected result: tests pass, lint passes, build succeeds.
 ## Audit Questions
 
 1. Does code match `docs/WORKFLOW.md`?
-2. Are there any remaining active `claimed` or `in_qc` statuses?
+2. Does designer flow match `docs/WORKFLOW.md` (`not_started` at order root -> `in_progress` in designer folder -> `need_qc`)?
 3. Does reconciliation map designer folders to `in_progress` and QC folders to `qc_in_progress`?
 4. Are QC folders created/accepted inside `_Need_QC`?
 5. Does `_QC_Done` require a matching QC file?

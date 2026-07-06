@@ -200,17 +200,6 @@ export function getNestedQcFolderFromParts(parts: string[]): string | null {
   return parseQcFolder(parts[1])?.folderName ?? null;
 }
 
-export function getNestedNeedQcDesignerFolderFromParts(parts: string[]): string | null {
-  if (parts.length < 3) return null;
-  if (!isNeedQcFolder(parts[0])) return null;
-  if (parseQcFolder(parts[1])) return null;
-  return parseDesignerFolder(parts[1])?.folderName ?? null;
-}
-
-export function getNestedNeedQcDesignerFolderFromPath(orderPath: string, filePath: string): string | null {
-  return getNestedNeedQcDesignerFolderFromParts(getRelativePathPartsFromOrder(orderPath, filePath));
-}
-
 export function getNestedQcFolderFromPath(orderPath: string, filePath: string): string | null {
   return getNestedQcFolderFromParts(getRelativePathPartsFromOrder(orderPath, filePath));
 }
@@ -245,6 +234,18 @@ export function getRootSubfolder(orderPath: string, filePath: string): string | 
 export function isDesignerFilePath(orderPath: string, filePath: string): boolean {
   const rootSub = getRootSubfolder(orderPath, filePath);
   return !!(rootSub && parseDesignerFolder(rootSub));
+}
+
+/** Image file sitting directly in a designer folder root (not in a subfolder). */
+export function isDesignerRootFilePath(orderPath: string, filePath: string): boolean {
+  const parts = getRelativePathPartsFromOrder(orderPath, filePath);
+  return parts.length === 2 && !!parseDesignerFolder(parts[0] ?? "");
+}
+
+export function getDesignerFolderFromPath(orderPath: string, filePath: string): string | null {
+  const parts = getRelativePathPartsFromOrder(orderPath, filePath);
+  if (parts.length < 2) return null;
+  return parseDesignerFolder(parts[0] ?? "") ? parts[0]! : null;
 }
 
 /** Prefer assigned spelling when folder casing differs. */

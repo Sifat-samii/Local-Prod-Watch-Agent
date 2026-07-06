@@ -88,7 +88,6 @@ OrderFolder/
 ├── raw images
 ├── Designer Name_ID/
 ├── _Need_QC/
-│   ├── Designer Name_ID/
 │   └── _CH_QC Name_ID_QC/
 ├── _Need_Correction/
 └── _QC_Done/
@@ -115,9 +114,8 @@ Key rules:
 
 - Files start as `not_started` inside the tracked order category folder.
 - Moving/copying an image into a designer folder changes it to `in_progress`.
-- Moving a matching edited file into `_Need_QC` or a designer folder under `_Need_QC` changes it to `need_qc`.
+- Moving a matching edited file into `_Need_QC` (any subfolder except QC folders) changes it to `need_qc`.
 - Files inside `_Need_QC/_CH_<QC Name>_<ID>_QC` are `qc_in_progress`.
-- A file inside the wrong designer folder under `_Need_QC` stays `need_qc` and receives `wrong_folder`.
 - Moving a QC In Progress file into `_Need_Correction` changes it to `need_correction`.
 - Moving a Need Correction file back to a designer folder changes it to `in_progress`.
 - Moving a QC In Progress file into `_QC_Done` changes it to `completed` (displayed as **QC Completed**); the category order becomes `qc_done` when all files are complete.

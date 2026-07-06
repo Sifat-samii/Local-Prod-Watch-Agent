@@ -376,6 +376,10 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
   if (payload.eventType === "file_moved" && payload.fromPath && payload.toPath) {
 
+    // #region agent log
+    fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'event-router.ts:file_moved',message:'routing file_moved',data:{orderId:order.id,fileName,fromPath:payload.fromPath,toPath:payload.toPath},timestamp:Date.now(),hypothesisId:'H1'})}).catch(()=>{});
+    // #endregion
+
     await processFileMoved(
 
       order.id,

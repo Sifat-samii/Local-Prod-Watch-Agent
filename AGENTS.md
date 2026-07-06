@@ -28,6 +28,8 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Concern | Primary files |
 |---------|---------------|
 | State machine | `apps/web/src/lib/state-engine.ts` |
+| Wrong-folder recovery | `apps/web/src/lib/wrong-folder-recovery.ts` |
+| Correction pickup/submit | `apps/web/src/lib/correction-workflow.ts` |
 | Agent event routing | `apps/web/src/lib/event-router.ts` |
 | Disk <-> DB sync | `apps/web/src/lib/order-reconcile.ts` |
 | Folder/name rules | `apps/web/src/lib/folder-utils.ts` |
@@ -84,7 +86,7 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 
 ## Current Workflow Conventions
 
-- `claimed` is not an active status. Designer-folder entry writes `in_progress`.
+- Designer folder entry writes `in_progress`. The raw file stays in the designer folder while the designer edits locally.
 - `in_qc` is not an active status. QC-folder entry writes `qc_in_progress`.
 - Workflow items are keyed by `baseName` per order.
 - File instances track physical files at detected folder locations.

@@ -32,14 +32,14 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Nested Registered Orders UI | Done | Main Order panels with nested category cards, aggregated progress, main-level Ready to Upload |
 | Live Workflow | Done | Separate `/shift-incharge/production` page with QC Completed / QC Completed + Final QC labels |
 | Registered order management | Done | Separate `/shift-incharge/orders` page |
-| Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_QC_Done`, designer submission folders under `_Need_QC`, `_CH_<Name>_<ID>_QC` QC folders |
+| Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_QC_Done`, `_CH_<Name>_<ID>_QC` QC folders inside `_Need_QC` |
 | Auto-create Final Done folders | Done | `_Final Done/<main order>/<category>` per registered category |
 | Assign designers | Done | Creates/removes designer folders |
 | Assign QC | Done | Creates/removes QC folders inside `_Need_QC` |
 | Manual matching QC folder discovery | Done | Valid manually-created QC folders are accepted by folder naming rules |
 | Watch order folders | Done | `apps/watch-agent` polls active watches and posts events |
 | Designer state | Done | Designer folder entry -> `in_progress` |
-| Need QC state | Done | Active anywhere under `_Need_QC` except QC-owned folders; validates wrong designer subfolders |
+| Need QC state | Done | Active anywhere under `_Need_QC` except QC-owned folders |
 | QC In Progress state | Done | `_Need_QC/_CH_<Name>_<ID>_QC` entry -> `qc_in_progress`; clears `qc_revert` |
 | Need Correction state | Done | Only current `qc_in_progress` files can become `need_correction` |
 | QC Completed state | Done | `_QC_Done` full filename match; UI label **QC Completed** |
@@ -112,7 +112,7 @@ ready_to_upload
 - `Order.finalDonePath` stores the per-category `_Final Done/<main order>/<category>` path used during reconciliation.
 - `MainOrder.finalDoneRootPath` stores the shared `_Final Done` root entered at registration.
 - Ready to Upload approval is stored on `MainOrder.readyToUploadAt` / `readyToUploadById` for main orders.
-- `claimedAt` remains as a legacy/internal timestamp, set with `inProgressAt` during designer-folder entry.
+- `inProgressAt` is set when a file enters a designer folder and work begins.
 - `inQcAt` remains as a legacy/internal timestamp; active QC status uses `qcInProgressAt`.
 - Local-open fields remain in `WorkflowItem` but are inactive.
 - Employee assignment is DB-backed at runtime; the production employee CSV is stored under Prisma data and static seed data remains as fallback.
@@ -138,4 +138,4 @@ pnpm lint
 pnpm build
 ```
 
-Current test count: 68 tests across core, security, and workflow integration suites.
+Current test count: 109 tests across core, security, and workflow integration suites.

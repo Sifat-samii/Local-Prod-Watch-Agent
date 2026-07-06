@@ -4,7 +4,6 @@ import {
   designerKeysMatch,
   getBaseName,
   getExtension,
-  getNestedNeedQcDesignerFolderFromParts,
   getNestedQcFolderFromParts,
   getRelativePathFromOrder,
   isImageFile,
@@ -17,6 +16,7 @@ import {
   parseQcFolder,
   qcKeysMatch,
   resolveDesignerLabel,
+  isDesignerRootFilePath,
 } from "./folder-utils";
 import { prisma } from "./db";
 import { pickAuthoritativeFileLocation, type FileLocKind } from "./file-location";
@@ -30,6 +30,23 @@ import { NEED_QC_FOLDER_NAME } from "./designer-folders";
 import { processFolderCreated, processFolderDeleted } from "./state-engine";
 import { findTargetTime, resolveOrderFileImageCategory } from "./client-target-times";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
+import {
+  formatWrongFolderDetails,
+  shouldSkipWrongFolderMark,
+  WRONG_FOLDER_CLEAR_FIELDS,
+} from "./wrong-folder-recovery";
+import {
+  applyCorrectionPickupTransition,
+  applyNeedQcSubmitTransition,
+  buildCompletedPatch,
+  buildInProgressPatch,
+  buildNeedCorrectionPatch,
+  buildNeedQcTouchPatch,
+  buildQcInProgressPatch,
+  buildQcRevertPatch,
+  canSubmitItemToNeedQc,
+  latestImageFileData,
+} from "./workflow-transitions";
 
 type LocKind = FileLocKind;
 
@@ -82,8 +99,7 @@ function classifyLocatedFile(
     return { relativePath, fileName, baseName, kind: "designer", rootFolder: root };
   }
   if (isNeedQcFolder(root)) {
-    const nestedDesignerFolder = getNestedNeedQcDesignerFolderFromParts(parts);
-    return { relativePath, fileName, baseName, kind: "need_qc", rootFolder: nestedDesignerFolder ?? root };
+    return { relativePath, fileName, baseName, kind: "need_qc", rootFolder: root };
   }
   if (isNeedCorrectionFolder(root)) {
     return { relativePath, fileName, baseName, kind: "need_correction", rootFolder: root };
@@ -189,19 +205,6 @@ function pickLocation(locs: LocatedFile[]): LocatedFile | null {
   return pickAuthoritativeFileLocation(locs);
 }
 
-function latestImageFileData(fileName: string) {
-  return isImageFile(fileName)
-    ? {
-        rawFileName: fileName,
-        extension: getExtension(fileName),
-      }
-    : {};
-}
-
-function needQcDesignerMismatch(expectedDesigner: string | null, nestedDesignerFolder: string | null): boolean {
-  return !!(expectedDesigner && nestedDesignerFolder && !designerKeysMatch(expectedDesigner, nestedDesignerFolder));
-}
-
 async function createPersistentFlag(
   orderId: string,
   flagType: string,
@@ -226,14 +229,13 @@ async function createPersistentFlag(
 async function markWrongFolderStatus(
   item: { id: string; status: string },
   fileName: string,
-  attemptedFolder: string,
-  expected: string
+  attemptedFolder: string
 ) {
   await prisma.workflowItem.update({
     where: { id: item.id },
     data: {
       hasWrongFolderStatus: true,
-      wrongFolderDetails: `"${fileName}" is ${item.status} and cannot enter ${attemptedFolder}. Expected: ${expected}.`,
+      wrongFolderDetails: formatWrongFolderDetails(fileName, item.status, attemptedFolder),
       wrongFolderAt: new Date(),
     },
   });
@@ -346,6 +348,16 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
   let changed = false;
 
+  const legacyCorrection = items.filter((i) => i.status === "correction_in_progress");
+  for (const legacyItem of legacyCorrection) {
+    await prisma.workflowItem.update({
+      where: { id: legacyItem.id },
+      data: { status: "in_progress" },
+    });
+    legacyItem.status = "in_progress";
+    changed = true;
+  }
+
   for (const item of items) {
     const locs = byBase.get(item.baseName.toLowerCase()) ?? [];
     const loc = pickLocation(locs);
@@ -411,72 +423,84 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
     if (loc.kind === "designer" && loc.rootFolder) {
       const designerLabel = resolveDesignerLabel(loc.rootFolder, assignedNames);
+      const fullPath = path.join(orderPath, loc.relativePath);
 
-      if (item.status !== "not_started" && item.status !== "need_correction") {
-        if (item.status === "in_progress" && item.designerName && designerKeysMatch(item.designerName, designerLabel)) {
-          if (item.hasWrongFolderStatus) {
-            await prisma.workflowItem.update({
-              where: { id: item.id },
-              data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
-            });
-            changed = true;
-          }
+      if (item.status === "need_correction") {
+        if (!isDesignerRootFilePath(orderPath, fullPath)) {
           continue;
         }
-        await markWrongFolderStatus(
-          item,
-          loc.fileName,
-          loc.rootFolder,
-          item.status === "in_progress" ? "_Need_QC" : "the next valid workflow folder"
-        );
-        changed = true;
+        // #region agent log
+        fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'order-reconcile.ts:need_correction:designer',message:'reconcile correction pickup',data:{itemId:item.id,baseName:item.baseName,designerLabel,locKind:loc.kind,fileName:loc.fileName},timestamp:Date.now(),hypothesisId:'H5'})}).catch(()=>{});
+        // #endregion
+        const applied = await applyCorrectionPickupTransition(item, {
+          fileName: loc.fileName,
+          designerLabel,
+          occurredAt,
+          clearNeedCorrectionInstances: true,
+        });
+        if (applied) changed = true;
         continue;
       }
 
-      const nextInProgressAt = item.status === "need_correction" ? occurredAt : item.inProgressAt ?? item.claimedAt ?? occurredAt;
+      if (
+        (item.status === "not_started" || item.status === "claimed") &&
+        isDesignerRootFilePath(orderPath, fullPath)
+      ) {
+        const nextInProgressAt = item.inProgressAt ?? occurredAt;
+        const needsUpdate =
+          !item.designerName ||
+          !designerKeysMatch(item.designerName, designerLabel) ||
+          item.status === "claimed";
 
-      const needsUpdate =
-        !item.designerName ||
-        !designerKeysMatch(item.designerName, designerLabel) ||
-        item.inProgressAt?.getTime() !== nextInProgressAt.getTime();
-
-      if (needsUpdate) {
-        await prisma.fileInstance.deleteMany({ where: { workflowItemId: item.id } });
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: {
-            status: "in_progress",
-            ...latestImageFileData(loc.fileName),
-            designerName: designerLabel,
-            qcName: null,
-            claimedAt: item.status === "need_correction" ? occurredAt : item.claimedAt ?? occurredAt,
-            inProgressAt: nextInProgressAt,
-            localWorkPath: item.localWorkPath,
-            openedByProcess: item.openedByProcess,
-            workstationName: item.workstationName,
-            windowsUsername: item.windowsUsername,
-            isReverted: false,
-            needQcAt: null,
-            needQcFileName: null,
-            inQcAt: null,
-            qcInProgressAt: null,
-            completedAt: null,
-            completedFileName: null,
-            editDurationSeconds: null,
-            qcDurationSeconds: null,
-            durationInferred: false,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
-          },
-        });
-        changed = true;
+        if (needsUpdate) {
+          await prisma.workflowItem.update({
+            where: { id: item.id },
+            data: buildInProgressPatch({
+              fileName: loc.fileName,
+              designerLabel,
+              occurredAt,
+              inProgressAt: nextInProgressAt,
+            }),
+          });
+          changed = true;
+        }
+        if (item.hasWrongFolderStatus && shouldSkipWrongFolderMark(item, "designer")) {
+          await prisma.workflowItem.update({
+            where: { id: item.id },
+            data: WRONG_FOLDER_CLEAR_FIELDS,
+          });
+          changed = true;
+        }
+        continue;
       }
+
+      if (
+        item.status === "in_progress" &&
+        item.designerName &&
+        designerKeysMatch(item.designerName, designerLabel)
+      ) {
+        if (item.hasWrongFolderStatus) {
+          await prisma.workflowItem.update({
+            where: { id: item.id },
+            data: WRONG_FOLDER_CLEAR_FIELDS,
+          });
+          changed = true;
+        }
+        continue;
+      }
+
+      if (item.status !== "not_started" && item.status !== "claimed" && item.status !== "need_correction") {
+        if (!shouldSkipWrongFolderMark(item, "designer")) {
+          await markWrongFolderStatus(item, loc.fileName, loc.rootFolder);
+          changed = true;
+        }
+        continue;
+      }
+
       continue;
     }
 
     if (loc.kind === "need_qc") {
-      const nestedDesignerFolder = loc.rootFolder && parseDesignerFolder(loc.rootFolder) ? loc.rootFolder : null;
       if (item.status === "qc_in_progress") {
         await recordFileRevert({
           orderId,
@@ -498,62 +522,47 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         );
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: {
-            status: "need_qc",
-            ...latestImageFileData(loc.fileName),
-            needQcFileName: loc.fileName,
-            qcName: null,
-            inQcAt: null,
-            qcInProgressAt: null,
-            qcDurationSeconds: null,
-            hasWrongFolderStatus: needQcDesignerMismatch(item.designerName, nestedDesignerFolder),
-            wrongFolderDetails: needQcDesignerMismatch(item.designerName, nestedDesignerFolder)
-              ? `"${loc.fileName}" belongs to ${item.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${item.designerName}.`
-              : null,
-            wrongFolderAt: needQcDesignerMismatch(item.designerName, nestedDesignerFolder) ? new Date() : null,
-          },
+          data: buildQcRevertPatch(loc.fileName),
         });
         changed = true;
         continue;
       }
       if (!["in_progress", "need_qc"].includes(item.status)) {
-        await markWrongFolderStatus(
-          item,
-          loc.fileName,
-          "_Need_QC",
-          "designer folder first, then _Need_QC only from In Progress"
-        );
-        changed = true;
+        if (!shouldSkipWrongFolderMark(item, "need_qc")) {
+          await markWrongFolderStatus(item, loc.fileName, "_Need_QC");
+          changed = true;
+        }
         continue;
       }
-      const wrongDesigner = needQcDesignerMismatch(item.designerName, nestedDesignerFolder);
-      if (item.status === "need_qc" && item.hasWrongFolderStatus && !wrongDesigner) {
+      if (item.status === "need_qc" && item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
+          data: WRONG_FOLDER_CLEAR_FIELDS,
         });
         changed = true;
       }
-      if (item.status !== "need_qc" || item.needQcFileName !== loc.fileName || item.rawFileName !== loc.fileName || wrongDesigner !== item.hasWrongFolderStatus) {
+      if (item.status === "in_progress") {
+        if (!canSubmitItemToNeedQc(item)) {
+          if (!shouldSkipWrongFolderMark(item, "need_qc")) {
+            await markWrongFolderStatus(item, loc.fileName, "_Need_QC");
+            changed = true;
+          }
+          continue;
+        }
+        const applied = await applyNeedQcSubmitTransition(item, {
+          fileName: loc.fileName,
+          occurredAt,
+        });
+        if (applied) changed = true;
+        continue;
+      }
+      if (
+        item.status === "need_qc" &&
+        (item.needQcFileName !== loc.fileName || item.rawFileName !== loc.fileName)
+      ) {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: {
-            status: "need_qc",
-            ...latestImageFileData(loc.fileName),
-            needQcFileName: loc.fileName,
-            needQcAt: item.needQcAt ?? occurredAt,
-            completedAt: null,
-            completedFileName: null,
-            qcName: null,
-            inQcAt: null,
-            qcInProgressAt: null,
-            qcDurationSeconds: null,
-            hasWrongFolderStatus: wrongDesigner,
-            wrongFolderDetails: wrongDesigner
-              ? `"${loc.fileName}" belongs to ${item.designerName} and cannot enter ${nestedDesignerFolder}. Expected: ${item.designerName}.`
-              : null,
-            wrongFolderAt: wrongDesigner ? new Date() : null,
-          },
+          data: buildNeedQcTouchPatch(loc.fileName),
         });
         changed = true;
       }
@@ -564,39 +573,29 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
       const qcParsed = parseQcFolder(loc.rootFolder);
       const qcName = qcParsed?.folderName ?? loc.rootFolder;
       if (!["need_qc", "qc_in_progress"].includes(item.status)) {
-        await markWrongFolderStatus(
-          item,
-          loc.fileName,
-          loc.rootFolder,
-          "_Need_QC first, then QC folder only from Need QC"
-        );
-        changed = true;
+        if (!shouldSkipWrongFolderMark(item, "qc")) {
+          await markWrongFolderStatus(item, loc.fileName, loc.rootFolder ?? "QC folder");
+          changed = true;
+        }
         continue;
       }
       if (item.status === "qc_in_progress" && item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
+          data: WRONG_FOLDER_CLEAR_FIELDS,
         });
         changed = true;
       }
       if (item.status !== "qc_in_progress") {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: {
-            status: "qc_in_progress",
-            ...latestImageFileData(loc.fileName),
-            needQcFileName: loc.fileName,
+          data: buildQcInProgressPatch({
+            fileName: loc.fileName,
             qcName,
-            inQcAt: item.inQcAt ?? occurredAt,
-            qcInProgressAt: item.qcInProgressAt ?? item.inQcAt ?? occurredAt,
-            completedAt: null,
-            completedFileName: null,
-            qcDurationSeconds: null,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
-          },
+            occurredAt,
+            inQcAt: item.inQcAt,
+            qcInProgressAt: item.qcInProgressAt,
+          }),
         });
         changed = true;
       } else if (item.qcName?.toLowerCase() !== qcName.toLowerCase()) {
@@ -614,19 +613,16 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
     if (loc.kind === "need_correction") {
       if (item.status !== "qc_in_progress" && item.status !== "need_correction") {
-        await markWrongFolderStatus(
-          item,
-          loc.fileName,
-          "_Need_Correction",
-          "QC folder first, then _Need_Correction only from QC In Progress"
-        );
-        changed = true;
+        if (!shouldSkipWrongFolderMark(item, "need_correction")) {
+          await markWrongFolderStatus(item, loc.fileName, "_Need_Correction");
+          changed = true;
+        }
         continue;
       }
       if (item.status === "need_correction" && item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
+          data: WRONG_FOLDER_CLEAR_FIELDS,
         });
         changed = true;
       }
@@ -637,15 +633,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         const correctionNumber = previousCorrections + 1;
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: {
-            status: "need_correction",
-            completedAt: null,
-            completedFileName: null,
-            qcDurationSeconds: null,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
-          },
+          data: buildNeedCorrectionPatch(),
         });
         await prisma.correctionLog.create({
           data: {
@@ -686,34 +674,27 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
     if (loc.kind === "ready_to_deliver") {
       if (item.status !== "qc_in_progress" && item.status !== "completed") {
-        await markWrongFolderStatus(
-          item,
-          loc.fileName,
-          "_QC_Done",
-          "QC folder first, then _QC_Done only from QC In Progress"
-        );
-        changed = true;
+        if (!shouldSkipWrongFolderMark(item, "ready_to_deliver")) {
+          await markWrongFolderStatus(item, loc.fileName, "_QC_Done");
+          changed = true;
+        }
         continue;
       }
       if (item.status === "completed" && item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: { hasWrongFolderStatus: false, wrongFolderDetails: null, wrongFolderAt: null },
+          data: WRONG_FOLDER_CLEAR_FIELDS,
         });
         changed = true;
       }
       if (item.status !== "completed" || item.completedFileName !== loc.fileName) {
         await prisma.workflowItem.update({
           where: { id: item.id },
-          data: {
-            status: "completed",
-            ...latestImageFileData(loc.fileName),
-            completedFileName: loc.fileName,
-            completedAt: item.completedAt ?? occurredAt,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
-          },
+          data: buildCompletedPatch({
+            fileName: loc.fileName,
+            occurredAt,
+            completedAt: item.completedAt,
+          }),
         });
         changed = true;
       }
@@ -729,12 +710,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
       if (!finalFile) continue;
 
       if (item.status !== "completed" && item.status !== "final_qc") {
-        await markWrongFolderStatus(
-          item,
-          finalFile.fileName,
-          "_Final Done",
-          "_QC_Done first, then _Final Done only from Completed"
-        );
+        await markWrongFolderStatus(item, finalFile.fileName, "_Final Done");
         changed = true;
         continue;
       }
