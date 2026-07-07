@@ -1011,6 +1011,59 @@ describe("workflow integration", () => {
     expect(log?.reclaimedAt).toBeTruthy();
   });
 
+  it("designer revert log records reclaim when another designer picks up the file", async () => {
+    const { order, dir } = await setupOrder(["photo.psd"], ["Abul Kalam_1474", "Md Asif Babu_1473"]);
+    const { designerFile } = await startDesignerInProgress(order.id, dir, {
+      fileName: "photo.psd",
+      designer: "Abul Kalam_1474",
+    });
+    const rootFile = path.join(dir, "photo.psd");
+    await fs.rename(designerFile, rootFile);
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        fromPath: designerFile,
+        toPath: rootFile,
+        filePath: rootFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    const reverted = await item(order.id);
+    expect(reverted?.status).toBe("not_started");
+    expect(reverted?.isReverted).toBe(true);
+    const revertLog = await prisma.fileRevertLog.findFirst({
+      where: { workflowItemId: reverted!.id, revertType: "designer" },
+    });
+    expect(revertLog).toBeTruthy();
+    expect(revertLog?.reclaimedAt).toBeNull();
+
+    const otherDesigner = "Md Asif Babu_1473";
+    await ensureDesignerFolders(dir, [otherDesigner]);
+    const pickupFile = path.join(dir, otherDesigner, "photo.psd");
+    await fs.mkdir(path.dirname(pickupFile), { recursive: true });
+    await fs.rename(rootFile, pickupFile);
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        fromPath: rootFile,
+        toPath: pickupFile,
+        filePath: pickupFile,
+        fileName: "photo.psd",
+      })
+    );
+
+    const reclaimed = await item(order.id);
+    expect(reclaimed?.status).toBe("in_progress");
+    expect(reclaimed?.designerName).toBe(otherDesigner);
+    const reclaimedLog = await prisma.fileRevertLog.findFirst({
+      where: { workflowItemId: reclaimed!.id, revertType: "designer" },
+    });
+    expect(reclaimedLog?.reclaimedBy).toBe(otherDesigner);
+    expect(reclaimedLog?.reclaimedAt).toBeTruthy();
+    expect(reclaimedLog?.revertDurationSeconds).not.toBeNull();
+  });
+
   it("reconciliation only promotes to QC In Progress from Need QC", async () => {
     const { order, dir } = await setupOrder(["photo.jpg", "retouch.jpg"], ["Abul Kalam_1474", "Md Asif Babu_1473"]);
     const needQcFile = path.join(dir, "_Need_QC", "retouch.psd");

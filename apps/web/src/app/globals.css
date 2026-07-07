@@ -493,7 +493,7 @@
   }
 
   .live-workflow .lw-modal-overlay {
-    @apply fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[3px];
+    @apply fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[3px];
   }
 
   .live-workflow .lw-modal-panel {
@@ -922,4 +922,23 @@
     @apply flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5
       text-[13px] text-[var(--lw-text-secondary)] hover:bg-[var(--lw-row-alt)];
   }
+}
+
+/* Team assignment panel — compact scroll lists */
+.tap-list-scroll,
+.tap-assigned-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+
+.tap-list-scroll::-webkit-scrollbar,
+.tap-assigned-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.tap-list-scroll::-webkit-scrollbar-thumb,
+.tap-assigned-scroll::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.55);
 }

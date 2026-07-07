@@ -172,9 +172,6 @@ export async function applyNeedCorrectionSubmitTransition(
     occurredAt: Date;
   }
 ): Promise<boolean> {
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'workflow-transitions.ts:applyNeedCorrectionSubmitTransition',message:'correction submit',data:{itemId:item.id,itemStatus:item.status,fileName:options.fileName,qcName:item.qcName},timestamp:Date.now(),hypothesisId:'H7',runId:'post-fix'})}).catch(()=>{});
-  // #endregion
   if (item.status !== "qc_in_progress" || !item.qcName) return false;
 
   await prisma.fileInstance.deleteMany({
@@ -283,9 +280,6 @@ export async function applyCorrectionPickupTransition(
     clearNeedCorrectionInstances?: boolean;
   }
 ): Promise<boolean> {
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'workflow-transitions.ts:applyCorrectionPickupTransition',message:'pickup attempt',data:{itemId:item.id,itemStatus:item.status,designerLabel:options.designerLabel,fileName:options.fileName},timestamp:Date.now(),hypothesisId:'H3',runId:'post-fix'})}).catch(()=>{});
-  // #endregion
   if (item.status !== "need_correction") return false;
 
   if (options.clearNeedCorrectionInstances) {

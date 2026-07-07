@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ChevronDown,
@@ -939,16 +940,16 @@ function LiveMainOrderPanel({
                     {panelAlerts.wrongFolder} wrong folder
                   </span>
                 )}
-                {panelAlerts.needCorrection > 0 && (
-                  <span className="lw-panel-alert lw-panel-alert-danger">
-                    <AlertTriangle className="h-3 w-3" />
-                    {panelAlerts.needCorrection} correction
-                  </span>
-                )}
                 {(panelAlerts.qcRevert > 0 || panelAlerts.unreclaimedRevert > 0) && (
                   <span className="lw-panel-alert lw-panel-alert-warning">
                     <AlertTriangle className="h-3 w-3" />
                     {panelAlerts.qcRevert + panelAlerts.unreclaimedRevert} revert
+                  </span>
+                )}
+                {panelAlerts.needCorrection > 0 && (
+                  <span className="lw-panel-alert lw-panel-alert-warning">
+                    <AlertTriangle className="h-3 w-3" />
+                    {panelAlerts.needCorrection} correction
                   </span>
                 )}
               </div>
@@ -2351,6 +2352,12 @@ function LogModal({
   onClose: () => void;
   wide?: boolean;
 }) {
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") onClose();
@@ -2359,34 +2366,39 @@ function LogModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  return (
-    <div
-      className="lw-modal-overlay"
-      onClick={onClose}
-      role="presentation"
-    >
+  if (!mounted) return null;
+
+  return createPortal(
+    <div className="live-workflow">
       <div
-        className={cn("lw-modal-panel", wide && "lw-modal-panel-wide")}
-        onClick={(e) => e.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="lw-log-modal-title"
+        className="lw-modal-overlay"
+        onClick={onClose}
+        role="presentation"
       >
-        <div className="lw-modal-header">
-          <h3 id="lw-log-modal-title" className="lw-modal-title">
-            {title}
-          </h3>
-          <button
-            type="button"
-            className="lw-drawer-close"
-            onClick={onClose}
-            aria-label="Close"
-          >
-            <X className="h-4 w-4" />
-          </button>
+        <div
+          className={cn("lw-modal-panel", wide && "lw-modal-panel-wide")}
+          onClick={(e) => e.stopPropagation()}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lw-log-modal-title"
+        >
+          <div className="lw-modal-header">
+            <h3 id="lw-log-modal-title" className="lw-modal-title">
+              {title}
+            </h3>
+            <button
+              type="button"
+              className="lw-drawer-close"
+              onClick={onClose}
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="lw-modal-body">{children}</div>
         </div>
-        <div className="lw-modal-body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

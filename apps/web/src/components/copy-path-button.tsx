@@ -143,16 +143,16 @@ export function PathWithCopy({
   return (
     <div
       className={cn(
-        inline ? "inline-flex max-w-full min-w-0 items-center gap-1" : "flex min-w-0 gap-1",
-        multiline ? "items-start" : !inline && "items-center",
+        multiline
+          ? "flex w-full min-w-0 items-start gap-1"
+          : "inline-flex max-w-full min-w-0 items-center gap-1",
         className
       )}
     >
       <span
         className={cn(
           "min-w-0 font-mono text-xs leading-5 text-muted-foreground",
-          inline || multiline ? "truncate" : "flex-1 truncate",
-          multiline && "break-all whitespace-pre-wrap",
+          multiline ? "flex-1 break-all whitespace-pre-wrap" : "truncate",
           pathClassName
         )}
         title={path}

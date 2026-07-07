@@ -90,7 +90,8 @@ export function computeAlerts(category: CategoryAlertInput): AlertCounts {
 
   for (const item of category.workflowItems) {
     if (item.hasWrongFolderStatus) wrongFolder++;
-    if (item.status === "need_correction") needCorrection++;
+    const hasCorrectionFlag = item.fileFlags?.some((f) => f.flagType === "correction");
+    if (item.status === "need_correction" || hasCorrectionFlag) needCorrection++;
     for (const flag of item.fileFlags ?? []) {
       if (flag.flagType === "qc_revert") qcRevert++;
       if (flag.flagType === "newly_added") newlyAdded++;

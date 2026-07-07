@@ -546,6 +546,13 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           });
           changed = true;
         }
+        const logChanged = await markLatestRevertReclaimed(
+          item.id,
+          "designer",
+          designerLabel,
+          occurredAt
+        );
+        changed = changed || logChanged;
         if (item.hasWrongFolderStatus && shouldSkipWrongFolderMark(item, "designer")) {
           await prisma.workflowItem.update({
             where: { id: item.id },

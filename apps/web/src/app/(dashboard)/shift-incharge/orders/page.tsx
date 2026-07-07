@@ -18,9 +18,12 @@ import {
 } from "@/components/ui";
 import { OrderOverview } from "@/components/orders/order-overview";
 import { RegisteredOrdersSection } from "@/components/orders/registered-orders-section";
+import {
+  TeamAssignmentPanel,
+  type TeamAssignmentEmployee,
+} from "@/components/orders/team-assignment-panel";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { cn } from "@/lib/utils";
-import { WEEKLY_SHIFT_BY_EMPLOYEE_ID } from "@/lib/weekly-shift-roster";
 
 interface ScanResult {
   imageCount: number;
@@ -36,21 +39,7 @@ interface TreeEntry {
   children?: TreeEntry[];
 }
 
-interface EmployeeOption {
-  name: string;
-  employeeId: string;
-  designation: string;
-  assignmentName: string;
-  weeklyShiftLabel: string | null;
-  weeklyShiftWeek: string | null;
-  weeklyShiftStartsAt: string | null;
-  weeklyShiftEndsAt: string | null;
-  weeklyShiftRealtime: boolean;
-}
-
-function employeeShiftLabel(employee: EmployeeOption): string {
-  return employee.weeklyShiftLabel ?? WEEKLY_SHIFT_BY_EMPLOYEE_ID[employee.employeeId] ?? "";
-}
+type EmployeeOption = TeamAssignmentEmployee;
 
 interface TargetTimeOption {
   id: string;
@@ -59,125 +48,6 @@ interface TargetTimeOption {
   targetMinutesPerImage: number;
   productionMinutesPerImage?: number | null;
   qcMinutesPerImage?: number | null;
-}
-
-function assignmentOptionMatches(employee: EmployeeOption, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  const shift = employeeShiftLabel(employee);
-  const compactQuery = q.replace(/[^a-z0-9]/g, "");
-  return [
-    employee.assignmentName,
-    employee.name,
-    employee.employeeId,
-    employee.designation,
-    shift,
-  ].some((value) => {
-    const normalized = value.toLowerCase();
-    return normalized.includes(q) || normalized.replace(/[^a-z0-9]/g, "").includes(compactQuery);
-  });
-}
-
-function EmployeeAssignmentInput({
-  value,
-  onChange,
-  options,
-  placeholder,
-  onEnter,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  options: EmployeeOption[];
-  placeholder: string;
-  onEnter: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const filteredOptions = useMemo(
-    () => options.filter((employee) => assignmentOptionMatches(employee, value)),
-    [options, value]
-  );
-
-  return (
-    <div className="relative flex-1">
-      <Input
-        className="pr-9"
-        value={value}
-        onFocus={() => setOpen(true)}
-        onChange={(e) => {
-          onChange(e.target.value);
-          setOpen(true);
-        }}
-        placeholder={placeholder}
-        onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), onEnter())}
-        onBlur={() => window.setTimeout(() => setOpen(false), 120)}
-      />
-      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground text-xs">
-        v
-      </span>
-      {open && filteredOptions.length > 0 && (
-        <div className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-y-auto rounded-lg border border-border bg-card shadow-elevated text-foreground">
-          {filteredOptions.map((employee) => {
-            const shift = employeeShiftLabel(employee) || "Shift not listed";
-            const shiftTiming =
-              employee.weeklyShiftStartsAt && employee.weeklyShiftEndsAt
-                ? `${new Date(employee.weeklyShiftStartsAt).toLocaleString()} - ${new Date(
-                    employee.weeklyShiftEndsAt
-                  ).toLocaleString()}`
-                : "";
-            return (
-              <button
-                key={`${employee.employeeId}-${employee.assignmentName}`}
-                type="button"
-                className="w-full px-3 py-2.5 text-left bg-card hover:bg-card-hover focus:bg-card-hover focus:outline-none border-b border-border/60 last:border-b-0"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  onChange(employee.assignmentName);
-                  setOpen(false);
-                }}
-              >
-                <span className="block text-sm font-medium text-foreground">{employee.assignmentName}</span>
-                <span className="block text-xs text-muted-foreground mt-0.5">
-                  {employee.employeeId} - {employee.designation} - {shift}
-                  {shiftTiming ? ` - ${shiftTiming}` : ""}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function EmployeeAssignmentDatalists({
-  designerOptions,
-  qcOptions,
-}: {
-  designerOptions: EmployeeOption[];
-  qcOptions: EmployeeOption[];
-}) {
-  return (
-    <>
-      <datalist id="designer-assignment-options">
-        {designerOptions.map((employee) => (
-          <option
-            key={`${employee.employeeId}-designer`}
-            value={employee.assignmentName}
-            label={`${employee.employeeId} - ${employee.designation}`}
-          />
-        ))}
-      </datalist>
-      <datalist id="qc-assignment-options">
-        {qcOptions.map((employee) => (
-          <option
-            key={`${employee.employeeId}-qc`}
-            value={employee.assignmentName}
-            label={`${employee.employeeId} - ${employee.designation}`}
-          />
-        ))}
-      </datalist>
-    </>
-  );
 }
 
 function collectFolderPaths(entries: TreeEntry[]): string[] {
@@ -207,8 +77,6 @@ export default function OrdersPage() {
   const [productionMinutes, setProductionMinutes] = useState(15);
   const [qcMinutes, setQcMinutes] = useState(15);
   const [clientAverageMinutes, setClientAverageMinutes] = useState(15);
-  const [designerInput, setDesignerInput] = useState("");
-  const [qcInput, setQcInput] = useState("");
   const [designers, setDesigners] = useState<string[]>([]);
   const [qcs, setQcs] = useState<string[]>([]);
   const [designerOptions, setDesignerOptions] = useState<EmployeeOption[]>([]);
@@ -343,22 +211,6 @@ export default function OrdersPage() {
     }
   }
 
-  function addDesigner() {
-    const name = designerInput.trim();
-    if (name && !designers.includes(name)) {
-      setDesigners([...designers, name]);
-      setDesignerInput("");
-    }
-  }
-
-  function addQc() {
-    const name = qcInput.trim();
-    if (name && !qcs.includes(name)) {
-      setQcs([...qcs, name]);
-      setQcInput("");
-    }
-  }
-
   function handleClientChange(nextClientName: string) {
     setClientName(nextClientName);
     setImageCategory("");
@@ -428,7 +280,6 @@ export default function OrdersPage() {
 
   return (
     <div className="w-full space-y-5 animate-fade-in">
-      <EmployeeAssignmentDatalists designerOptions={designerOptions} qcOptions={qcOptions} />
 
       <div className="flex flex-wrap items-end gap-6 border-b border-border/60 pb-3">
         {(
@@ -578,7 +429,7 @@ export default function OrdersPage() {
                   disabled={!orderCategoryPath || scanning}
                   loading={scanning}
                 >
-                  {scanning ? "Scanning..." : "Scan category"}
+                  {scanning ? "Scanning..." : "Scan Folder"}
                 </Button>
               </div>
               {scan && (
@@ -589,66 +440,60 @@ export default function OrdersPage() {
               )}
             </section>
 
-            <section className="px-5 py-4 space-y-3">
-              <FormSectionLabel>Category & target times</FormSectionLabel>
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 xl:items-end">
-                <div className="sm:col-span-2 xl:col-span-1">
-                  <Label hint="Loaded from the selected client's target-time categories">Order category</Label>
-                  <select
-                    className="input-base"
-                    value={imageCategory}
-                    onChange={(e) => handleCategoryChange(e.target.value)}
-                    disabled={!clientName}
-                  >
-                    <option value="">Select category</option>
-                    {categoryOptions.map((category) => (
-                      <option key={category.id} value={category.imageCategory}>
-                        {category.imageCategory}
-                      </option>
-                    ))}
-                  </select>
+            <section className="px-5 py-4">
+              <div className="grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] xl:items-start">
+                <div className="min-w-0 space-y-2">
+                  <FormSectionLabel>Assignments</FormSectionLabel>
+                  <TeamAssignmentPanel
+                    designerOptions={designerOptions}
+                    qcOptions={qcOptions}
+                    designers={designers}
+                    qcs={qcs}
+                    onDesignersChange={setDesigners}
+                    onQcsChange={setQcs}
+                  />
                 </div>
-                <StepperInput label="Production time" value={productionMinutes} onChange={setProductionMinutes} />
-                <StepperInput label="QC time" value={qcMinutes} onChange={setQcMinutes} />
-                <StepperInput
-                  label="Client average"
-                  value={clientAverageMinutes}
-                  onChange={setClientAverageMinutes}
-                  hint={
-                    selectedTargetTime
-                      ? `Master data: ${selectedTargetTime.targetMinutesPerImage} min/image`
-                      : "Used as order average"
-                  }
-                />
+
+                <div className="min-w-0 space-y-3">
+                  <FormSectionLabel>Category & target times</FormSectionLabel>
+                  <div className="space-y-3 rounded-lg border border-border/60 bg-background/40 p-3">
+                    <div>
+                      <Label hint="Loaded from the selected client's target-time categories">Order category</Label>
+                      <select
+                        className="input-base"
+                        value={imageCategory}
+                        onChange={(e) => handleCategoryChange(e.target.value)}
+                        disabled={!clientName}
+                      >
+                        <option value="">Select category</option>
+                        {categoryOptions.map((category) => (
+                          <option key={category.id} value={category.imageCategory}>
+                            {category.imageCategory}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <StepperInput label="Production" value={productionMinutes} onChange={setProductionMinutes} />
+                      <StepperInput label="QC time" value={qcMinutes} onChange={setQcMinutes} />
+                      <StepperInput
+                        label="Average"
+                        value={clientAverageMinutes}
+                        onChange={setClientAverageMinutes}
+                        hint={
+                          selectedTargetTime
+                            ? `Master: ${selectedTargetTime.targetMinutesPerImage}m`
+                            : undefined
+                        }
+                      />
+                    </div>
+                  </div>
+                  <PriorityToggle checked={isPriority} onChange={setIsPriority} label="Priority" />
+                </div>
               </div>
             </section>
 
-            <section className="px-5 py-4 space-y-3">
-              <FormSectionLabel>Assignments</FormSectionLabel>
-              <div className="grid gap-4 lg:grid-cols-2">
-                <AssignmentField
-                  label="Assigned designers"
-                  inputValue={designerInput}
-                  onInputChange={setDesignerInput}
-                  options={designerOptions}
-                  onAdd={addDesigner}
-                  assigned={designers}
-                  onRemove={(name) => setDesigners(designers.filter((x) => x !== name))}
-                />
-                <AssignmentField
-                  label="Assigned QC"
-                  inputValue={qcInput}
-                  onInputChange={setQcInput}
-                  options={qcOptions}
-                  onAdd={addQc}
-                  assigned={qcs}
-                  onRemove={(name) => setQcs(qcs.filter((x) => x !== name))}
-                />
-              </div>
-            </section>
-
-            <div className="px-5 py-4 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 bg-muted/5">
-              <PriorityToggle checked={isPriority} onChange={setIsPriority} label="Priority category" />
+            <div className="px-5 py-4 flex justify-end bg-muted/5">
               <Button
                 className="w-full sm:w-auto sm:min-w-[200px]"
                 onClick={handlePush}
@@ -761,51 +606,6 @@ function FormSectionLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-function AssignmentField({
-  label,
-  inputValue,
-  onInputChange,
-  options,
-  onAdd,
-  assigned,
-  onRemove,
-}: {
-  label: string;
-  inputValue: string;
-  onInputChange: (value: string) => void;
-  options: EmployeeOption[];
-  onAdd: () => void;
-  assigned: string[];
-  onRemove: (name: string) => void;
-}) {
-  return (
-    <div className="rounded-lg border border-border/60 bg-background/40 p-3 space-y-2">
-      <Label>{label}</Label>
-      <div className="flex gap-2">
-        <EmployeeAssignmentInput
-          value={inputValue}
-          onChange={onInputChange}
-          options={options}
-          placeholder="Search name or ID"
-          onEnter={onAdd}
-        />
-        <Button type="button" variant="secondary" onClick={onAdd}>
-          Add
-        </Button>
-      </div>
-      {assigned.length > 0 ? (
-        <div className="flex flex-wrap gap-2 pt-1">
-          {assigned.map((name) => (
-            <DesignerTag key={name} name={name} onRemove={() => onRemove(name)} />
-          ))}
-        </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">No one assigned yet.</p>
-      )}
-    </div>
-  );
-}
-
 function StepperInput({
   label,
   value,
@@ -840,21 +640,5 @@ function StepperInput({
         </Button>
       </div>
     </div>
-  );
-}
-
-function DesignerTag({ name, onRemove }: { name: string; onRemove: () => void }) {
-  return (
-    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary-muted text-primary text-xs font-medium border border-primary/15">
-      {name}
-      <button
-        type="button"
-        onClick={onRemove}
-        className="w-4 h-4 rounded-full hover:bg-primary/20 flex items-center justify-center text-xs leading-none transition-colors"
-        aria-label={`Remove ${name}`}
-      >
-        x
-      </button>
-    </span>
   );
 }

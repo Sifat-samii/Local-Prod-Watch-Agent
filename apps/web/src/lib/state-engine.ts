@@ -608,6 +608,7 @@ async function promoteItemToDesignerInProgress(
   if (item.status !== "in_progress") {
     await logEvent(orderId, shiftId, "in_progress", filePath, fileName, item.id);
   }
+  await markLatestRevertReclaimed(item.id, "designer", designerLabel, occurredAt);
   await recalculateOrderStatus(orderId);
   return true;
 }
@@ -967,9 +968,6 @@ export async function processFileInDesignerFolder(
   if (!isDesignerFilePath(orderPath, filePath)) return;
 
   const rel = getRelativePathFromOrder(orderPath, filePath);
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:entry',message:'designer handler',data:{orderId,fileName,designerFolderName,relativePath:rel},timestamp:Date.now(),hypothesisId:'H2',runId:'post-fix'})}).catch(()=>{});
-  // #endregion
   const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
 
   if (!item) {
@@ -990,9 +988,6 @@ export async function processFileInDesignerFolder(
   );
 
   if (item.status === "need_correction") {
-    // #region agent log
-    fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:need_correction',message:'correction pickup branch',data:{orderId,itemId:item.id,fileName,designerLabel,relativePath:rel},timestamp:Date.now(),hypothesisId:'H3',runId:'post-fix'})}).catch(()=>{});
-    // #endregion
     await discoverDesigner(orderId, designerLabel);
     await checkAssignment(orderId, designerLabel);
     const applied = await applyCorrectionPickupTransition(item, {
@@ -1366,10 +1361,6 @@ export async function processNeedCorrectionPaste(
     filePath,
     fromPath: options?.fromPath,
   });
-
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processNeedCorrectionPaste',message:'correction paste',data:{orderId,fileName,fromPath:options?.fromPath,matchItemId:matchItem?.id,matchStatus:matchItem?.status},timestamp:Date.now(),hypothesisId:'H7',runId:'post-fix'})}).catch(()=>{});
-  // #endregion
 
   if (matchItem?.status === "qc_in_progress" && matchItem.qcName) {
     const applied = await applyNeedCorrectionSubmitTransition(matchItem, {
