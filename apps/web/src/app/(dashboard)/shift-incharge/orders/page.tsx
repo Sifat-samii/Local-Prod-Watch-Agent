@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { ChevronDown, ChevronRight, File, FileImage, FolderClosed } from "lucide-react";
 import {
   Button,
@@ -187,7 +188,10 @@ function collectFolderPaths(entries: TreeEntry[]): string[] {
 }
 
 export default function OrdersPage() {
-  const [activeTab, setActiveTab] = useState<"create" | "overview">("overview");
+  const searchParams = useSearchParams();
+  const [activeTab, setActiveTab] = useState<"create" | "overview">(() =>
+    searchParams.get("tab") === "overview" ? "overview" : "create"
+  );
   const [mainFolderName, setMainFolderName] = useState("");
   const [mainFolderPath, setMainFolderPath] = useState("");
   const [finalDonePath, setFinalDonePath] = useState("");
@@ -216,6 +220,10 @@ export default function OrdersPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [registeredOrdersRefreshKey, setRegisteredOrdersRefreshKey] = useState(0);
+
+  useEffect(() => {
+    setActiveTab(searchParams.get("tab") === "overview" ? "overview" : "create");
+  }, [searchParams]);
 
   useEffect(() => {
     async function loadEmployeeOptions() {
@@ -425,8 +433,8 @@ export default function OrdersPage() {
       <div className="flex flex-wrap items-end gap-6 border-b border-border/60 pb-3">
         {(
           [
-            { id: "overview" as const, label: "Order Overview" },
             { id: "create" as const, label: "Create Order" },
+            { id: "overview" as const, label: "Order Overview" },
           ] as const
         ).map((tab) => (
           <button

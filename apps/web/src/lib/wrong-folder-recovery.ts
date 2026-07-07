@@ -6,6 +6,7 @@ export type RecoveryFolderKind = Exclude<FileLocKind, "unknown">;
 
 const RECOVERY_FOLDER_LABELS: Record<RecoveryFolderKind, string> = {
   root: "order root",
+  inventory: "inventory folder",
   designer: "designer folder",
   need_qc: "_Need_QC",
   qc: "QC folder",
@@ -33,7 +34,7 @@ export function getValidRecoveryFolders(status: string): {
   switch (status as WorkflowStatus) {
     case "not_started":
     case "not_started_reverted":
-      return { previous: ["root"], forward: ["designer"] };
+      return { previous: ["root", "inventory"], forward: ["designer"] };
     case "in_progress":
       return { previous: ["designer"], forward: ["need_qc"] };
     case "need_qc":

@@ -24,6 +24,8 @@ import {
 
 } from "./folder-utils";
 
+import { isInventorySourcePath } from "./workflow-item-match";
+
 import {
   processFileAtOrderRoot,
 
@@ -51,7 +53,7 @@ import {
 
 } from "./state-engine";
 
-import { reconcileOrderFromDisk } from "./order-reconcile";
+import { reconcileOrderFromDisk, reconcileFinalDoneFromDisk } from "./order-reconcile";
 
 import { prisma } from "./db";
 import { NoShiftConfiguredError } from "./shift-resolve";
@@ -304,7 +306,15 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
   if (payload.eventType === "reconciliation") {
 
-    await reconcileOrderFromDisk(order.id, orderPath);
+    if (payload.reconcileScope === "final_done") {
+
+      await reconcileFinalDoneFromDisk(order.id);
+
+    } else {
+
+      await reconcileOrderFromDisk(order.id, orderPath);
+
+    }
 
     return { ok: true, refreshTier: "instant" as RefreshTier };
 
@@ -319,6 +329,22 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
   if (!isImageFile(fileName) && imageRequired) {
 
     return { ok: true, skipped: true, refreshTier: "none" as RefreshTier };
+
+  }
+
+
+
+  if (
+
+    imageRequired &&
+
+    payload.fileSize === 0 &&
+
+    (payload.eventType === "file_created" || payload.eventType === "file_moved")
+
+  ) {
+
+    return { ok: true, skipped: true, refreshTier: "none" as RefreshTier, reason: "zero_byte" };
 
   }
 
@@ -376,10 +402,6 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
   if (payload.eventType === "file_moved" && payload.fromPath && payload.toPath) {
 
-    // #region agent log
-    fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'event-router.ts:file_moved',message:'routing file_moved',data:{orderId:order.id,fileName,fromPath:payload.fromPath,toPath:payload.toPath},timestamp:Date.now(),hypothesisId:'H1'})}).catch(()=>{});
-    // #endregion
-
     await processFileMoved(
 
       order.id,
@@ -409,7 +431,7 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
   if (payload.eventType === "file_created") {
 
-    if (isOrderRootFile(orderPath, destPath)) {
+    if (isOrderRootFile(orderPath, destPath) || isInventorySourcePath(orderPath, destPath)) {
 
       await processFileAtOrderRoot(order.id, orderPath, destPath, fileName, occurredAt);
 
@@ -439,7 +461,29 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
 export async function getActiveWatches() {
 
-  return prisma.agentWatch.findMany({ where: { active: true } });
+  const watches = await prisma.agentWatch.findMany({ where: { active: true } });
+
+  if (watches.length === 0) return [];
+
+  const orders = await prisma.order.findMany({
+
+    where: { id: { in: watches.map((w) => w.orderId) } },
+
+    select: { id: true, finalDonePath: true },
+
+  });
+
+  const finalDoneById = new Map(orders.map((o) => [o.id, o.finalDonePath]));
+
+  return watches.map((w) => ({
+
+    orderId: w.orderId,
+
+    folderPath: w.folderPath,
+
+    finalDonePath: finalDoneById.get(w.orderId) ?? null,
+
+  }));
 
 }
 

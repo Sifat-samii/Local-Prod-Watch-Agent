@@ -16,10 +16,17 @@ import {
   parseQcFolder,
   qcKeysMatch,
   resolveDesignerLabel,
-  isDesignerRootFilePath,
+  isDesignerFilePath,
+  isUnderExcludedFolder,
 } from "./folder-utils";
 import { prisma } from "./db";
-import { pickAuthoritativeFileLocation, type FileLocKind } from "./file-location";
+import { type FileLocKind } from "./file-location";
+import {
+  findBestLocationForItem,
+  getEffectiveInventoryPath,
+  normalizeInventoryPath,
+  countItemsByBaseName,
+} from "./workflow-item-match";
 import {
   recalculateOrderStatus,
   resetWorkflowItemToNotStarted,
@@ -28,7 +35,7 @@ import {
 import { recordFileRevert } from "./revert-log";
 import { NEED_QC_FOLDER_NAME } from "./designer-folders";
 import { processFolderCreated, processFolderDeleted } from "./state-engine";
-import { findTargetTime, resolveOrderFileImageCategory } from "./client-target-times";
+import { resolveOrderFileImageCategory } from "./client-target-times";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
 import {
   formatWrongFolderDetails,
@@ -37,10 +44,10 @@ import {
 } from "./wrong-folder-recovery";
 import {
   applyCorrectionPickupTransition,
+  applyNeedCorrectionSubmitTransition,
   applyNeedQcSubmitTransition,
   buildCompletedPatch,
   buildInProgressPatch,
-  buildNeedCorrectionPatch,
   buildNeedQcTouchPatch,
   buildQcInProgressPatch,
   buildQcRevertPatch,
@@ -114,10 +121,14 @@ function classifyLocatedFile(
     return { relativePath, fileName, baseName, kind: "qc", rootFolder: root };
   }
 
+  if (parts.length >= 2) {
+    return { relativePath, fileName, baseName, kind: "inventory", rootFolder: root };
+  }
+
   return { relativePath, fileName, baseName, kind: "unknown", rootFolder: root };
 }
 
-/** Scan order root files and pipeline folders only — skip unrelated directories. */
+/** Scan order root, nested inventory folders, and pipeline folders. */
 async function scanAllLocatedFiles(
   orderPath: string,
   assignedDesignerNames: string[],
@@ -142,6 +153,26 @@ async function scanAllLocatedFiles(
     }
   }
 
+  async function walkInventory(dir: string) {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = getRelativePathFromOrder(orderPath, full);
+      if (entry.isDirectory()) {
+        if (isUnderExcludedFolder(rel + "/")) continue;
+        await walkInventory(full);
+      } else if (entry.isFile() && isImageFile(entry.name)) {
+        if (isUnderExcludedFolder(rel)) continue;
+        results.push(classifyLocatedFile(orderPath, full, entry.name, assignedDesignerNames, assignedQcNames));
+      }
+    }
+  }
+
   let entries;
   try {
     entries = await fs.readdir(orderPath, { withFileTypes: true });
@@ -155,6 +186,11 @@ async function scanAllLocatedFiles(
       results.push(classifyLocatedFile(orderPath, full, entry.name, assignedDesignerNames, assignedQcNames));
     } else if (entry.isDirectory() && isPipelineRootFolder(entry.name)) {
       await walkPipeline(full);
+    } else if (entry.isDirectory()) {
+      const rel = getRelativePathFromOrder(orderPath, full);
+      if (!isUnderExcludedFolder(rel + "/")) {
+        await walkInventory(full);
+      }
     }
   }
 
@@ -190,19 +226,72 @@ async function scanFinalDoneFiles(finalDonePath: string): Promise<FinalDoneFile[
   return results;
 }
 
-function groupByBaseName(files: LocatedFile[]): Map<string, LocatedFile[]> {
-  const map = new Map<string, LocatedFile[]>();
-  for (const file of files) {
-    const key = file.baseName.toLowerCase();
-    const list = map.get(key) ?? [];
-    list.push(file);
-    map.set(key, list);
-  }
-  return map;
-}
+/**
+ * Fast path: scan only the saved Final Done folder and apply `hasFinalQc`.
+ * Used for live Final Done watcher events; full reconcile still runs on the
+ * safety net and manual paths.
+ */
+export async function reconcileFinalDoneFromDisk(
+  orderId: string,
+  options: { recalculate?: boolean } = {}
+): Promise<boolean> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { finalDonePath: true },
+  });
+  if (!order?.finalDonePath) return false;
 
-function pickLocation(locs: LocatedFile[]): LocatedFile | null {
-  return pickAuthoritativeFileLocation(locs);
+  try {
+    await fs.access(order.finalDonePath);
+  } catch {
+    return false;
+  }
+
+  const occurredAt = new Date();
+  const finalFiles = await scanFinalDoneFiles(order.finalDonePath);
+  const finalByBase = new Map(finalFiles.map((file) => [file.baseName.toLowerCase(), file]));
+  const currentItems = await prisma.workflowItem.findMany({ where: { orderId } });
+  let changed = false;
+
+  for (const item of currentItems) {
+    const finalFile = finalByBase.get(item.baseName.toLowerCase());
+    if (!finalFile) continue;
+
+    if (item.status !== "completed" && item.status !== "final_qc") {
+      await markWrongFolderStatus(item, finalFile.fileName, "_Final Done");
+      changed = true;
+      continue;
+    }
+
+    const needsFinalQcUpdate =
+      !item.hasFinalQc ||
+      item.status === "final_qc" ||
+      item.finalQcFileName !== finalFile.fileName;
+    if (needsFinalQcUpdate) {
+      await prisma.workflowItem.update({
+        where: { id: item.id },
+        data: {
+          status: "completed",
+          ...latestImageFileData(finalFile.fileName),
+          completedFileName: item.completedFileName ?? finalFile.fileName,
+          completedAt: item.completedAt ?? occurredAt,
+          hasFinalQc: true,
+          finalQcAt: item.finalQcAt ?? occurredAt,
+          finalQcFileName: finalFile.fileName,
+          hasWrongFolderStatus: false,
+          wrongFolderDetails: null,
+          wrongFolderAt: null,
+        },
+      });
+      changed = true;
+    }
+  }
+
+  if (changed && options.recalculate !== false) {
+    await recalculateOrderStatus(orderId);
+  }
+
+  return changed;
 }
 
 async function createPersistentFlag(
@@ -339,12 +428,12 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   const assignedNames = assigned.map((a) => a.designerName);
   const assignedQcNames = assignedQcs.map((a) => a.qcName);
   const located = await scanAllLocatedFiles(orderPath, assignedNames, assignedQcNames);
-  const byBase = groupByBaseName(located);
   const items = await prisma.workflowItem.findMany({ where: { orderId } });
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { clientName: true, imageCategory: true, finalDonePath: true },
+    select: { imageCategory: true, avgEditMinutes: true, finalDonePath: true },
   });
+  const targetEditMinutes = order?.avgEditMinutes ?? null;
 
   let changed = false;
 
@@ -359,18 +448,14 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   }
 
   for (const item of items) {
-    const locs = byBase.get(item.baseName.toLowerCase()) ?? [];
-    const loc = pickLocation(locs);
+    const loc = findBestLocationForItem(item, located);
 
     if (!loc) {
       continue;
     }
 
-    if (loc.kind === "root") {
+    if (loc.kind === "root" || loc.kind === "inventory") {
       const imageCategory = resolveOrderFileImageCategory(loc.relativePath, order?.imageCategory);
-      const targetTime = order?.clientName
-        ? await findTargetTime(prisma, order.clientName, imageCategory)
-        : null;
       if (shouldRevertAtOrderRoot(item, loc.fileName)) {
         await recordFileRevert({
           orderId,
@@ -387,7 +472,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           rawRelativePath: loc.relativePath,
           extension: getExtension(loc.fileName),
           imageCategory,
-          targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+          targetEditMinutes,
           reverted: true,
         });
         changed = true;
@@ -399,7 +484,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           rawRelativePath: loc.relativePath,
           extension: getExtension(loc.fileName),
           imageCategory,
-          targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+          targetEditMinutes,
         });
         changed = true;
       } else if (item.rawFileName !== loc.fileName || item.rawRelativePath !== loc.relativePath || item.hasWrongFolderStatus) {
@@ -410,7 +495,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
             rawRelativePath: loc.relativePath,
             extension: getExtension(loc.fileName),
             imageCategory,
-            targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+            targetEditMinutes,
             hasWrongFolderStatus: false,
             wrongFolderDetails: null,
             wrongFolderAt: null,
@@ -426,12 +511,9 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
       const fullPath = path.join(orderPath, loc.relativePath);
 
       if (item.status === "need_correction") {
-        if (!isDesignerRootFilePath(orderPath, fullPath)) {
+        if (!isDesignerFilePath(orderPath, fullPath)) {
           continue;
         }
-        // #region agent log
-        fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'order-reconcile.ts:need_correction:designer',message:'reconcile correction pickup',data:{itemId:item.id,baseName:item.baseName,designerLabel,locKind:loc.kind,fileName:loc.fileName},timestamp:Date.now(),hypothesisId:'H5'})}).catch(()=>{});
-        // #endregion
         const applied = await applyCorrectionPickupTransition(item, {
           fileName: loc.fileName,
           designerLabel,
@@ -444,7 +526,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
       if (
         (item.status === "not_started" || item.status === "claimed") &&
-        isDesignerRootFilePath(orderPath, fullPath)
+        isDesignerFilePath(orderPath, fullPath)
       ) {
         const nextInProgressAt = item.inProgressAt ?? occurredAt;
         const needsUpdate =
@@ -626,48 +708,15 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         });
         changed = true;
       }
-      if (item.status === "qc_in_progress") {
-        const previousCorrections = await prisma.correctionLog.count({
-          where: { workflowItemId: item.id },
+      if (item.status === "qc_in_progress" && item.qcName) {
+        const applied = await applyNeedCorrectionSubmitTransition(item, {
+          fileName: loc.fileName,
+          filePath: path.join(orderPath, loc.relativePath),
+          relativePath: loc.relativePath,
+          occurredAt,
         });
-        const correctionNumber = previousCorrections + 1;
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: buildNeedCorrectionPatch(),
-        });
-        await prisma.correctionLog.create({
-          data: {
-            orderId,
-            workflowItemId: item.id,
-            fileName: loc.fileName,
-            baseName: item.baseName,
-            correctionNumber,
-            designerName: item.designerName,
-            qcName: item.qcName,
-            filePath: path.join(orderPath, loc.relativePath),
-            occurredAt,
-          },
-        });
-        const existingFlag = await prisma.fileFlag.findFirst({
-          where: { orderId, workflowItemId: item.id, flagType: "correction" },
-        });
-        if (existingFlag) {
-          await prisma.fileFlag.update({
-            where: { id: existingFlag.id },
-            data: { details: `correction x ${correctionNumber}`, fileName: loc.fileName },
-          });
-        } else {
-          await prisma.fileFlag.create({
-            data: {
-              orderId,
-              workflowItemId: item.id,
-              flagType: "correction",
-              details: `correction x ${correctionNumber}`,
-              fileName: loc.fileName,
-            },
-          });
-        }
-        changed = true;
+        if (applied) changed = true;
+        continue;
       }
       continue;
     }
@@ -702,94 +751,61 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   }
 
   if (order?.finalDonePath) {
-    const finalFiles = await scanFinalDoneFiles(order.finalDonePath);
-    const finalByBase = new Map(finalFiles.map((file) => [file.baseName.toLowerCase(), file]));
-    const currentItems = await prisma.workflowItem.findMany({ where: { orderId } });
-    for (const item of currentItems) {
-      const finalFile = finalByBase.get(item.baseName.toLowerCase());
-      if (!finalFile) continue;
-
-      if (item.status !== "completed" && item.status !== "final_qc") {
-        await markWrongFolderStatus(item, finalFile.fileName, "_Final Done");
-        changed = true;
-        continue;
-      }
-
-      const needsFinalQcUpdate =
-        !item.hasFinalQc ||
-        item.status === "final_qc" ||
-        item.finalQcFileName !== finalFile.fileName;
-      if (needsFinalQcUpdate) {
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: {
-            status: "completed",
-            ...latestImageFileData(finalFile.fileName),
-            completedFileName: item.completedFileName ?? finalFile.fileName,
-            completedAt: item.completedAt ?? occurredAt,
-            hasFinalQc: true,
-            finalQcAt: item.finalQcAt ?? occurredAt,
-            finalQcFileName: finalFile.fileName,
-            hasWrongFolderStatus: false,
-            wrongFolderDetails: null,
-            wrongFolderAt: null,
-          },
-        });
-        changed = true;
-      }
+    if (await reconcileFinalDoneFromDisk(orderId, { recalculate: false })) {
+      changed = true;
     }
   }
 
-  const knownBases = new Set(items.map((i) => i.baseName.toLowerCase()));
+  const knownInventoryPaths = new Set(
+    items.map((i) => getEffectiveInventoryPath(i).toLowerCase())
+  );
   for (const file of located) {
-    if (file.kind !== "root") continue;
-    const key = file.baseName.toLowerCase();
-    if (knownBases.has(key)) continue;
+    if (file.kind !== "root" && file.kind !== "inventory") continue;
+    const inventoryRelativePath = normalizeInventoryPath(file.relativePath);
+    const invKey = inventoryRelativePath.toLowerCase();
+    if (knownInventoryPaths.has(invKey)) continue;
     const imageCategory = resolveOrderFileImageCategory(file.relativePath, order?.imageCategory);
-    const targetTime = order?.clientName
-      ? await findTargetTime(prisma, order.clientName, imageCategory)
-      : null;
 
     await prisma.workflowItem.create({
       data: {
         orderId,
         baseName: file.baseName,
+        inventoryRelativePath,
         rawFileName: file.fileName,
         rawRelativePath: file.relativePath,
         extension: getExtension(file.fileName),
         imageCategory,
-        targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+        targetEditMinutes,
         status: "not_started",
       },
     });
     const added = await prisma.workflowItem.findUnique({
-      where: { orderId_baseName: { orderId, baseName: file.baseName } },
+      where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath } },
     });
     if (added) {
-      await createPersistentFlag(
-        orderId,
-        "newly_added",
-        `File "${file.fileName}" was added to the order root after registration`,
-        added.id,
-        file.fileName
-      );
-      if (order?.clientName && !targetTime) {
+      const duplicateCount = await countItemsByBaseName(orderId, file.baseName);
+      if (duplicateCount > 1) {
         await createPersistentFlag(
           orderId,
-          "missing_target_time",
-          imageCategory
-            ? `No target editing time found for client "${order.clientName}" and category "${imageCategory}"`
-            : `No category folder found for "${file.fileName}", so no target editing time could be matched for client "${order.clientName}"`,
+          "duplicate_file_name",
+          `Identical file name existing: "${file.fileName}" also appears in another inventory folder (${inventoryRelativePath})`,
           added.id,
           file.fileName
         );
       }
+      await createPersistentFlag(
+        orderId,
+        "newly_added",
+        `File "${file.fileName}" was added to inventory after registration (${inventoryRelativePath})`,
+        added.id,
+        file.fileName
+      );
       await prisma.order.update({
         where: { id: orderId },
         data: { totalImageCount: { increment: 1 } },
       });
     }
-    knownBases.add(key);
+    knownInventoryPaths.add(invKey);
     changed = true;
   }
 

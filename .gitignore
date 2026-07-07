@@ -5,5 +5,8 @@ dist
 .env.local
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 apps/watch-agent/.queue
+apps/watch-agent/agent-queue.db*
 .DS_Store

@@ -4,6 +4,7 @@ import {
   getCategoryTimeReport,
   getMainOrderTimeReport,
   listMainOrdersForTimeTracking,
+  type MainOrderTimeTrackingListItem,
 } from "@/lib/time-tracking-report";
 import { buildClientGapRollup } from "@/lib/client-analytics";
 
@@ -24,7 +25,7 @@ export async function GET(req: NextRequest) {
     if (list === "mainOrders") {
       const mainOrders = await listMainOrdersForTimeTracking();
       return NextResponse.json({
-        mainOrders: mainOrders.map((order) => ({
+        mainOrders: mainOrders.map((order: MainOrderTimeTrackingListItem) => ({
           id: order.id,
           mainFolderName: order.mainFolderName,
           clientName: order.clientName,

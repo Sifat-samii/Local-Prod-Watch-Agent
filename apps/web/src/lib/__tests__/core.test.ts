@@ -19,6 +19,13 @@ import {
   designerKeysMatch,
   isDesignerRootFilePath,
 } from "@/lib/folder-utils";
+import {
+  getDesignerInventorySuffix,
+  inventoryPathsMatch,
+  isInventorySourcePath,
+  normalizeInventoryPath,
+  resolveInventoryPathFromFileLocation,
+} from "@/lib/workflow-item-match";
 import { pickAuthoritativeFileLocation } from "@/lib/file-location";
 import {
   computeCategoryQcProgress,
@@ -88,6 +95,11 @@ import {
   resolveWorkflowItemCurrentPath,
 } from "@/lib/workflow-item-timeline";
 import {
+  imagePreviewContentType,
+  isBrowserPreviewableImage,
+  isPathAllowedForWorkflowPreview,
+} from "@/lib/workflow-item-preview";
+import {
   buildHourlySeries,
   getShiftWindowForWorkDate,
   itemTouchesWindow,
@@ -125,6 +137,33 @@ describe("folder-utils", () => {
     expect(isUnderExcludedFolder("_Dont Touch/photo.jpg")).toBe(true);
     expect(isUnderExcludedFolder("Category/_Notes/photo.jpg")).toBe(true);
     expect(isUnderExcludedFolder("Category/Retouch/photo.jpg")).toBe(false);
+  });
+
+  it("resolves inventory paths from nested source and designer batch copies", () => {
+    const orderPath = "E:/Orders/Category";
+    expect(normalizeInventoryPath("Batch A/photo.jpg")).toBe("Batch A/photo.jpg");
+    expect(
+      resolveInventoryPathFromFileLocation(
+        orderPath,
+        "E:/Orders/Category/Batch A/photo.jpg"
+      )
+    ).toBe("Batch A/photo.jpg");
+    expect(
+      resolveInventoryPathFromFileLocation(
+        orderPath,
+        "E:/Orders/Category/Abul Kalam_1474/Batch A/photo.jpg"
+      )
+    ).toBe("Batch A/photo.jpg");
+    expect(getDesignerInventorySuffix("Abul Kalam_1474/Batch A/photo.jpg")).toBe("Batch A/photo.jpg");
+    expect(
+      inventoryPathsMatch("Batch A/photo.jpg", "Abul Kalam_1474/Batch A/photo.jpg", "designer")
+    ).toBe(true);
+    expect(
+      isInventorySourcePath(orderPath, "E:/Orders/Category/Batch A/photo.jpg")
+    ).toBe(true);
+    expect(
+      isInventorySourcePath(orderPath, "E:/Orders/Category/Abul Kalam_1474/Batch A/photo.jpg")
+    ).toBe(false);
   });
 
   it("matches basenames ignoring extension", () => {
@@ -1123,7 +1162,7 @@ describe("issues-analytics helpers", () => {
       {
         id: "2",
         kind: "flag" as const,
-        type: "missing_target_time",
+        type: "wrong_folder",
         severity: "warning" as const,
         title: "t",
         details: "d",
@@ -1252,6 +1291,42 @@ describe("admin-overtime CSV", () => {
     expect(csv).toContain("Alice");
     expect(csv).not.toContain("Bob");
     expect(csv).toContain("40");
+  });
+});
+
+describe("workflow-item-preview", () => {
+  it("allows paths under order and final-done roots", () => {
+    expect(
+      isPathAllowedForWorkflowPreview(
+        "D:\\Orders\\CategoryA\\Designer_1001\\photo.jpg",
+        "D:\\Orders\\CategoryA",
+        "D:\\Final Done\\Client"
+      )
+    ).toBe(true);
+    expect(
+      isPathAllowedForWorkflowPreview(
+        "D:\\Final Done\\Client\\photo.jpg",
+        "D:\\Orders\\CategoryA",
+        "D:\\Final Done\\Client"
+      )
+    ).toBe(true);
+  });
+
+  it("rejects paths outside registered roots", () => {
+    expect(
+      isPathAllowedForWorkflowPreview(
+        "C:\\Windows\\photo.jpg",
+        "D:\\Orders\\CategoryA",
+        null
+      )
+    ).toBe(false);
+  });
+
+  it("maps preview content types and browser support", () => {
+    expect(imagePreviewContentType("photo.jpg")).toBe("image/jpeg");
+    expect(imagePreviewContentType("photo.psd")).toBe("application/octet-stream");
+    expect(isBrowserPreviewableImage("photo.jpg")).toBe(true);
+    expect(isBrowserPreviewableImage("photo.psd")).toBe(false);
   });
 });
 

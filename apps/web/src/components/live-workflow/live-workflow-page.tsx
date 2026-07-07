@@ -1,7 +1,26 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import Link from "next/link";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Columns3,
+  Eye,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import {
   Button,
   Card,
@@ -10,6 +29,7 @@ import {
   EmptyState,
   LoadingState,
   PathWithCopy,
+  CopyPathButton,
   WorkflowStatusBadge,
   StatusBadge,
   useRealtime,
@@ -17,14 +37,30 @@ import {
 import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { designerKeysMatch } from "@/lib/folder-utils";
-import { computeCategoryQcProgress, formatCategoryStatusLabel, isQcCompletedItem } from "@/lib/order-progress";
+import {
+  computeCategoryQcProgress,
+  isQcCompletedItem,
+} from "@/lib/order-progress";
 import type { WorkflowItemTimeline } from "@/lib/workflow-item-timeline";
+import {
+  computeAlerts,
+  computeGlobalAlerts,
+  formatStatusAge,
+  ageCategory,
+  statusAgeMs,
+} from "@/lib/live-workflow-priority";
 import { cn } from "@/lib/utils";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 interface WorkflowItem {
   id: string;
   baseName: string;
   rawFileName: string;
+  rawRelativePath?: string | null;
+  inventoryRelativePath?: string | null;
   status: string;
   hasFinalQc?: boolean;
   imageCategory: string | null;
@@ -35,6 +71,14 @@ interface WorkflowItem {
   hasWrongFolderStatus: boolean;
   wrongFolderDetails: string | null;
   wrongFolderAt: string | null;
+  // Timestamps (added to workflowItemSelect)
+  claimedAt?: string | null;
+  inProgressAt?: string | null;
+  needQcAt?: string | null;
+  qcInProgressAt?: string | null;
+  completedAt?: string | null;
+  editDurationSeconds?: number | null;
+  qcDurationSeconds?: number | null;
   fileFlags?: FileFlag[];
   revertLogs?: { revertedByDesigner: string | null; occurredAt: string }[];
 }
@@ -128,6 +172,12 @@ type WorkflowFilters = {
   qc: string;
 };
 
+type OptionalCol = "target" | "age" | "path";
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
 const WORKFLOW_STATUS_ORDER = [
   "not_started",
   "not_started_reverted",
@@ -143,6 +193,25 @@ const WORKFLOW_STATUS_ORDER = [
   "critical_error",
 ];
 
+const OPTIONAL_COLS: { key: OptionalCol; label: string }[] = [
+  { key: "target", label: "Target time" },
+  { key: "age", label: "Age in status" },
+  { key: "path", label: "File path" },
+];
+
+const DEFAULT_FILTERS: WorkflowFilters = {
+  search: "",
+  status: "",
+  designer: "",
+  qc: "",
+};
+
+const DEFAULT_VISIBLE_COLS = new Set<OptionalCol>(["age", "path"]);
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
 function employeeIdFromLabel(name: string | null): string | null {
   if (!name) return null;
   const m = name.match(/_(\d+)(?:_.*)?$/i);
@@ -157,21 +226,19 @@ function nameFilterMatch(value: string | null, filter: string): boolean {
 function itemMatchesSearch(item: WorkflowItem, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-
-  const revertedByDesigner = latestRevertedByDesigner(item);
+  const revertedBy = latestRevertedByDesigner(item);
   const parts = [
     item.rawFileName,
     item.baseName,
     item.designerName,
     item.qcName,
-    revertedByDesigner,
+    revertedBy,
     employeeIdFromLabel(item.designerName),
     employeeIdFromLabel(item.qcName),
-    employeeIdFromLabel(revertedByDesigner),
+    employeeIdFromLabel(revertedBy),
   ]
     .filter(Boolean)
     .map((p) => String(p).toLowerCase());
-
   return parts.some((p) => p.includes(q));
 }
 
@@ -184,11 +251,11 @@ function latestRevertedByDesigner(item: WorkflowItem): string | null {
 }
 
 function itemHasFlag(item: WorkflowItem, flagType: string): boolean {
-  return !!item.fileFlags?.some((flag) => flag.flagType === flagType);
+  return !!item.fileFlags?.some((f) => f.flagType === flagType);
 }
 
 function itemFlag(item: WorkflowItem, flagType: string): FileFlag | undefined {
-  return item.fileFlags?.find((flag) => flag.flagType === flagType);
+  return item.fileFlags?.find((f) => f.flagType === flagType);
 }
 
 function formatDateTime(value: string | null): string {
@@ -201,8 +268,34 @@ function formatMinutes(seconds: number | null): string {
   return `${Math.round((seconds / 60) * 10) / 10}`;
 }
 
-function filterWorkflowItems(items: WorkflowItem[], filters: WorkflowFilters): WorkflowItem[] {
+function itemAgeMs(item: WorkflowItem): number | null {
+  return statusAgeMs({
+    status: item.status,
+    inProgressAt: item.inProgressAt,
+    needQcAt: item.needQcAt,
+    qcInProgressAt: item.qcInProgressAt,
+    completedAt: item.completedAt,
+    wrongFolderAt: item.wrongFolderAt,
+    claimedAt: item.claimedAt,
+  });
+}
+
+function resolveItemCopyPath(item: WorkflowItem, orderFolderPath: string): string {
+  const rel = (item.inventoryRelativePath ?? item.rawRelativePath ?? "").trim();
+  if (!rel) return "";
+  if (/^[a-zA-Z]:[\\/]/.test(rel) || rel.startsWith("\\\\")) return rel;
+  const sep = orderFolderPath.includes("\\") ? "\\" : "/";
+  const base = orderFolderPath.replace(/[/\\]+$/, "");
+  const normalized = rel.replace(/^[/\\]+/, "").split(/[/\\]/).join(sep);
+  return `${base}${sep}${normalized}`;
+}
+
+function filterWorkflowItems(
+  items: WorkflowItem[],
+  filters: WorkflowFilters
+): WorkflowItem[] {
   return items.filter((item) => {
+    // Status filter
     if (filters.status) {
       if (filters.status === "reverted") {
         if (!isRevertedNotStarted(item)) return false;
@@ -217,31 +310,43 @@ function filterWorkflowItems(items: WorkflowItem[], filters: WorkflowFilters): W
       }
     }
 
+    // Designer filter
     if (
       filters.designer &&
       !nameFilterMatch(item.designerName, filters.designer) &&
       !nameFilterMatch(latestRevertedByDesigner(item), filters.designer)
-    ) {
+    )
       return false;
-    }
+
+    // QC filter
     if (filters.qc && !nameFilterMatch(item.qcName, filters.qc)) return false;
+
+    // Search filter
     if (!itemMatchesSearch(item, filters.search)) return false;
+
     return true;
   });
 }
 
 function hasActiveFilters(filters: WorkflowFilters): boolean {
-  return !!(filters.search.trim() || filters.status || filters.designer || filters.qc);
+  return !!(
+    filters.search.trim() ||
+    filters.status ||
+    filters.designer ||
+    filters.qc
+  );
 }
 
 function flattenCategories(mainOrders: MainOrder[]): Order[] {
-  return mainOrders.flatMap((main) => main.categories);
+  return mainOrders.flatMap((m) => m.categories);
 }
 
 function sortCategories(categories: Order[]): Order[] {
   return [...categories].sort((a, b) => {
     if (a.isPriority !== b.isPriority) return Number(b.isPriority) - Number(a.isPriority);
-    return (a.orderCategoryName ?? a.folderName).localeCompare(b.orderCategoryName ?? b.folderName);
+    return (a.orderCategoryName ?? a.folderName).localeCompare(
+      b.orderCategoryName ?? b.folderName
+    );
   });
 }
 
@@ -254,23 +359,66 @@ function mainOrderBadgeStatus(badge: string): string {
   return badge;
 }
 
+function mainOrderAssignmentCounts(categories: Order[]) {
+  const designers = new Set<string>();
+  const qcs = new Set<string>();
+  for (const cat of categories) {
+    for (const d of cat.assignedDesigners) designers.add(d.designerName);
+    for (const q of cat.assignedQcs) qcs.add(q.qcName);
+  }
+  return { orderCount: categories.length, designerCount: designers.size, qcCount: qcs.size };
+}
+
+// ---------------------------------------------------------------------------
+// Relative-time hook (updates every 30 s)
+// ---------------------------------------------------------------------------
+
+function useRelativeTime(ts: number | null): string {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!ts) return;
+    const id = setInterval(() => setTick((t) => t + 1), 30_000);
+    return () => clearInterval(id);
+  }, [ts]);
+  if (!ts) return "";
+  const mins = Math.floor((Date.now() - ts) / 60_000);
+  if (mins < 1) return "just now";
+  if (mins === 1) return "1m ago";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ago`;
+}
+
+// ---------------------------------------------------------------------------
+// Main page component
+// ---------------------------------------------------------------------------
+
 export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
   const [mainOrders, setMainOrders] = useState<MainOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadWarning, setLoadWarning] = useState("");
-  const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>({
-    search: "",
-    status: "",
-    designer: "",
-    qc: "",
-  });
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
+  const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>(DEFAULT_FILTERS);
+  const [visibleCols, setVisibleCols] = useState<Set<OptionalCol>>(DEFAULT_VISIBLE_COLS);
+
+  const toggleCol = useCallback((col: OptionalCol) => {
+    setVisibleCols((prev) => {
+      const next = new Set(prev);
+      if (next.has(col)) next.delete(col);
+      else next.add(col);
+      return next;
+    });
+  }, []);
+
+  // Fetch
   const fetchOrders = useCallback(async () => {
     const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders");
     if (result.ok) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
+      setLastSyncedAt(Date.now());
     } else {
       setLoadWarning(result.error);
     }
@@ -290,23 +438,17 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
               })
             )
           );
-          const failed = results.find((result) => !result.ok);
-          if (failed && !failed.ok) {
-            setLoadWarning(failed.error);
-          } else {
-            setLoadWarning("");
-          }
+          const failed = results.find((r) => !r.ok);
+          if (failed && !failed.ok) setLoadWarning(failed.error);
+          else setLoadWarning("");
         } else {
           const result = await clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({}),
           });
-          if (!result.ok) {
-            setLoadWarning(result.error);
-          } else {
-            setLoadWarning("");
-          }
+          if (!result.ok) setLoadWarning(result.error);
+          else setLoadWarning("");
         }
         await fetchOrders();
       } finally {
@@ -316,22 +458,18 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
     [fetchOrders]
   );
 
-  const reconcileOrders = useCallback(async () => {
-    await reloadFromDisk();
-  }, [reloadFromDisk]);
-
+  const reconcileOrders = useCallback(() => reloadFromDisk(), [reloadFromDisk]);
   const reloadMainOrder = useCallback(
-    (mainOrder: MainOrder) => reloadFromDisk(mainOrder.categories.map((category) => category.id)),
+    (mo: MainOrder) => reloadFromDisk(mo.categories.map((c) => c.id)),
     [reloadFromDisk]
   );
 
-  const loadOrdersInitial = useCallback(async () => {
+  useEffect(() => {
     setLoading(true);
-    await fetchOrders();
-    setLoading(false);
-    if (!readOnly) {
-      void reconcileOrders();
-    }
+    fetchOrders().then(() => {
+      setLoading(false);
+      if (!readOnly) void reconcileOrders();
+    });
   }, [fetchOrders, reconcileOrders, readOnly]);
 
   const loadOrdersLive = useCallback(async () => {
@@ -343,19 +481,15 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
     }
   }, [fetchOrders]);
 
-  useEffect(() => {
-    void loadOrdersInitial();
-  }, [loadOrdersInitial]);
-
   useRealtime(loadOrdersLive);
 
+  // Computed values
   const allCategories = useMemo(() => flattenCategories(mainOrders), [mainOrders]);
 
   const filterOptions = useMemo(() => {
     const statuses = new Set<string>();
     const designers = new Set<string>();
     const qcs = new Set<string>();
-
     for (const order of allCategories) {
       for (const item of order.workflowItems) {
         statuses.add(item.status);
@@ -364,14 +498,13 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
         if (isRevertedNotStarted(item)) statuses.add("reverted");
         if (item.hasWrongFolderStatus) statuses.add("wrong_folder");
         if (item.designerName) designers.add(item.designerName);
-        const revertedByDesigner = latestRevertedByDesigner(item);
-        if (revertedByDesigner) designers.add(revertedByDesigner);
+        const revertedBy = latestRevertedByDesigner(item);
+        if (revertedBy) designers.add(revertedBy);
         if (item.qcName) qcs.add(item.qcName);
       }
     }
-
-    const sortNames = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
-
+    const sortNames = (a: string, b: string) =>
+      a.localeCompare(b, undefined, { sensitivity: "base" });
     return {
       statuses: WORKFLOW_STATUS_ORDER.filter((s) => statuses.has(s)).concat(
         [...statuses].filter((s) => !WORKFLOW_STATUS_ORDER.includes(s)).sort()
@@ -392,10 +525,8 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   const filteredMainOrderCount = useMemo(() => {
     if (!filtersActive) return mainOrders.length;
-    return mainOrders.filter((main) =>
-      main.categories.some(
-        (category) => filterWorkflowItems(category.workflowItems, workflowFilters).length > 0
-      )
+    return mainOrders.filter((m) =>
+      m.categories.some((c) => filterWorkflowItems(c.workflowItems, workflowFilters).length > 0)
     ).length;
   }, [mainOrders, workflowFilters, filtersActive]);
 
@@ -408,6 +539,8 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
     [allCategories, workflowFilters]
   );
 
+  const lastSyncLabel = useRelativeTime(lastSyncedAt);
+
   return (
     <div className="live-workflow w-full animate-fade-in">
       {loadWarning && (
@@ -417,15 +550,22 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
       )}
 
       <Card className="lw-shell-card w-full !p-0 overflow-hidden rounded-xl">
-        <CardHeader className="mb-0 border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5">
-          <div className="flex min-w-0 items-center gap-3">
-              <CardTitle className="lw-page-title">
-                {readOnly ? "Live Workflow" : "Live Workflow"}
-              </CardTitle>
-              <LiveStatusBadge refreshing={refreshing} />
-            </div>
+        <CardHeader className="mb-0 w-full border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+            <CardTitle className="lw-page-title">Live Workflow</CardTitle>
+            <LiveStatusBadge refreshing={refreshing} />
+            {lastSyncLabel && (
+              <span className="lw-last-updated hidden sm:inline">
+                Synced {lastSyncLabel}
+              </span>
+            )}
           </div>
+          {!readOnly && (
+            <NewOrderButton emphasize={!loading && mainOrders.length === 0} />
+          )}
         </CardHeader>
+
+        {/* ── Content ─────────────────────────────────────────────────── */}
         {loading ? (
           <LoadingState message="Loading workflow…" />
         ) : mainOrders.length === 0 ? (
@@ -443,6 +583,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
                 filtersActive={filtersActive}
               />
             </div>
+
             <div className="space-y-5 px-6 pb-6 pt-5">
               {mainOrders.map((mainOrder) => (
                 <LiveMainOrderPanel
@@ -452,6 +593,8 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
                   filtersActive={filtersActive}
                   readOnly={readOnly}
                   refreshing={refreshing}
+                  visibleCols={visibleCols}
+                  onToggleCol={toggleCol}
                   onReload={() => void reloadMainOrder(mainOrder)}
                 />
               ))}
@@ -462,10 +605,13 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
           </>
         )}
       </Card>
-
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Live status badge
+// ---------------------------------------------------------------------------
 
 function LiveStatusBadge({ refreshing }: { refreshing: boolean }) {
   return (
@@ -478,38 +624,21 @@ function LiveStatusBadge({ refreshing }: { refreshing: boolean }) {
   );
 }
 
-function LiveWorkflowReloadButton({
-  onReload,
-  refreshing,
-}: {
-  onReload: () => void;
-  refreshing: boolean;
-}) {
+function NewOrderButton({ emphasize = false }: { emphasize?: boolean }) {
   return (
-    <Button
-      type="button"
-      variant="secondary"
-      size="sm"
-      className="lw-reload-btn"
-      title="Sync from disk — update statuses, file names, and paths"
-      aria-label="Sync workflow from disk"
-      disabled={refreshing}
-      onClick={onReload}
+    <Link
+      href="/shift-incharge/orders?tab=create"
+      className={cn("lw-new-order-btn", emphasize && "lw-new-order-btn-emphasis")}
     >
-      <RefreshCw className={cn("lw-reload-btn-icon", refreshing && "animate-spin")} />
-      <span>{refreshing ? "Syncing…" : "Sync"}</span>
-    </Button>
+      <span>New Order</span>
+      <Plus className="h-4 w-4 shrink-0" strokeWidth={2.5} aria-hidden />
+    </Link>
   );
 }
 
-function LiveWorkflowProgress({ value }: { value: number }) {
-  const clamped = Math.min(100, Math.max(0, value));
-  return (
-    <div className="lw-progress-track">
-      <div className="lw-progress-fill" style={{ width: `${clamped}%` }} />
-    </div>
-  );
-}
+// ---------------------------------------------------------------------------
+// Filter bar
+// ---------------------------------------------------------------------------
 
 function FilterColumn({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -539,6 +668,7 @@ function WorkflowFilterBar({
 }) {
   return (
     <div className="space-y-3 border-t border-[var(--lw-border-subtle)] pt-4">
+      {/* Dropdowns */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <FilterColumn label="Search">
           <div className="lw-search-wrap">
@@ -578,9 +708,7 @@ function WorkflowFilterBar({
           >
             <option value="">All designers</option>
             {options.designers.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
+              <option key={d} value={d}>{d}</option>
             ))}
           </select>
         </FilterColumn>
@@ -592,13 +720,13 @@ function WorkflowFilterBar({
           >
             <option value="">All QC</option>
             {options.qcs.map((q) => (
-              <option key={q} value={q}>
-                {q}
-              </option>
+              <option key={q} value={q}>{q}</option>
             ))}
           </select>
         </FilterColumn>
       </div>
+
+      {/* Results meta */}
       <div className="flex flex-wrap items-center justify-between gap-2 lw-filter-meta">
         <span>
           {filtersActive
@@ -610,7 +738,7 @@ function WorkflowFilterBar({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => onChange({ search: "", status: "", designer: "", qc: "" })}
+            onClick={() => onChange(DEFAULT_FILTERS)}
           >
             Clear filters
           </Button>
@@ -620,25 +748,44 @@ function WorkflowFilterBar({
   );
 }
 
-function mainOrderAssignmentCounts(categories: Order[]) {
-  const designers = new Set<string>();
-  const qcs = new Set<string>();
-  for (const category of categories) {
-    for (const designer of category.assignedDesigners) designers.add(designer.designerName);
-    for (const qc of category.assignedQcs) qcs.add(qc.qcName);
-  }
-  return {
-    orderCount: categories.length,
-    designerCount: designers.size,
-    qcCount: qcs.size,
-  };
-}
+// ---------------------------------------------------------------------------
+// Main order panel
+// ---------------------------------------------------------------------------
 
-function MainOrderStatPill({ value, label }: { value: number; label: string }) {
+function MainOrderStats({
+  categoryCount,
+  designerCount,
+  qcCount,
+}: {
+  categoryCount: number;
+  designerCount: number;
+  qcCount: number;
+}) {
+  const items = [
+    {
+      value: categoryCount,
+      label: categoryCount === 1 ? "category" : "categories",
+    },
+    {
+      value: designerCount,
+      label: designerCount === 1 ? "designer" : "designers",
+    },
+    { value: qcCount, label: "QC" },
+  ];
+
   return (
-    <div className="lw-main-stat">
-      <span className="lw-main-stat-value">{value}</span>
-      <span className="lw-main-stat-label">{label}</span>
+    <div className="lw-main-stat-group" aria-label="Main order summary">
+      {items.map((item, index) => (
+        <span key={item.label} className="lw-main-stat-item">
+          {index > 0 && (
+            <span className="lw-main-stat-sep" aria-hidden="true">
+              ·
+            </span>
+          )}
+          <span className="lw-main-stat-value">{item.value}</span>
+          <span className="lw-main-stat-label">{item.label}</span>
+        </span>
+      ))}
     </div>
   );
 }
@@ -649,6 +796,8 @@ function LiveMainOrderPanel({
   filtersActive,
   readOnly,
   refreshing,
+  visibleCols,
+  onToggleCol,
   onReload,
 }: {
   mainOrder: MainOrder;
@@ -656,22 +805,41 @@ function LiveMainOrderPanel({
   filtersActive: boolean;
   readOnly: boolean;
   refreshing: boolean;
+  visibleCols: Set<OptionalCol>;
+  onToggleCol: (col: OptionalCol) => void;
   onReload: () => void;
 }) {
   const visibleCategories = useMemo(() => {
     const sorted = sortCategories(mainOrder.categories);
     return sorted.filter(
-      (category) =>
+      (c) =>
         !filtersActive ||
-        filterWorkflowItems(category.workflowItems, workflowFilters).length > 0
+        filterWorkflowItems(c.workflowItems, workflowFilters).length > 0
     );
   }, [mainOrder.categories, workflowFilters, filtersActive]);
 
-  const [activeTabId, setActiveTabId] = useState<string>(() => visibleCategories[0]?.id ?? "");
+  const [activeTabId, setActiveTabId] = useState<string>(
+    () => visibleCategories[0]?.id ?? ""
+  );
+  const [collapsed, setCollapsed] = useState(false);
+
+  // Panel-level alert summary — must be above any early return
+  const panelAlerts = useMemo(
+    () =>
+      computeGlobalAlerts([
+        {
+          categories: mainOrder.categories.map((c) => ({
+            workflowItems: c.workflowItems,
+            fileRevertLogs: c.fileRevertLogs,
+          })),
+        },
+      ]),
+    [mainOrder.categories]
+  );
 
   useEffect(() => {
     if (visibleCategories.length === 0) return;
-    if (!visibleCategories.some((category) => category.id === activeTabId)) {
+    if (!visibleCategories.some((c) => c.id === activeTabId)) {
       setActiveTabId(visibleCategories[0].id);
     }
   }, [visibleCategories, activeTabId]);
@@ -679,123 +847,256 @@ function LiveMainOrderPanel({
   if (visibleCategories.length === 0) return null;
 
   const activeOrder =
-    visibleCategories.find((category) => category.id === activeTabId) ?? visibleCategories[0];
+    visibleCategories.find((c) => c.id === activeTabId) ?? visibleCategories[0];
   const activeItems = filterWorkflowItems(activeOrder.workflowItems, workflowFilters);
-  const { orderCount, designerCount, qcCount } = mainOrderAssignmentCounts(mainOrder.categories);
+  const { orderCount, designerCount, qcCount } = mainOrderAssignmentCounts(
+    mainOrder.categories
+  );
+  const mainOrderQcCompleted = mainOrder.categories.reduce(
+    (sum, category) => sum + category.workflowItems.filter(isQcCompletedItem).length,
+    0
+  );
+  const mainOrderTotalFiles = mainOrder.categories.reduce(
+    (sum, category) => sum + category.totalImageCount,
+    0
+  );
 
   return (
     <div className="lw-main-panel">
+      {/* Panel header */}
       <div className="lw-main-header">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="lw-main-title">{mainOrder.mainFolderName}</div>
-            <PathWithCopy
-              path={mainOrder.mainFolderPath}
-              inline
-              className="mt-1"
-              pathClassName="text-[var(--lw-text-muted)]"
-            />
-            {(mainOrder.clientName || mainOrder.registrationShift?.name) && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
-                {mainOrder.clientName && (
-                  <span className="text-sm font-medium text-[var(--lw-text-secondary)]">
-                    Client: {mainOrder.clientName}
-                  </span>
+            <div className="flex items-start gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCollapsed((c) => !c)}
+                className="lw-collapse-btn -ml-0.5 mt-0.5 shrink-0"
+                title={collapsed ? "Expand panel" : "Collapse panel"}
+                aria-expanded={!collapsed}
+                aria-label={collapsed ? "Expand main order panel" : "Collapse main order panel"}
+              >
+                {collapsed ? (
+                  <ChevronRight className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
                 )}
-                {mainOrder.registrationShift?.name && (
-                  <span className="text-sm text-[var(--lw-text-muted)]">
-                    Registered shift:{" "}
-                    <span className="font-medium text-[var(--lw-text-secondary)]">
-                      {mainOrder.registrationShift.name}
-                    </span>
-                  </span>
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="lw-main-title">{mainOrder.mainFolderName}</div>
+                <PathWithCopy
+                  path={mainOrder.mainFolderPath}
+                  inline
+                  className="mt-1"
+                  pathClassName="text-[var(--lw-text-muted)]"
+                />
+                {(mainOrder.clientName ||
+                  mainOrder.registrationShift?.name ||
+                  mainOrder.display.badges.length > 0) && (
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {mainOrder.clientName && (
+                      <span className="text-sm font-medium text-[var(--lw-text-secondary)]">
+                        Client: {mainOrder.clientName}
+                      </span>
+                    )}
+                    {(mainOrder.display.badges.length > 0 ||
+                      mainOrder.registrationShift?.name) && (
+                      <span className="flex flex-wrap items-center gap-2 text-sm text-[var(--lw-text-muted)]">
+                        {mainOrder.registrationShift?.name && (
+                          <span>
+                            Registered shift:{" "}
+                            <span className="font-medium text-[var(--lw-text-secondary)]">
+                              {mainOrder.registrationShift.name}
+                            </span>
+                          </span>
+                        )}
+                        {mainOrder.display.badges.map((badge) => (
+                          <StatusBadge key={badge} status={mainOrderBadgeStatus(badge)} />
+                        ))}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
-          <div className="flex shrink-0 flex-col items-end gap-2">
-            <div className="flex flex-wrap items-stretch justify-end gap-2">
-              {!readOnly && (
-                <>
-                  <LiveWorkflowReloadButton onReload={onReload} refreshing={refreshing} />
-                  <span className="lw-stat-divider" aria-hidden />
-                </>
-              )}
-              <MainOrderStatPill value={orderCount} label={orderCount === 1 ? "Order" : "Orders"} />
-              <MainOrderStatPill
-                value={designerCount}
-                label={designerCount === 1 ? "Designer" : "Designers"}
-              />
-              <MainOrderStatPill value={qcCount} label="QC" />
             </div>
-            {mainOrder.display.badges.length > 0 && (
-              <div className="flex flex-wrap items-center justify-end gap-1.5">
-                {mainOrder.display.badges.map((badge) => (
-                  <StatusBadge key={badge} status={mainOrderBadgeStatus(badge)} />
-                ))}
+          </div>
+
+          {/* Right side: stat pills + badges + alert summary */}
+          <div className="flex shrink-0 flex-col items-end gap-2">
+            <div className="flex flex-wrap items-center justify-end">
+              <MainOrderStats
+                categoryCount={orderCount}
+                designerCount={designerCount}
+                qcCount={qcCount}
+              />
+            </div>
+            {/* Panel-level alert pills */}
+            {panelAlerts.total > 0 && (
+              <div className="flex flex-wrap items-center justify-end gap-1">
+                {panelAlerts.wrongFolder > 0 && (
+                  <span className="lw-panel-alert lw-panel-alert-danger">
+                    <AlertTriangle className="h-3 w-3" />
+                    {panelAlerts.wrongFolder} wrong folder
+                  </span>
+                )}
+                {panelAlerts.needCorrection > 0 && (
+                  <span className="lw-panel-alert lw-panel-alert-danger">
+                    <AlertTriangle className="h-3 w-3" />
+                    {panelAlerts.needCorrection} correction
+                  </span>
+                )}
+                {(panelAlerts.qcRevert > 0 || panelAlerts.unreclaimedRevert > 0) && (
+                  <span className="lw-panel-alert lw-panel-alert-warning">
+                    <AlertTriangle className="h-3 w-3" />
+                    {panelAlerts.qcRevert + panelAlerts.unreclaimedRevert} revert
+                  </span>
+                )}
               </div>
             )}
           </div>
         </div>
-        <div className="mt-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="lw-progress-label">Main order progress</span>
-            <span className="lw-progress-value">{mainOrder.display.qcProgress}%</span>
+
+        {/* Progress bar — full header width, label aligned with title text */}
+        <div className="mt-3 space-y-1.5">
+          <div className="pl-[1.875rem]">
+            <span className="text-sm text-[var(--lw-text-muted)]">
+              Main order progress:{" "}
+              <span className="font-medium text-[var(--lw-text-secondary)]">
+                {mainOrder.display.qcProgress}%
+              </span>
+            </span>
           </div>
-          <LiveWorkflowProgress value={mainOrder.display.qcProgress} />
+          <div className="flex items-center gap-3 pl-[1.875rem]">
+            <div className="min-w-0 flex-1">
+              <LiveWorkflowProgress value={mainOrder.display.qcProgress} />
+            </div>
+            <span className="lw-progress-value whitespace-nowrap tabular-nums">
+              {mainOrderQcCompleted}/{mainOrderTotalFiles}
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="lw-tabs-bar">
-        {visibleCategories.map((category) => {
-          const tabProgress =
-            category.display?.qcProgress ??
-            computeCategoryQcProgress(category.workflowItems, category.totalImageCount);
-          const tabLabel = category.orderCategoryName ?? category.folderName;
-          const isActive = category.id === activeOrder.id;
+      {!collapsed && (
+        <>
+          {/* Category tab rail */}
+          <div className="lw-tabs-bar">
+        <div className="lw-tabs-scroll">
+          {visibleCategories.map((category) => {
+            const tabProgress =
+              category.display?.qcProgress ??
+              computeCategoryQcProgress(
+                category.workflowItems,
+                category.totalImageCount
+              );
+            const catAlerts = computeAlerts({
+              workflowItems: category.workflowItems,
+              fileRevertLogs: category.fileRevertLogs,
+            });
+            const tabLabel = category.orderCategoryName ?? category.folderName;
+            const isActive = category.id === activeOrder.id;
 
-          return (
-            <button
-              key={category.id}
+            return (
+              <button
+                key={category.id}
+                type="button"
+                onClick={() => setActiveTabId(category.id)}
+                className={cn(
+                  "lw-tab",
+                  isActive ? "lw-tab-active" : "lw-tab-inactive"
+                )}
+              >
+                <span className="flex items-center gap-1.5 truncate text-sm font-medium">
+                  <span className="truncate">{tabLabel}</span>
+                  {category.isPriority && (
+                    <span className="lw-priority-pill">Priority</span>
+                  )}
+                  {catAlerts.total > 0 && (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-red-500 shrink-0"
+                      title={`${catAlerts.total} alert${catAlerts.total !== 1 ? "s" : ""}`}
+                    />
+                  )}
+                </span>
+                <span className="truncate text-xs tabular-nums text-[var(--lw-text-muted)]">
+                  {tabProgress}% · {category.totalImageCount} files
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {!readOnly && (
+          <div className="lw-tabs-actions">
+            <Button
               type="button"
-              onClick={() => setActiveTabId(category.id)}
-              className={cn("lw-tab", isActive ? "lw-tab-active" : "lw-tab-inactive")}
+              variant="secondary"
+              size="sm"
+              className="lw-reload-btn lw-reload-btn-sm"
+              title="Sync this order from disk"
+              disabled={refreshing}
+              onClick={onReload}
             >
-              <span className="flex items-center gap-1.5 truncate text-sm font-medium">
-                <span className="truncate">{tabLabel}</span>
-                {category.isPriority && <span className="lw-priority-pill">Priority</span>}
-              </span>
-              <span className="truncate text-xs tabular-nums text-[var(--lw-text-muted)]">
-                {tabProgress}% · {category.totalImageCount} files
-              </span>
-            </button>
-          );
-        })}
+              <RefreshCw
+                className={cn("lw-reload-btn-icon", refreshing && "animate-spin")}
+              />
+              <span className="hidden sm:inline">Sync</span>
+            </Button>
+          </div>
+        )}
       </div>
 
+      {/* Category workspace */}
       <LiveOrderWorkflow
         order={activeOrder}
         items={activeItems}
         filtersActive={filtersActive}
+        visibleCols={visibleCols}
+        onToggleCol={onToggleCol}
         embedded
       />
+        </>
+      )}
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Progress bar
+// ---------------------------------------------------------------------------
+
+function LiveWorkflowProgress({ value }: { value: number }) {
+  const clamped = Math.min(100, Math.max(0, value));
+  return (
+    <div className="lw-progress-track">
+      <div className="lw-progress-fill" style={{ width: `${clamped}%` }} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Category workspace (table + drawer)
+// ---------------------------------------------------------------------------
 
 function LiveOrderWorkflow({
   order,
   items,
   filtersActive,
   embedded = false,
+  visibleCols,
+  onToggleCol,
 }: {
   order: Order;
   items: WorkflowItem[];
   filtersActive: boolean;
   embedded?: boolean;
+  visibleCols: Set<OptionalCol>;
+  onToggleCol: (col: OptionalCol) => void;
 }) {
   const [openLog, setOpenLog] = useState<"revert" | "correction" | null>(null);
   const [selectedItem, setSelectedItem] = useState<WorkflowItem | null>(null);
+  const [previewItem, setPreviewItem] = useState<WorkflowItem | null>(null);
+  const [showFullTimeline, setShowFullTimeline] = useState(false);
+
   const displayItems = filtersActive ? items : order.workflowItems;
   const progress = computeCategoryQcProgress(order.workflowItems, order.totalImageCount);
   const qcCompletedCount = order.workflowItems.filter(isQcCompletedItem).length;
@@ -810,23 +1111,74 @@ function LiveOrderWorkflow({
     acc[key] = (acc[key] ?? 0) + 1;
     return acc;
   }, {});
+
   const revertedCount = displayItems.filter(isRevertedNotStarted).length;
-  const newlyAddedCount = displayItems.filter((item) => itemHasFlag(item, "newly_added")).length;
-  const qcRevertCount = displayItems.filter((item) => itemHasFlag(item, "qc_revert")).length;
-  const wrongFolderCount = displayItems.filter((item) => item.hasWrongFolderStatus).length;
+  const newlyAddedCount = displayItems.filter((i) => itemHasFlag(i, "newly_added")).length;
+  const qcRevertCount = displayItems.filter((i) => itemHasFlag(i, "qc_revert")).length;
+  const wrongFolderCount = displayItems.filter((i) => i.hasWrongFolderStatus).length;
 
   const sortedStatuses = [
-    ...WORKFLOW_STATUS_ORDER.filter((status) => statusCounts[status]),
-    ...Object.keys(statusCounts).filter((status) => !WORKFLOW_STATUS_ORDER.includes(status)),
+    ...WORKFLOW_STATUS_ORDER.filter((s) => statusCounts[s]),
+    ...Object.keys(statusCounts).filter((s) => !WORKFLOW_STATUS_ORDER.includes(s)),
   ];
 
   const categoryTitle = order.orderCategoryName ?? order.folderName;
-  const categoryStatusLabel = order.display
-    ? formatCategoryStatusLabel(order.display)
-    : order.status.replace(/_/g, " ");
+
+  // When drawer closes, clear selection
+  const closeDrawer = useCallback(() => {
+    setSelectedItem(null);
+    setShowFullTimeline(false);
+  }, []);
+
+  const closePreviewDrawer = useCallback(() => {
+    setPreviewItem(null);
+  }, []);
+
+  const togglePreviewDrawer = useCallback((item: WorkflowItem) => {
+    setPreviewItem((current) => (current?.id === item.id ? null : item));
+  }, []);
+
+  // Navigate prev/next inside display items
+  const navigateDrawer = useCallback(
+    (dir: "prev" | "next") => {
+      if (!selectedItem) return;
+      const idx = displayItems.findIndex((i) => i.id === selectedItem.id);
+      const next =
+        dir === "prev"
+          ? displayItems[idx - 1]
+          : displayItems[idx + 1];
+      if (next) {
+        setSelectedItem(next);
+        setShowFullTimeline(false);
+      }
+    },
+    [selectedItem, displayItems]
+  );
+
+  const navigatePreview = useCallback(
+    (dir: "prev" | "next") => {
+      if (!previewItem) return;
+      const idx = displayItems.findIndex((i) => i.id === previewItem.id);
+      const next =
+        dir === "prev"
+          ? displayItems[idx - 1]
+          : displayItems[idx + 1];
+      if (next) setPreviewItem(next);
+    },
+    [previewItem, displayItems]
+  );
+
+  const selectedIdx = selectedItem
+    ? displayItems.findIndex((i) => i.id === selectedItem.id)
+    : -1;
+
+  const previewIdx = previewItem
+    ? displayItems.findIndex((i) => i.id === previewItem.id)
+    : -1;
 
   return (
     <div className={embedded ? "lw-order-panel" : "lw-main-panel"}>
+      {/* Category header */}
       <div className="lw-category-header">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
@@ -851,9 +1203,10 @@ function LiveOrderWorkflow({
                     : order.status
               }
             />
-            <span className="text-xs text-[var(--lw-text-muted)]">{categoryStatusLabel}</span>
           </div>
         </div>
+
+        {/* Progress */}
         <div className="mt-3 flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <LiveWorkflowProgress value={progress} />
@@ -862,6 +1215,8 @@ function LiveOrderWorkflow({
             {qcCompletedCount}/{order.totalImageCount}
           </span>
         </div>
+
+        {/* Stat chips + log actions */}
         <div className="mt-3 flex flex-wrap items-center gap-2 lw-stat-chip-row">
           {sortedStatuses.map((status) => (
             <span key={status} className="lw-stat-chip">
@@ -901,12 +1256,27 @@ function LiveOrderWorkflow({
               <span>×{wrongFolderCount}</span>
             </span>
           )}
-          <Button type="button" size="sm" variant="ghost" onClick={() => setOpenLog("revert")}>
-            Revert Log
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => setOpenLog("correction")}>
-            Correction Log
-          </Button>
+
+          {/* Log buttons */}
+          <div className="flex items-center gap-1 ml-auto">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setOpenLog("revert")}
+            >
+              Revert history
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setOpenLog("correction")}
+            >
+              Correction history
+            </Button>
+          </div>
+
           {filtersActive && displayItems.length !== order.workflowItems.length && (
             <span className="self-center text-xs text-[var(--lw-text-muted)]">
               ({displayItems.length} of {order.workflowItems.length} shown)
@@ -914,85 +1284,763 @@ function LiveOrderWorkflow({
           )}
         </div>
       </div>
-      <div className="lw-order-table-wrap max-h-80 overflow-x-auto overflow-y-auto">
-        {displayItems.length === 0 ? (
-          <p className="px-5 py-8 text-center text-sm text-[var(--lw-text-muted)]">No files in this order</p>
-        ) : (
-        <table className="lw-workflow-table">
-          <thead>
-            <tr>
-              <th>File</th>
-              <th>Status</th>
-              <th>Designer</th>
-              <th>QC</th>
-            </tr>
-          </thead>
-          <tbody>
-            {displayItems.map((item) => {
-              const revertedByDesigner = latestRevertedByDesigner(item);
-              const designerLabel =
-                isRevertedNotStarted(item) && revertedByDesigner
-                  ? `${revertedByDesigner} (before revert)`
-                  : item.designerName ?? "—";
 
-              return (
-                <tr
-                  key={item.id}
-                  className="lw-row-clickable"
-                  onClick={() => setSelectedItem(item)}
-                  title="View file timeline and location"
-                >
-                  <td className="max-w-[220px] truncate lw-file-cell" title={item.rawFileName}>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span>{item.rawFileName}</span>
-                      {itemHasFlag(item, "newly_added") && <StatusBadge status="newly_added" />}
-                      {itemHasFlag(item, "missing_target_time") && (
-                        <span title={itemFlag(item, "missing_target_time")?.details}>
-                          <StatusBadge status="missing_target_time" />
-                        </span>
-                      )}
-                      {item.hasWrongFolderStatus && (
-                        <span title={item.wrongFolderDetails ?? undefined}>
-                          <StatusBadge status="wrong_folder" />
-                        </span>
-                      )}
-                      {itemHasFlag(item, "qc_revert") && <StatusBadge status="qc_revert" />}
-                      {itemFlag(item, "correction") && (
-                        <span title={itemFlag(item, "correction")?.details}>
-                          <StatusBadge status={itemFlag(item, "correction")?.details ?? "correction"} />
-                        </span>
-                      )}
+      {/* Preview drawer + table + detail drawer */}
+      <div className="lw-workspace">
+        {/* Left preview drawer */}
+        <div
+          className={cn(
+            "lw-preview-drawer-zone",
+            previewItem && "lw-preview-drawer-open"
+          )}
+          aria-hidden={!previewItem}
+        >
+          {previewItem && (
+            <LiveFilePreviewDrawer
+              item={previewItem}
+              items={displayItems}
+              selectedIdx={previewIdx}
+              onClose={closePreviewDrawer}
+              onNavigate={navigatePreview}
+            />
+          )}
+        </div>
+
+        {/* Table zone */}
+        <div className="lw-table-zone">
+          {displayItems.length === 0 ? (
+            <p className="px-5 py-8 text-center text-sm text-[var(--lw-text-muted)]">
+              No files in this category
+            </p>
+          ) : (
+            <table className="lw-workflow-table">
+              <thead>
+                <tr>
+                  <th className="lw-file-cell">
+                    <div className="flex items-center gap-1">
+                      <span className="lw-preview-eye-spacer" aria-hidden="true" />
+                      <span>File</span>
                     </div>
-                  </td>
-                  <td>
-                    <div className="flex flex-wrap gap-1">
-                      <WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} />
-                      {isRevertedNotStarted(item) && <StatusBadge status="reverted" />}
-                    </div>
-                  </td>
-                  <td className="!text-[13px]">{designerLabel}</td>
-                  <td className="!text-[13px]">{item.qcName ?? "—"}</td>
+                  </th>
+                  <th>Status</th>
+                  <th>Designer</th>
+                  <th>QC</th>
+                  {visibleCols.has("target") && <th>Target</th>}
+                  {visibleCols.has("age") && <th>Age</th>}
+                  {visibleCols.has("path") && <th>Path</th>}
+                  {/* Column picker lives in last header cell */}
+                  <th className="w-8 text-right">
+                    <ColumnVisibilityMenu
+                      visibleCols={visibleCols}
+                      onToggle={onToggleCol}
+                    />
+                  </th>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-        )}
+              </thead>
+              <tbody>
+                {displayItems.map((item) => {
+                  const revertedBy = latestRevertedByDesigner(item);
+                  const designerLabel =
+                    isRevertedNotStarted(item) && revertedBy
+                      ? `${revertedBy} (before revert)`
+                      : item.designerName ?? "—";
+                  const isSelected = selectedItem?.id === item.id;
+                  const isPreviewOpen = previewItem?.id === item.id;
+                  const ageMs = itemAgeMs(item);
+
+                  return (
+                    <tr
+                      key={item.id}
+                      className={cn(
+                        "group lw-row-clickable",
+                        isSelected && "lw-row-selected",
+                        isPreviewOpen && "lw-row-preview-active"
+                      )}
+                      onClick={() => {
+                        if (isSelected) {
+                          closeDrawer();
+                        } else {
+                          setSelectedItem(item);
+                          setShowFullTimeline(false);
+                        }
+                      }}
+                      title="Click to inspect file details"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedItem(isSelected ? null : item);
+                        }
+                        if (e.key === "ArrowDown")
+                          (e.currentTarget.nextElementSibling as HTMLElement | null)?.focus();
+                        if (e.key === "ArrowUp")
+                          (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus();
+                      }}
+                      aria-selected={isSelected}
+                    >
+                      {/* File cell */}
+                      <td
+                        className="lw-file-cell"
+                        title={
+                          item.inventoryRelativePath ??
+                          item.rawRelativePath ??
+                          item.rawFileName
+                        }
+                      >
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            className={cn(
+                              "lw-preview-eye-btn",
+                              isPreviewOpen && "lw-preview-eye-btn-active"
+                            )}
+                            title={
+                              isPreviewOpen ? "Close image preview" : "Preview image"
+                            }
+                            aria-label={
+                              isPreviewOpen ? "Close image preview" : "Preview image"
+                            }
+                            aria-pressed={isPreviewOpen}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePreviewDrawer(item);
+                            }}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                          <span className="max-w-[180px] truncate">{item.rawFileName}</span>
+                          {itemHasFlag(item, "newly_added") && (
+                            <StatusBadge status="newly_added" />
+                          )}
+                          {itemHasFlag(item, "duplicate_file_name") && (
+                            <span
+                              title={itemFlag(item, "duplicate_file_name")?.details}
+                            >
+                              <StatusBadge status="duplicate_file_name" />
+                            </span>
+                          )}
+                          {item.hasWrongFolderStatus && (
+                            <span title={item.wrongFolderDetails ?? undefined}>
+                              <StatusBadge status="wrong_folder" />
+                            </span>
+                          )}
+                          {itemHasFlag(item, "qc_revert") && (
+                            <StatusBadge status="qc_revert" />
+                          )}
+                          {itemFlag(item, "correction") && (
+                            <span title={itemFlag(item, "correction")?.details}>
+                              <StatusBadge
+                                status={
+                                  itemFlag(item, "correction")?.details ?? "correction"
+                                }
+                              />
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Status cell */}
+                      <td>
+                        <div className="flex flex-wrap gap-1">
+                          <WorkflowStatusBadge
+                            status={item.status}
+                            hasFinalQc={item.hasFinalQc}
+                          />
+                          {isRevertedNotStarted(item) && (
+                            <StatusBadge status="reverted" />
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Designer */}
+                      <td className="!text-[13px]">{designerLabel}</td>
+
+                      {/* QC */}
+                      <td className="!text-[13px]">{item.qcName ?? "—"}</td>
+
+                      {/* Target (optional) */}
+                      {visibleCols.has("target") && (
+                        <td className="tabular-nums text-[12px] text-[var(--lw-text-muted)]">
+                          {item.targetEditMinutes != null
+                            ? `${item.targetEditMinutes}m`
+                            : "—"}
+                        </td>
+                      )}
+
+                      {/* Age (optional) */}
+                      {visibleCols.has("age") && (
+                        <td>
+                          {ageMs != null ? (
+                            <AgeCell ms={ageMs} />
+                          ) : (
+                            <span className="text-[12px] text-[var(--lw-text-muted)]">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      {/* Path (optional) — copy icon only */}
+                      {visibleCols.has("path") && (
+                        <td className="w-10 text-center">
+                          {(() => {
+                            const path = resolveItemCopyPath(item, order.folderPath);
+                            return path ? (
+                              <CopyPathButton
+                                value={path}
+                                title="Copy current file path"
+                              />
+                            ) : (
+                              <span className="text-[12px] text-[var(--lw-text-muted)]">—</span>
+                            );
+                          })()}
+                        </td>
+                      )}
+
+                      {/* Spacer for column picker header */}
+                      <td />
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Right drawer zone */}
+        <div
+          className={cn(
+            "lw-drawer-zone",
+            selectedItem && "lw-drawer-open"
+          )}
+          aria-hidden={!selectedItem}
+        >
+          {selectedItem && (
+            <LiveFileDetailDrawer
+              item={selectedItem}
+              items={displayItems}
+              selectedIdx={selectedIdx}
+              onClose={closeDrawer}
+              onNavigate={navigateDrawer}
+              onOpenFullTimeline={() => setShowFullTimeline(true)}
+            />
+          )}
+        </div>
       </div>
-      {openLog === "revert" && <RevertLogModal order={order} onClose={() => setOpenLog(null)} />}
-      {openLog === "correction" && <CorrectionLogModal order={order} onClose={() => setOpenLog(null)} />}
-      {selectedItem && (
+
+      {/* Modals */}
+      {openLog === "revert" && (
+        <RevertLogModal order={order} onClose={() => setOpenLog(null)} />
+      )}
+      {openLog === "correction" && (
+        <CorrectionLogModal order={order} onClose={() => setOpenLog(null)} />
+      )}
+      {showFullTimeline && selectedItem && (
         <FileTimelineModal
           itemId={selectedItem.id}
           fileName={selectedItem.rawFileName}
           status={selectedItem.status}
           hasFinalQc={selectedItem.hasFinalQc}
-          onClose={() => setSelectedItem(null)}
+          onClose={() => setShowFullTimeline(false)}
         />
       )}
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// Age badge cell
+// ---------------------------------------------------------------------------
+
+function AgeCell({ ms }: { ms: number }) {
+  const cat = ageCategory(ms);
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 text-[12px] tabular-nums font-medium",
+        cat === "stale" && "text-red-600",
+        cat === "warning" && "text-amber-600",
+        cat === "normal" && "text-[var(--lw-text-muted)]"
+      )}
+      title={cat === "stale" ? "Stale — over 4 hours in this status" : undefined}
+    >
+      {cat !== "normal" && <Clock className="h-3 w-3 shrink-0" />}
+      {formatStatusAge(ms)}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Column visibility menu
+// ---------------------------------------------------------------------------
+
+function ColumnVisibilityMenu({
+  visibleCols,
+  onToggle,
+}: {
+  visibleCols: Set<OptionalCol>;
+  onToggle: (col: OptionalCol) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onMouseDown(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [open]);
+
+  return (
+    <div className="relative" ref={menuRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        title="Toggle optional columns"
+        className="lw-col-picker-btn"
+        aria-label="Column visibility"
+      >
+        <Columns3 className="h-3.5 w-3.5" />
+      </button>
+      {open && (
+        <div className="lw-col-menu">
+          <p className="lw-col-menu-title">Optional columns</p>
+          {OPTIONAL_COLS.map((col) => (
+            <label key={col.key} className="lw-col-menu-item">
+              <input
+                type="checkbox"
+                checked={visibleCols.has(col.key)}
+                onChange={() => onToggle(col.key)}
+                className="h-3.5 w-3.5 rounded"
+              />
+              <span>{col.label}</span>
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Left file preview drawer
+// ---------------------------------------------------------------------------
+
+function LiveFilePreviewDrawer({
+  item,
+  items,
+  selectedIdx,
+  onClose,
+  onNavigate,
+}: {
+  item: WorkflowItem;
+  items: WorkflowItem[];
+  selectedIdx: number;
+  onClose: () => void;
+  onNavigate: (dir: "prev" | "next") => void;
+}) {
+  const [imgState, setImgState] = useState<"loading" | "loaded" | "error">("loading");
+  const previewUrl = `/api/workflow-items/${item.id}/preview`;
+
+  useEffect(() => {
+    setImgState("loading");
+  }, [item.id]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowUp") onNavigate("prev");
+      if (e.key === "ArrowDown") onNavigate("next");
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, onNavigate]);
+
+  return (
+    <div className="lw-file-preview-drawer">
+      <div className="lw-drawer-header">
+        <div className="min-w-0 flex-1">
+          <p
+            className="truncate text-[13px] font-semibold text-[var(--lw-text)]"
+            title={item.rawFileName}
+          >
+            {item.rawFileName}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[var(--lw-text-muted)]">Image preview</p>
+        </div>
+        <button
+          type="button"
+          className="lw-drawer-close"
+          onClick={onClose}
+          aria-label="Close preview"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="lw-preview-body">
+        {imgState === "loading" && (
+          <div className="lw-preview-loading">
+            <LoadingState message="Loading preview…" />
+          </div>
+        )}
+        {imgState === "error" && (
+          <div className="lw-preview-error">
+            <AlertTriangle className="mb-2 h-5 w-5 text-amber-600" />
+            <p className="text-[13px] font-medium text-[var(--lw-text)]">
+              Preview unavailable
+            </p>
+            <p className="mt-1 text-[12px] text-[var(--lw-text-muted)]">
+              This format may not render in the browser, or the file is missing on disk.
+            </p>
+          </div>
+        )}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          key={item.id}
+          src={previewUrl}
+          alt={item.rawFileName}
+          className={cn(
+            "lw-preview-image",
+            imgState !== "loaded" && "hidden"
+          )}
+          onLoad={() => setImgState("loaded")}
+          onError={() => setImgState("error")}
+        />
+      </div>
+
+      <div className="lw-drawer-nav">
+        <button
+          type="button"
+          className="lw-drawer-nav-btn"
+          disabled={selectedIdx <= 0}
+          onClick={() => onNavigate("prev")}
+        >
+          ↑ Prev
+        </button>
+        <span className="text-[11px] tabular-nums text-[var(--lw-text-muted)]">
+          {selectedIdx + 1} / {items.length}
+        </span>
+        <button
+          type="button"
+          className="lw-drawer-nav-btn"
+          disabled={selectedIdx >= items.length - 1}
+          onClick={() => onNavigate("next")}
+        >
+          Next ↓
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Right file detail drawer
+// ---------------------------------------------------------------------------
+
+function LiveFileDetailDrawer({
+  item,
+  items,
+  selectedIdx,
+  onClose,
+  onNavigate,
+  onOpenFullTimeline,
+}: {
+  item: WorkflowItem;
+  items: WorkflowItem[];
+  selectedIdx: number;
+  onClose: () => void;
+  onNavigate: (dir: "prev" | "next") => void;
+  onOpenFullTimeline: () => void;
+}) {
+  const [timeline, setTimeline] = useState<WorkflowItemTimeline | null>(null);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState("");
+
+  const loadTimeline = useCallback(async (id: string) => {
+    setTimelineLoading(true);
+    setTimelineError("");
+    setTimeline(null);
+    const result = await clientFetchJson<WorkflowItemTimeline>(
+      `/api/workflow-items/${id}/timeline`
+    );
+    setTimelineLoading(false);
+    if (result.ok) {
+      setTimeline(result.data);
+    } else {
+      setTimelineError(result.error);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTimeline(item.id);
+  }, [item.id, loadTimeline]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+      if (e.key === "ArrowLeft") onNavigate("prev");
+      if (e.key === "ArrowRight") onNavigate("next");
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, onNavigate]);
+
+  const ageMs = itemAgeMs(item);
+  const filePath =
+    timeline?.currentPath ??
+    item.inventoryRelativePath ??
+    item.rawRelativePath ??
+    null;
+  const recentEntries = timeline?.timeline.slice(-4) ?? [];
+
+  return (
+    <div className="lw-file-drawer">
+      {/* Drawer header */}
+      <div className="lw-drawer-header">
+        <div className="min-w-0 flex-1">
+          <p
+            className="truncate text-[13px] font-semibold text-[var(--lw-text)]"
+            title={item.rawFileName}
+          >
+            {item.rawFileName}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} />
+            {isRevertedNotStarted(item) && <StatusBadge status="reverted" />}
+            {item.hasWrongFolderStatus && <StatusBadge status="wrong_folder" />}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="lw-drawer-close"
+          aria-label="Close detail panel"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Drawer body */}
+      <div className="lw-drawer-body">
+        {/* Age */}
+        {ageMs != null && (
+          <div className="lw-drawer-section">
+            <p className="lw-drawer-section-title">Age in status</p>
+            <AgeCell ms={ageMs} />
+          </div>
+        )}
+
+        {/* Target time */}
+        {item.targetEditMinutes != null && (
+          <div className="lw-drawer-section">
+            <p className="lw-drawer-section-title">Target edit time</p>
+            <p className="text-[13px] font-medium text-[var(--lw-text)]">
+              {item.targetEditMinutes} min
+            </p>
+          </div>
+        )}
+
+        {/* Actual times */}
+        {(item.editDurationSeconds != null || item.qcDurationSeconds != null) && (
+          <div className="lw-drawer-section">
+            <p className="lw-drawer-section-title">Recorded times</p>
+            <div className="flex gap-4 text-[12px] text-[var(--lw-text-secondary)]">
+              {item.editDurationSeconds != null && (
+                <span>
+                  Edit:{" "}
+                  <span className="font-medium">
+                    {formatMinutes(item.editDurationSeconds)}m
+                  </span>
+                </span>
+              )}
+              {item.qcDurationSeconds != null && (
+                <span>
+                  QC:{" "}
+                  <span className="font-medium">
+                    {formatMinutes(item.qcDurationSeconds)}m
+                  </span>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Current location */}
+        <div className="lw-drawer-section">
+          <p className="lw-drawer-section-title">Current location</p>
+          {timelineLoading && (
+            <p className="text-[12px] text-[var(--lw-text-muted)]">Loading path…</p>
+          )}
+          {!timelineLoading && filePath ? (
+            <PathWithCopy
+              path={filePath}
+              multiline
+              pathClassName="text-[var(--lw-text-muted)] text-[11px]"
+            />
+          ) : (
+            !timelineLoading && (
+              <p className="text-[12px] text-[var(--lw-text-muted)]">
+                Path unavailable — sync to refresh.
+              </p>
+            )
+          )}
+        </div>
+
+        {/* Assignment */}
+        {(item.designerName || item.qcName) && (
+          <div className="lw-drawer-section">
+            <p className="lw-drawer-section-title">Assignment</p>
+            <div className="flex flex-col gap-1 text-[12px] text-[var(--lw-text-secondary)]">
+              {item.designerName && (
+                <span>
+                  Designer: <span className="font-medium">{item.designerName}</span>
+                </span>
+              )}
+              {item.qcName && (
+                <span>
+                  QC: <span className="font-medium">{item.qcName}</span>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Wrong folder details */}
+        {item.hasWrongFolderStatus && item.wrongFolderDetails && (
+          <div className="lw-drawer-section lw-drawer-section-alert">
+            <p className="lw-drawer-section-title">Wrong folder</p>
+            <p className="text-[12px] text-red-700">{item.wrongFolderDetails}</p>
+          </div>
+        )}
+
+        {/* Active flags */}
+        {(item.fileFlags?.length ?? 0) > 0 && (
+          <div className="lw-drawer-section">
+            <p className="lw-drawer-section-title">Flags</p>
+            <div className="flex flex-wrap gap-1">
+              {item.fileFlags?.map((flag) => (
+                <span
+                  key={flag.id}
+                  className="text-[11px] rounded border border-[var(--lw-border)] bg-[var(--lw-row-alt)] px-1.5 py-0.5"
+                  title={flag.details}
+                >
+                  {flag.flagType.replace(/_/g, " ")}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Recent timeline (last 4 events) */}
+        <div className="lw-drawer-section">
+          <p className="lw-drawer-section-title">Recent activity</p>
+          {timelineLoading && (
+            <div className="space-y-1.5">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-4 rounded bg-[var(--lw-row-alt)] animate-pulse"
+                />
+              ))}
+            </div>
+          )}
+          {!timelineLoading && timelineError && (
+            <div>
+              <p className="text-[12px] text-[var(--lw-text-muted)]">
+                {timelineError}
+              </p>
+              <button
+                type="button"
+                className="mt-1 text-[11px] text-primary underline"
+                onClick={() => void loadTimeline(item.id)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+          {!timelineLoading && !timelineError && recentEntries.length === 0 && (
+            <p className="text-[12px] text-[var(--lw-text-muted)]">
+              No history recorded yet.
+            </p>
+          )}
+          {!timelineLoading && recentEntries.length > 0 && (
+            <div className="space-y-1.5">
+              {recentEntries.map((entry, i) => (
+                <div
+                  key={i}
+                  className="flex items-start gap-2 text-[11px] leading-snug"
+                >
+                  <span className="mt-0.5 h-1.5 w-1.5 rounded-full bg-[var(--lw-text-muted)] shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-medium text-[var(--lw-text)]">
+                      {entry.state}
+                    </span>
+                    <span className="ml-1.5 text-[var(--lw-text-muted)]">
+                      {new Date(entry.occurredAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                    {entry.note && (
+                      <p className="text-[var(--lw-text-muted)] truncate">
+                        {entry.note}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Open full timeline */}
+        <div className="lw-drawer-section !pb-0">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="w-full"
+            onClick={onOpenFullTimeline}
+          >
+            Open full timeline
+          </Button>
+        </div>
+      </div>
+
+      {/* Prev / Next navigation */}
+      <div className="lw-drawer-nav">
+        <button
+          type="button"
+          className="lw-drawer-nav-btn"
+          disabled={selectedIdx <= 0}
+          onClick={() => onNavigate("prev")}
+          title="Previous file (←)"
+        >
+          ← Prev
+        </button>
+        <span className="text-[11px] text-[var(--lw-text-muted)]">
+          {selectedIdx + 1} / {items.length}
+        </span>
+        <button
+          type="button"
+          className="lw-drawer-nav-btn"
+          disabled={selectedIdx >= items.length - 1}
+          onClick={() => onNavigate("next")}
+          title="Next file (→)"
+        >
+          Next →
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// File timeline modal (full, existing behavior)
+// ---------------------------------------------------------------------------
 
 function FileTimelineModal({
   itemId,
@@ -1014,7 +2062,9 @@ function FileTimelineModal({
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
-    const result = await clientFetchJson<WorkflowItemTimeline>(`/api/workflow-items/${itemId}/timeline`);
+    const result = await clientFetchJson<WorkflowItemTimeline>(
+      `/api/workflow-items/${itemId}/timeline`
+    );
     setLoading(false);
     if (result.ok) {
       setData(result.data);
@@ -1028,26 +2078,22 @@ function FileTimelineModal({
     void load();
   }, [load]);
 
-  useEffect(() => {
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
   return (
     <LogModal title={`File timeline — ${fileName}`} onClose={onClose}>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <WorkflowStatusBadge status={status} hasFinalQc={hasFinalQc} />
         {data && (
-          <span className="text-xs text-[var(--lw-text-muted)]">{data.currentStatus}</span>
+          <span className="text-xs text-[var(--lw-text-muted)]">
+            {data.currentStatus}
+          </span>
         )}
       </div>
 
       <div className="mb-5 rounded-lg border border-[var(--lw-border)] bg-[var(--lw-row-base)] p-4">
         <span className="lw-progress-label mb-2 block">Current location</span>
-        {loading && <p className="text-sm text-[var(--lw-text-muted)]">Loading path…</p>}
+        {loading && (
+          <p className="text-sm text-[var(--lw-text-muted)]">Loading path…</p>
+        )}
         {!loading && data?.currentPath && (
           <PathWithCopy
             path={data.currentPath}
@@ -1064,10 +2110,12 @@ function FileTimelineModal({
 
       {loading && <LoadingState message="Loading timeline…" />}
       {!loading && error && (
-        <p className="text-sm text-[var(--lw-text-muted)] py-4 text-center">{error}</p>
+        <p className="py-4 text-center text-sm text-[var(--lw-text-muted)]">{error}</p>
       )}
       {!loading && data && data.timeline.length === 0 && (
-        <p className="text-sm text-[var(--lw-text-muted)] py-4 text-center">No state history recorded yet.</p>
+        <p className="py-4 text-center text-sm text-[var(--lw-text-muted)]">
+          No state history recorded yet.
+        </p>
       )}
       {!loading && data && data.timeline.length > 0 && (
         <div className="overflow-x-auto rounded-lg border border-[var(--lw-border)]">
@@ -1082,13 +2130,24 @@ function FileTimelineModal({
             </thead>
             <tbody>
               {data.timeline.map((entry, index) => (
-                <tr key={`${entry.occurredAt}-${entry.eventType ?? entry.state}-${index}`}>
-                  <td className="font-medium text-[var(--lw-text)]">{entry.state}</td>
-                  <td className="whitespace-nowrap tabular-nums">{formatDateTime(entry.occurredAt)}</td>
-                  <td className="max-w-[240px] truncate lw-meta-mono" title={entry.path ?? undefined}>
+                <tr
+                  key={`${entry.occurredAt}-${entry.eventType ?? entry.state}-${index}`}
+                >
+                  <td className="font-medium text-[var(--lw-text)]">
+                    {entry.state}
+                  </td>
+                  <td className="whitespace-nowrap tabular-nums">
+                    {formatDateTime(entry.occurredAt)}
+                  </td>
+                  <td
+                    className="max-w-[240px] truncate lw-meta-mono"
+                    title={entry.path ?? undefined}
+                  >
                     {entry.path ?? "—"}
                   </td>
-                  <td className="text-[var(--lw-text-muted)]">{entry.note ?? "—"}</td>
+                  <td className="text-[var(--lw-text-muted)]">
+                    {entry.note ?? "—"}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1099,104 +2158,234 @@ function FileTimelineModal({
   );
 }
 
-function RevertLogModal({ order, onClose }: { order: Order; onClose: () => void }) {
-  const designerLogs = order.fileRevertLogs.filter((log) => log.revertType !== "qc");
-  const qcLogs = order.fileRevertLogs.filter((log) => log.revertType === "qc");
+// ---------------------------------------------------------------------------
+// Revert log modal
+// ---------------------------------------------------------------------------
+
+function RevertLogModal({
+  order,
+  onClose,
+}: {
+  order: Order;
+  onClose: () => void;
+}) {
+  const designerLogs = order.fileRevertLogs.filter((l) => l.revertType !== "qc");
+  const qcLogs = order.fileRevertLogs.filter((l) => l.revertType === "qc");
   return (
-    <LogModal title={`Revert Log - ${order.folderName}`} onClose={onClose}>
-      <LogTable logs={designerLogs} empty="No designer revert records" />
-      <div className="mt-5">
-        <h4 className="text-sm font-medium mb-2">QC Revert Log</h4>
-        <LogTable logs={qcLogs} empty="No QC revert records" />
-      </div>
+    <LogModal title={`Revert history — ${order.folderName}`} onClose={onClose} wide>
+      <HistoryLogSection title="Designer revert log">
+        <HistoryLogTable
+          logs={designerLogs}
+          empty="No designer revert records"
+          columns="revert"
+        />
+      </HistoryLogSection>
+      <HistoryLogSection title="QC revert log" className="mt-6">
+        <HistoryLogTable
+          logs={qcLogs}
+          empty="No QC revert records"
+          columns="revert"
+        />
+      </HistoryLogSection>
     </LogModal>
   );
 }
 
-function LogTable({ logs, empty }: { logs: FileRevertLog[]; empty: string }) {
-  if (logs.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
+function HistoryLogSection({
+  title,
+  children,
+  className,
+}: {
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <div className="overflow-x-auto">
-      <table className="table-base text-sm">
+    <section className={className}>
+      <h4 className="lw-log-section-title">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+type HistoryLogRow = FileRevertLog | CorrectionLog;
+
+function HistoryLogTable({
+  logs,
+  empty,
+  columns,
+}: {
+  logs: HistoryLogRow[];
+  empty: string;
+  columns: "revert" | "correction";
+}) {
+  if (logs.length === 0) {
+    return (
+      <div className="lw-log-empty">
+        <p>{empty}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="lw-log-table-wrap">
+      <table className="lw-log-table">
         <thead>
           <tr>
             <th>File</th>
-            <th>Reverted by</th>
-            <th>Revert at</th>
+            {columns === "correction" && <th>Correction</th>}
+            {columns === "revert" ? (
+              <>
+                <th>Reverted by</th>
+                <th>Revert at</th>
+              </>
+            ) : (
+              <>
+                <th>QC</th>
+                <th>Correction at</th>
+              </>
+            )}
             <th>Reclaimed by</th>
             <th>Reclaimed at</th>
-            <th>In revert duration</th>
+            <th>Duration</th>
           </tr>
         </thead>
         <tbody>
-          {logs.map((log) => (
-            <tr key={log.id}>
-              <td className="font-mono text-xs">{log.fileName}</td>
-              <td>{log.revertedByDesigner ?? "-"}</td>
-              <td>{formatDateTime(log.occurredAt)}</td>
-              <td>{log.reclaimedBy ?? "-"}</td>
-              <td>{formatDateTime(log.reclaimedAt)}</td>
-              <td>{formatMinutes(log.revertDurationSeconds)} min</td>
-            </tr>
-          ))}
+          {logs.map((log) => {
+            if (columns === "revert") {
+              const revertLog = log as FileRevertLog;
+              return (
+                <tr key={revertLog.id}>
+                  <td className="lw-log-file-cell" title={revertLog.fileName}>
+                    {revertLog.fileName}
+                  </td>
+                  <td className="lw-log-person-cell">
+                    {revertLog.revertedByDesigner ?? "—"}
+                  </td>
+                  <td className="lw-log-time-cell">
+                    {formatDateTime(revertLog.occurredAt)}
+                  </td>
+                  <td className="lw-log-person-cell">
+                    {revertLog.reclaimedBy ?? "—"}
+                  </td>
+                  <td className="lw-log-time-cell">
+                    {formatDateTime(revertLog.reclaimedAt)}
+                  </td>
+                  <td className="lw-log-duration-cell">
+                    {formatDurationMinutes(revertLog.revertDurationSeconds)}
+                  </td>
+                </tr>
+              );
+            }
+
+            const correctionLog = log as CorrectionLog;
+            return (
+              <tr key={correctionLog.id}>
+                <td className="lw-log-file-cell" title={correctionLog.fileName}>
+                  {correctionLog.fileName}
+                </td>
+                <td>
+                  <StatusBadge status={`correction x ${correctionLog.correctionNumber}`} />
+                </td>
+                <td className="lw-log-person-cell">{correctionLog.qcName ?? "—"}</td>
+                <td className="lw-log-time-cell">
+                  {formatDateTime(correctionLog.occurredAt)}
+                </td>
+                <td className="lw-log-person-cell">
+                  {correctionLog.reclaimedByDesigner ?? "—"}
+                </td>
+                <td className="lw-log-time-cell">
+                  {formatDateTime(correctionLog.reclaimedAt)}
+                </td>
+                <td className="lw-log-duration-cell">
+                  {formatDurationMinutes(correctionLog.correctionDurationSeconds)}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
 }
 
-function CorrectionLogModal({ order, onClose }: { order: Order; onClose: () => void }) {
+function formatDurationMinutes(seconds: number | null): string {
+  if (seconds == null) return "—";
+  return `${formatMinutes(seconds)} min`;
+}
+
+// ---------------------------------------------------------------------------
+// Correction log modal
+// ---------------------------------------------------------------------------
+
+function CorrectionLogModal({
+  order,
+  onClose,
+}: {
+  order: Order;
+  onClose: () => void;
+}) {
   return (
-    <LogModal title={`Correction Log - ${order.folderName}`} onClose={onClose}>
-      {order.correctionLogs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No correction records</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="table-base text-sm">
-            <thead>
-              <tr>
-                <th>File</th>
-                <th>Correction</th>
-                <th>QC</th>
-                <th>Correction at</th>
-                <th>Reclaimed by</th>
-                <th>Reclaimed at</th>
-                <th>Duration</th>
-              </tr>
-            </thead>
-            <tbody>
-              {order.correctionLogs.map((log) => (
-                <tr key={log.id}>
-                  <td className="font-mono text-xs">{log.fileName}</td>
-                  <td>
-                    <StatusBadge status={`correction x ${log.correctionNumber}`} />
-                  </td>
-                  <td>{log.qcName ?? "-"}</td>
-                  <td>{formatDateTime(log.occurredAt)}</td>
-                  <td>{log.reclaimedByDesigner ?? "-"}</td>
-                  <td>{formatDateTime(log.reclaimedAt)}</td>
-                  <td>{formatMinutes(log.correctionDurationSeconds)} min</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+    <LogModal title={`Correction history — ${order.folderName}`} onClose={onClose} wide>
+      <HistoryLogTable
+        logs={order.correctionLogs}
+        empty="No correction records"
+        columns="correction"
+      />
     </LogModal>
   );
 }
 
-function LogModal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+// ---------------------------------------------------------------------------
+// Log modal wrapper
+// ---------------------------------------------------------------------------
+
+function LogModal({
+  title,
+  children,
+  onClose,
+  wide = false,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  wide?: boolean;
+}) {
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return (
-    <div className="lw-modal-overlay">
-      <div className="lw-modal-panel">
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--lw-border-subtle)] px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-[var(--lw-text)]">{title}</h3>
-          <Button type="button" size="sm" variant="ghost" onClick={onClose}>
-            Close
-          </Button>
+    <div
+      className="lw-modal-overlay"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className={cn("lw-modal-panel", wide && "lw-modal-panel-wide")}
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="lw-log-modal-title"
+      >
+        <div className="lw-modal-header">
+          <h3 id="lw-log-modal-title" className="lw-modal-title">
+            {title}
+          </h3>
+          <button
+            type="button"
+            className="lw-drawer-close"
+            onClick={onClose}
+            aria-label="Close"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <div className="p-5">{children}</div>
+        <div className="lw-modal-body">{children}</div>
       </div>
     </div>
   );

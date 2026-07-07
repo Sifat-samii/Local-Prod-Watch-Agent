@@ -121,7 +121,7 @@ async function refreshFiveMinutePerformanceRows(
       const overlapStart = startedAt > bucket.start ? startedAt : bucket.start;
       const elapsedMinutes = Math.max(0, (compareEnd.getTime() - startedAt.getTime()) / 60000);
       const bucketMinutes = Math.max(0, (compareEnd.getTime() - overlapStart.getTime()) / 60000);
-      const avgMinutes = item.targetEditMinutes ?? (item.order.clientName ? null : item.order.avgEditMinutes);
+      const avgMinutes = item.targetEditMinutes ?? item.order.avgEditMinutes;
       if (avgMinutes == null) continue;
       const paceStatus = evaluateEditingPaceStatus(avgMinutes, elapsedMinutes);
       const key = `${bucket.start.toISOString()}::${item.designerName}`;

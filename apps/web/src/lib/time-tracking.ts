@@ -237,6 +237,20 @@ function buildBatchSummaries(
     .sort((a, b) => (b.gapMinutes ?? -Infinity) - (a.gapMinutes ?? -Infinity));
 }
 
+/** Target minutes captured on the order at registration (not live client master data). */
+export function resolveOrderTargetTimes(order: {
+  avgEditMinutes: number;
+  productionMinutesPerImage?: number | null;
+  qcMinutesPerImage?: number | null;
+}): ClientTargetMinutes | null {
+  return resolveClientTarget({
+    productionMinutesPerImage: order.productionMinutesPerImage,
+    qcMinutesPerImage: order.qcMinutesPerImage,
+    targetMinutesPerImage: order.avgEditMinutes,
+    fallbackAvgEditMinutes: order.avgEditMinutes,
+  });
+}
+
 export function buildCategoryTimeReport(input: {
   orderId: string;
   folderName: string;

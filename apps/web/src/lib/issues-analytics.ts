@@ -44,7 +44,6 @@ export type IssuesReport = {
     reverts: number;
     corrections: number;
     wrongFolder: number;
-    missingTarget: number;
     unreviewedReverts: number;
     openFlags: number;
     total: number;
@@ -61,7 +60,7 @@ function roundAgeHours(at: Date, now: Date): number {
 
 function flagSeverity(flagType: string): "critical" | "warning" | "info" {
   if (flagType === "critical_error") return "critical";
-  if (flagType === "missing_target_time" || flagType === "wrong_folder") return "warning";
+  if (flagType === "wrong_folder") return "warning";
   return "info";
 }
 
@@ -156,7 +155,6 @@ export async function buildIssuesReport(
       prisma.shift.findFirst({ where: { id: parsed.filters.shiftId } }),
     ]);
 
-  const missingTarget = flags.filter((f) => f.flagType === "missing_target_time").length;
   const unreviewedReverts = revertLogs.filter((r) => !r.reviewed).length;
 
   const timelineInputs: Array<{ occurredAt: Date; kind: IssueKind }> = [];
@@ -284,7 +282,6 @@ export async function buildIssuesReport(
       reverts: revertLogs.length,
       corrections: correctionLogs.length,
       wrongFolder: wrongFolderItems.length,
-      missingTarget,
       unreviewedReverts,
       openFlags: flags.length,
       total: rows.length,

@@ -18,7 +18,6 @@ import {
   ensureSystemOrderFolders,
 } from "@/lib/designer-folders";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
-import { findTargetTime } from "@/lib/client-target-times";
 import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 
 async function resolveAssignments(rawNames: string[], role: AssignmentRole): Promise<string[]> {
@@ -42,6 +41,8 @@ const workflowItemSelect = {
   id: true,
   baseName: true,
   rawFileName: true,
+  rawRelativePath: true,
+  inventoryRelativePath: true,
   status: true,
   hasFinalQc: true,
   imageCategory: true,
@@ -52,6 +53,14 @@ const workflowItemSelect = {
   hasWrongFolderStatus: true,
   wrongFolderDetails: true,
   wrongFolderAt: true,
+  // Timestamps for "age in status" calculation on the Live Workflow page
+  claimedAt: true,
+  inProgressAt: true,
+  needQcAt: true,
+  qcInProgressAt: true,
+  completedAt: true,
+  editDurationSeconds: true,
+  qcDurationSeconds: true,
   fileFlags: {
     select: {
       id: true,
@@ -211,6 +220,8 @@ export async function POST(req: NextRequest) {
       clientName: bodyClientName,
       imageCategory: bodyImageCategory,
       avgEditMinutes,
+      productionMinutes,
+      qcMinutes,
       designerNames,
       qcNames,
       existingOrderId,
@@ -306,14 +317,19 @@ export async function POST(req: NextRequest) {
     const qcs: string[] = (qcNames ?? []).map((n: string) => n.trim()).filter(Boolean);
     const uniqueNames = await resolveAssignments(names, "designer");
     const uniqueQcs = await resolveAssignments(qcs, "qc");
-    const targetTime = await findTargetTime(prisma, clientName, imageCategory);
     const requestedAvgEditMinutes = Number(avgEditMinutes);
-    const orderAvgEditMinutes =
-      Number.isFinite(requestedAvgEditMinutes) && requestedAvgEditMinutes > 0
-        ? requestedAvgEditMinutes
-        : targetTime?.targetMinutesPerImage;
-    if (!orderAvgEditMinutes) {
+    const orderProductionMinutes = Number(productionMinutes);
+    const orderQcMinutes = Number(qcMinutes);
+    if (!Number.isFinite(requestedAvgEditMinutes) || requestedAvgEditMinutes <= 0) {
       return NextResponse.json({ error: "Average edit time must be greater than 0" }, { status: 400 });
+    }
+    if (
+      !Number.isFinite(orderProductionMinutes) ||
+      orderProductionMinutes < 0 ||
+      !Number.isFinite(orderQcMinutes) ||
+      orderQcMinutes < 0
+    ) {
+      return NextResponse.json({ error: "Production and QC times must be zero or greater" }, { status: 400 });
     }
 
     await ensureSystemOrderFolders(trackedFolderPath);
@@ -327,7 +343,9 @@ export async function POST(req: NextRequest) {
         clientName,
         imageCategory,
         orderCategoryName,
-        avgEditMinutes: orderAvgEditMinutes,
+        avgEditMinutes: requestedAvgEditMinutes,
+        productionMinutesPerImage: orderProductionMinutes,
+        qcMinutesPerImage: orderQcMinutes,
         status: "not_started",
         registeredById: session.id,
         shiftId,

@@ -16,7 +16,6 @@ import {
   isOrderRootFile,
   isPipelineRootFolder,
   isReadyToDeliverFolder,
-  isDesignerRootFilePath,
   isDesignerFilePath,
   isUnderExcludedFolder,
   isValidAssignmentFormat,
@@ -26,7 +25,7 @@ import {
   resolveDesignerLabel,
 } from "./folder-utils";
 import { prisma } from "./db";
-import { findTargetTime, resolveOrderFileImageCategory } from "./client-target-times";
+import { resolveOrderFileImageCategory } from "./client-target-times";
 import { requireShiftIdForTimestamp } from "./shift-resolve";
 import {
   recalculateOrderStatus,
@@ -37,10 +36,12 @@ import { recordFileRevert } from "./revert-log";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
 import {
   findWorkflowItemForFile,
+  findQcItemForCorrectionPaste,
   getEffectiveInventoryPath,
   isInventorySourcePath,
   normalizeInventoryPath,
   resolveInventoryPathFromFileLocation,
+  countItemsByBaseName,
 } from "./workflow-item-match";
 import {
   formatWrongFolderDetails,
@@ -49,10 +50,10 @@ import {
 } from "./wrong-folder-recovery";
 import {
   applyCorrectionPickupTransition,
+  applyNeedCorrectionSubmitTransition,
   applyNeedQcSubmitTransition,
   buildCompletedPatch,
   buildInProgressPatch,
-  buildNeedCorrectionPatch,
   buildNeedQcTouchPatch,
   buildQcInProgressPatch,
   buildQcRevertPatch,
@@ -98,8 +99,9 @@ export async function scanOrderFolder(orderPath: string): Promise<ScanFileEntry[
 export async function registerOrderInventory(orderId: string, orderPath: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { clientName: true, imageCategory: true },
+    select: { imageCategory: true, avgEditMinutes: true },
   });
+  const targetEditMinutes = order?.avgEditMinutes ?? null;
   const files = await scanOrderFolder(orderPath);
   const baseNameCounts = new Map<string, number>();
   for (const file of files) {
@@ -110,9 +112,6 @@ export async function registerOrderInventory(orderId: string, orderPath: string)
   for (const file of files) {
     const inventoryRelativePath = normalizeInventoryPath(file.relativePath);
     const imageCategory = resolveOrderFileImageCategory(file.relativePath, order?.imageCategory);
-    const targetTime = order?.clientName
-      ? await findTargetTime(prisma, order.clientName, imageCategory)
-      : null;
 
     const item = await prisma.workflowItem.create({
       data: {
@@ -123,7 +122,7 @@ export async function registerOrderInventory(orderId: string, orderPath: string)
         rawRelativePath: file.relativePath,
         extension: file.extension,
         imageCategory,
-        targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+        targetEditMinutes,
         status: "not_started",
       },
     });
@@ -133,18 +132,6 @@ export async function registerOrderInventory(orderId: string, orderPath: string)
         orderId,
         "duplicate_file_name",
         `Identical file name existing: "${file.fileName}" also appears in another inventory folder (${inventoryRelativePath})`,
-        item.id,
-        file.fileName
-      );
-    }
-
-    if (order?.clientName && !targetTime) {
-      await createPersistentFlag(
-        orderId,
-        "missing_target_time",
-        imageCategory
-          ? `No target editing time found for client "${order.clientName}" and category "${imageCategory}"`
-          : `No category folder found for "${file.fileName}", so no target editing time could be matched for client "${order.clientName}"`,
         item.id,
         file.fileName
       );
@@ -515,10 +502,14 @@ async function syncInProgressFromDesignerFolder(
   baseName: string,
   occurredAt: Date
 ) {
-  const item = await prisma.workflowItem.findUnique({
-    where: { orderId_baseName: { orderId, baseName } },
+  const items = await prisma.workflowItem.findMany({
+    where: {
+      orderId,
+      status: { in: ["not_started", "claimed"] },
+    },
   });
-  if (!item || !["not_started", "claimed"].includes(item.status)) return;
+  const candidates = items.filter((entry) => entry.baseName.toLowerCase() === baseName.toLowerCase());
+  if (candidates.length === 0) return;
 
   let entries;
   try {
@@ -537,7 +528,14 @@ async function syncInProgressFromDesignerFolder(
 
     const designerDir = path.join(orderPath, entry.name);
     const imagePath = await findImagePathByBaseNameInDir(designerDir, baseName);
-    if (!imagePath || !isDesignerRootFilePath(orderPath, imagePath)) continue;
+    if (!imagePath || !isDesignerFilePath(orderPath, imagePath)) continue;
+
+    const invPath = resolveInventoryPathFromFileLocation(orderPath, imagePath);
+    const item =
+      candidates.length === 1
+        ? candidates[0]!
+        : candidates.find((candidate) => getEffectiveInventoryPath(candidate) === invPath) ??
+          candidates[0]!;
 
     const designerLabel = resolveDesignerLabel(entry.name, assignedNames);
     const rel = getRelativePathFromOrder(orderPath, imagePath);
@@ -614,7 +612,7 @@ async function promoteItemToDesignerInProgress(
   return true;
 }
 
-/** Any image in the order root is inventory-only — always not_started. */
+/** Inventory location (order root or nested source subfolder) — always not_started until picked up. */
 export async function processFileAtOrderRoot(
   orderId: string,
   orderPath: string,
@@ -625,18 +623,17 @@ export async function processFileAtOrderRoot(
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rel = getRelativePathFromOrder(orderPath, filePath);
+  const inventoryRelativePath = normalizeInventoryPath(rel);
   const baseName = getBaseName(fileName);
   const extension = getExtension(fileName);
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { clientName: true, imageCategory: true },
+    select: { imageCategory: true, avgEditMinutes: true },
   });
   const imageCategory = resolveOrderFileImageCategory(rel, order?.imageCategory);
-  const targetTime = order?.clientName
-    ? await findTargetTime(prisma, order.clientName, imageCategory)
-    : null;
+  const targetEditMinutes = order?.avgEditMinutes ?? null;
 
-  const existing = await findWorkflowItemForFile(orderId, fileName);
+  const existing = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
 
   if (existing) {
     if (shouldRevertAtOrderRoot(existing, fileName)) {
@@ -656,7 +653,7 @@ export async function processFileAtOrderRoot(
         rawRelativePath: rel,
         extension,
         imageCategory,
-        targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+        targetEditMinutes,
         reverted: true,
       });
       return;
@@ -672,7 +669,7 @@ export async function processFileAtOrderRoot(
         rawRelativePath: rel,
         extension,
         imageCategory,
-        targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+        targetEditMinutes,
       });
       await logEvent(orderId, shiftId, "returned_to_root", filePath, fileName, existing.id, undefined, filePath, {
         resetTo: "not_started",
@@ -697,37 +694,37 @@ export async function processFileAtOrderRoot(
     data: {
       orderId,
       baseName,
+      inventoryRelativePath,
       rawFileName: fileName,
       rawRelativePath: rel,
       extension,
       imageCategory,
-      targetEditMinutes: targetTime?.targetMinutesPerImage ?? null,
+      targetEditMinutes,
       status: "not_started",
     },
   });
 
   const added = await prisma.workflowItem.findUnique({
-    where: { orderId_baseName: { orderId, baseName } },
+    where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath } },
   });
   if (added) {
-    await createPersistentFlag(
-      orderId,
-      "newly_added",
-      `File "${fileName}" was added to the order root after registration`,
-      added.id,
-      fileName
-    );
-    if (order?.clientName && !targetTime) {
+    const duplicateCount = await countItemsByBaseName(orderId, baseName);
+    if (duplicateCount > 1) {
       await createPersistentFlag(
         orderId,
-        "missing_target_time",
-        imageCategory
-          ? `No target editing time found for client "${order.clientName}" and category "${imageCategory}"`
-          : `No category folder found for "${fileName}", so no target editing time could be matched for client "${order.clientName}"`,
+        "duplicate_file_name",
+        `Identical file name existing: "${fileName}" also appears in another inventory folder (${inventoryRelativePath})`,
         added.id,
         fileName
       );
     }
+    await createPersistentFlag(
+      orderId,
+      "newly_added",
+      `File "${fileName}" was added to inventory after registration (${inventoryRelativePath})`,
+      added.id,
+      fileName
+    );
     await prisma.order.update({
       where: { id: orderId },
       data: { totalImageCount: { increment: 1 } },
@@ -749,12 +746,12 @@ export async function processFileDeleted(
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rootSub = getRootSubfolder(orderPath, filePath);
-  const item = await findWorkflowItemForFile(orderId, fileName);
+  const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
   if (!item) return;
   const nestedQcFolder = getNestedQcFolderFromPath(orderPath, filePath);
   const rootRole = rootSub ? await resolveEmployeeFolderRole(orderId, rootSub, fileName) : null;
 
-  if (isOrderRootFile(orderPath, filePath)) {
+  if (isOrderRootFile(orderPath, filePath) || isInventorySourcePath(orderPath, filePath)) {
     await logEvent(orderId, shiftId, "file_deleted", filePath, fileName, item.id);
     return;
   }
@@ -778,9 +775,6 @@ export async function processFileDeleted(
   }
 
   if (rootSub && isNeedCorrectionFolder(rootSub) && item.status === "need_correction") {
-    // #region agent log
-    fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileDeleted:needCorrection',message:'deleted from need_correction (status unchanged)',data:{itemId:item.id,fileName,filePath,status:item.status},timestamp:Date.now(),hypothesisId:'H4'})}).catch(()=>{});
-    // #endregion
     await prisma.fileInstance.deleteMany({
       where: { workflowItemId: item.id, folderType: "need_correction" },
     });
@@ -856,10 +850,7 @@ export async function processFileMoved(
   fileName: string,
   occurredAt: Date
 ) {
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileMoved:entry',message:'file_moved received',data:{orderId,fileName,fromPath,toPath},timestamp:Date.now(),hypothesisId:'H1'})}).catch(()=>{});
-  // #endregion
-  if (isOrderRootFile(orderPath, toPath)) {
+  if (isOrderRootFile(orderPath, toPath) || isInventorySourcePath(orderPath, toPath)) {
     await processFileAtOrderRoot(orderId, orderPath, toPath, fileName, occurredAt, {
       ignorePipelineCopies: movedFromPipelineFolder(orderPath, fromPath),
       fromPath,
@@ -879,7 +870,11 @@ export async function processFileMoved(
   if (isNeedQcFolder(toSub)) {
     const fromSub = getRootSubfolder(orderPath, fromPath);
     const fromNestedQcFolder = getNestedQcFolderFromPath(orderPath, fromPath);
-    const existing = await findWorkflowItemForFile(orderId, fileName);
+    const existing = await findWorkflowItemForFile(orderId, fileName, {
+      orderPath,
+      filePath: toPath,
+      fromPath,
+    });
     const fromRole = fromSub ? await resolveEmployeeFolderRole(orderId, fromSub, fileName) : null;
     if ((fromNestedQcFolder || (fromSub && fromRole === "qc")) && existing?.status === "qc_in_progress") {
       const shiftId = await requireShiftIdForTimestamp(occurredAt);
@@ -932,12 +927,12 @@ export async function processFileMoved(
       await logEvent(orderId, shiftId, "reverted_from_qc", toPath, fileName, existing.id, fromPath, toPath);
       return;
     }
-    await processNeedQcPaste(orderId, orderPath, toPath, fileName, occurredAt);
+    await processNeedQcPaste(orderId, orderPath, toPath, fileName, occurredAt, { fromPath });
     return;
   }
 
   if (isNeedCorrectionFolder(toSub)) {
-    await processNeedCorrectionPaste(orderId, orderPath, toPath, fileName, occurredAt);
+    await processNeedCorrectionPaste(orderId, orderPath, toPath, fileName, occurredAt, { fromPath });
     return;
   }
 
@@ -947,9 +942,6 @@ export async function processFileMoved(
   }
 
   const employeeRole = await resolveEmployeeFolderRole(orderId, toSub, fileName);
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileMoved:role',message:'resolved destination role',data:{toSub,employeeRole,fileName},timestamp:Date.now(),hypothesisId:'H1'})}).catch(()=>{});
-  // #endregion
   if (employeeRole === "designer") {
     await processFileInDesignerFolder(orderId, orderPath, toPath, fileName, toSub, occurredAt);
     return;
@@ -958,22 +950,6 @@ export async function processFileMoved(
   if (employeeRole === "qc") {
     await processQcFolderPaste(orderId, orderPath, toPath, fileName, toSub, occurredAt);
   }
-}
-
-async function findWorkflowItemForFile(orderId: string, fileName: string) {
-  const baseName = getBaseName(fileName);
-  const exact = await prisma.workflowItem.findUnique({
-    where: { orderId_baseName: { orderId, baseName } },
-  });
-  if (exact) return exact;
-
-  const items = await prisma.workflowItem.findMany({ where: { orderId } });
-  const baseLower = baseName.toLowerCase();
-  return (
-    items.find((i) => i.baseName.toLowerCase() === baseLower) ??
-    items.find((i) => i.rawFileName.toLowerCase() === fileName.toLowerCase()) ??
-    null
-  );
 }
 
 export async function processFileInDesignerFolder(
@@ -986,19 +962,15 @@ export async function processFileInDesignerFolder(
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const parsed = parseDesignerFolder(designerFolderName);
-  const atDesignerRoot = isDesignerRootFilePath(orderPath, filePath);
-  // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:entry',message:'designer folder handler',data:{fileName,designerFolderName,parsed:!!parsed,atDesignerRoot,filePath},timestamp:Date.now(),hypothesisId:'H2'})}).catch(()=>{});
-  // #endregion
   if (!parsed) return;
 
-  if (!atDesignerRoot) return;
+  if (!isDesignerFilePath(orderPath, filePath)) return;
 
   const rel = getRelativePathFromOrder(orderPath, filePath);
-  const item = await findWorkflowItemForFile(orderId, fileName);
   // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:item',message:'matched workflow item',data:{fileName,itemId:item?.id,itemStatus:item?.status},timestamp:Date.now(),hypothesisId:'H3'})}).catch(()=>{});
+  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:entry',message:'designer handler',data:{orderId,fileName,designerFolderName,relativePath:rel},timestamp:Date.now(),hypothesisId:'H2',runId:'post-fix'})}).catch(()=>{});
   // #endregion
+  const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
 
   if (!item) {
     await createFlag(
@@ -1018,6 +990,9 @@ export async function processFileInDesignerFolder(
   );
 
   if (item.status === "need_correction") {
+    // #region agent log
+    fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:need_correction',message:'correction pickup branch',data:{orderId,itemId:item.id,fileName,designerLabel,relativePath:rel},timestamp:Date.now(),hypothesisId:'H3',runId:'post-fix'})}).catch(()=>{});
+    // #endregion
     await discoverDesigner(orderId, designerLabel);
     await checkAssignment(orderId, designerLabel);
     const applied = await applyCorrectionPickupTransition(item, {
@@ -1027,9 +1002,6 @@ export async function processFileInDesignerFolder(
       clearNeedCorrectionInstances: true,
     });
     if (!applied) return;
-    // #region agent log
-    fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processFileInDesignerFolder:pickup',message:'correction pickup applied',data:{itemId:item.id,designerLabel,fileName},timestamp:Date.now(),hypothesisId:'H3'})}).catch(()=>{});
-    // #endregion
 
     const existingInstance = await prisma.fileInstance.findFirst({
       where: { workflowItemId: item.id, folderType: "designer", relativePath: rel },
@@ -1109,12 +1081,12 @@ export async function processFileRemovedFromDesigner(
   designerFolderName: string,
   occurredAt: Date
 ) {
-  if (!isDesignerRootFilePath(orderPath, filePath)) return;
+  if (!isDesignerFilePath(orderPath, filePath)) return;
 
   const parsed = parseDesignerFolder(designerFolderName);
   if (!parsed) return;
 
-  const item = await findWorkflowItemForFile(orderId, fileName);
+  const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
   if (!item) return;
 
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
@@ -1126,12 +1098,17 @@ export async function processNeedQcPaste(
   orderPath: string,
   filePath: string,
   fileName: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options?: { fromPath?: string }
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const pasteBase = getBaseName(fileName);
   const rel = getRelativePathFromOrder(orderPath, filePath);
-  const existing = await findWorkflowItemForFile(orderId, fileName);
+  const existing = await findWorkflowItemForFile(orderId, fileName, {
+    orderPath,
+    filePath,
+    fromPath: options?.fromPath,
+  });
 
   if (existing?.status === "qc_in_progress") {
     await recordFileRevert({
@@ -1195,9 +1172,22 @@ export async function processNeedQcPaste(
     },
   });
 
-  const match = inProgressItems.find(
+  const inProgressMatches = inProgressItems.filter(
     (i) => i.baseName.toLowerCase() === pasteBase.toLowerCase()
   );
+  let match = inProgressMatches.length === 1 ? inProgressMatches[0]! : null;
+  if (!match && options?.fromPath) {
+    const invPath = resolveInventoryPathFromFileLocation(orderPath, options.fromPath);
+    if (invPath) {
+      match =
+        inProgressMatches.find((i) => getEffectiveInventoryPath(i) === invPath) ??
+        inProgressItems.find((i) => getEffectiveInventoryPath(i) === invPath) ??
+        null;
+    }
+  }
+  if (!match && inProgressMatches.length === 1) {
+    match = inProgressMatches[0]!;
+  }
 
   if (!match || !match.designerName) {
     if (existing && !shouldSkipWrongFolderMark(existing, "need_qc")) {
@@ -1279,9 +1269,12 @@ export async function processQcFolderPaste(
   });
 
   if (!item) {
-    const any = await prisma.workflowItem.findUnique({
-      where: { orderId_baseName: { orderId, baseName } },
-    });
+    const candidates = await prisma.workflowItem.findMany({ where: { orderId } });
+    const any =
+      candidates.find((candidate) => candidate.baseName.toLowerCase() === baseName.toLowerCase() && candidate.status === "need_qc") ??
+      (candidates.filter((candidate) => candidate.baseName.toLowerCase() === baseName.toLowerCase()).length === 1
+        ? candidates.find((candidate) => candidate.baseName.toLowerCase() === baseName.toLowerCase())
+        : null);
     if (any && any.status === "error_file_name") return;
     if (any && any.status === "qc_in_progress") {
       if (any.hasWrongFolderStatus) {
@@ -1362,116 +1355,84 @@ export async function processNeedCorrectionPaste(
   orderPath: string,
   filePath: string,
   fileName: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options?: { fromPath?: string }
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rel = getRelativePathFromOrder(orderPath, filePath);
 
-  const qcItems = await prisma.workflowItem.findMany({
-    where: {
-      orderId,
-      status: "qc_in_progress",
-      qcName: { not: null },
-    },
-    include: { fileInstances: true },
+  const matchItem = await findQcItemForCorrectionPaste(orderId, fileName, {
+    orderPath,
+    filePath,
+    fromPath: options?.fromPath,
   });
 
-  let matchItem = qcItems.find((i) => {
-    const inst = i.fileInstances.find(
-      (fi) => fi.folderType === "qc" && fi.fileName.toLowerCase() === fileName.toLowerCase()
-    );
-    return !!inst;
-  });
+  // #region agent log
+  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'state-engine.ts:processNeedCorrectionPaste',message:'correction paste',data:{orderId,fileName,fromPath:options?.fromPath,matchItemId:matchItem?.id,matchStatus:matchItem?.status},timestamp:Date.now(),hypothesisId:'H7',runId:'post-fix'})}).catch(()=>{});
+  // #endregion
 
-  if (!matchItem) {
-    matchItem = qcItems.find((i) => {
-      const qcFile = i.needQcFileName ?? i.rawFileName;
-      return qcFile.toLowerCase() === fileName.toLowerCase() || i.baseName.toLowerCase() === getBaseName(fileName).toLowerCase();
+  if (matchItem?.status === "qc_in_progress" && matchItem.qcName) {
+    const applied = await applyNeedCorrectionSubmitTransition(matchItem, {
+      fileName,
+      filePath,
+      relativePath: rel,
+      occurredAt,
     });
-  }
-
-  if (!matchItem || !matchItem.designerName || !matchItem.qcName) {
-    const existing = await findWorkflowItemForFile(orderId, fileName);
-    if (existing) {
-      if (existing.status === "need_correction") {
-        if (existing.hasWrongFolderStatus) {
-          await clearWrongFolderStatus(existing.id);
-        }
-        return;
-      }
-      if (!shouldSkipWrongFolderMark(existing, "need_correction")) {
-        await markWrongFolderStatus(
-          orderId,
-          shiftId,
-          existing,
-          filePath,
-          fileName,
-          "_Need_Correction"
-        );
-      }
-      return;
+    if (applied) {
+      await recalculateOrderStatus(orderId);
+      await logEvent(orderId, shiftId, "need_correction", filePath, fileName, matchItem.id);
     }
-    await createFlag(
-      orderId,
-      "critical_error",
-      `Need Correction file "${fileName}" could not be matched to a QC In Progress file`,
-      undefined,
-      fileName
-    );
     return;
   }
 
-  const previousCorrections = await prisma.correctionLog.count({
-    where: { workflowItemId: matchItem.id },
-  });
-  const correctionNumber = previousCorrections + 1;
-
-  await prisma.workflowItem.update({
-    where: { id: matchItem.id },
-    data: buildNeedCorrectionPatch(),
+  const existing = await findWorkflowItemForFile(orderId, fileName, {
+    orderPath,
+    filePath,
+    fromPath: options?.fromPath,
   });
 
-  await prisma.fileInstance.create({
-    data: {
-      workflowItemId: matchItem.id,
-      fileName,
-      relativePath: rel,
-      folderType: "need_correction",
-      statusAtDetect: "need_correction",
-      designerName: matchItem.designerName,
-      qcName: matchItem.qcName,
-      detectedAt: occurredAt,
-    },
-  });
-
-  await prisma.correctionLog.create({
-    data: {
-      orderId,
-      workflowItemId: matchItem.id,
-      fileName,
-      baseName: matchItem.baseName,
-      correctionNumber,
-      designerName: matchItem.designerName,
-      qcName: matchItem.qcName,
-      filePath,
-      occurredAt,
-    },
-  });
-
-  const existingCorrectionFlag = await prisma.fileFlag.findFirst({
-    where: { orderId, workflowItemId: matchItem.id, flagType: "correction" },
-    orderBy: { createdAt: "desc" },
-  });
-  if (existingCorrectionFlag) {
-    await prisma.fileFlag.update({
-      where: { id: existingCorrectionFlag.id },
-      data: { details: `correction x ${correctionNumber}`, fileName },
-    });
-  } else {
-    await createFlag(orderId, "correction", `correction x ${correctionNumber}`, matchItem.id, fileName);
+  if (existing?.status === "need_correction") {
+    if (existing.hasWrongFolderStatus) {
+      await clearWrongFolderStatus(existing.id);
+    }
+    return;
   }
 
-  await logEvent(orderId, shiftId, "need_correction", filePath, fileName, matchItem.id);
+  if (existing?.status === "qc_in_progress" && existing.qcName) {
+    const applied = await applyNeedCorrectionSubmitTransition(existing, {
+      fileName,
+      filePath,
+      relativePath: rel,
+      occurredAt,
+    });
+    if (applied) {
+      await recalculateOrderStatus(orderId);
+      await logEvent(orderId, shiftId, "need_correction", filePath, fileName, existing.id);
+    }
+    return;
+  }
+
+  if (existing) {
+    if (!shouldSkipWrongFolderMark(existing, "need_correction")) {
+      await markWrongFolderStatus(
+        orderId,
+        shiftId,
+        existing,
+        filePath,
+        fileName,
+        "_Need_Correction"
+      );
+    }
+    return;
+  }
+
+  await createFlag(
+    orderId,
+    "critical_error",
+    `Need Correction file "${fileName}" could not be matched to a QC In Progress file`,
+    undefined,
+    fileName
+  );
 }
 
 export async function processReadyToDeliverPaste(
@@ -1508,7 +1469,7 @@ export async function processReadyToDeliverPaste(
   }
 
   if (!matchItem || !matchItem.designerName || !matchItem.qcName) {
-    const existing = await findWorkflowItemForFile(orderId, fileName);
+    const existing = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
     if (existing) {
       if (existing.status === "completed") {
         if (existing.hasWrongFolderStatus) {

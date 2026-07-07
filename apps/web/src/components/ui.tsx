@@ -166,7 +166,6 @@ const STATUS_STYLES: Record<string, string> = {
   unknown_folder: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
   unassigned_worker: "bg-purple-50/80 text-purple-700 border-purple-200/60",
   invalid_assignment_format: "bg-pink-50/80 text-pink-700 border-pink-200/60",
-  missing_target_time: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
   count_mismatch: "bg-orange-50/80 text-orange-700 border-orange-200/60",
   folder_created: "bg-teal-50/80 text-teal-700 border-teal-200/60",
   folder_deleted: "bg-red-50/80 text-red-700 border-red-200/60",
@@ -178,6 +177,7 @@ const STATUS_STYLES: Record<string, string> = {
   returned_to_root: "bg-orange-50/80 text-orange-700 border-orange-200/60",
   file_added_to_root: "bg-teal-50/80 text-teal-700 border-teal-200/60",
   newly_added: "bg-blue-50/80 text-blue-700 border-blue-200/60",
+  duplicate_file_name: "bg-orange-50/80 text-orange-800 border-orange-200/60",
   wrong_folder: "bg-red-50/80 text-red-700 border-red-200/60",
   correction: "bg-red-50/80 text-red-700 border-red-200/60",
   qc_revert: "bg-amber-50/80 text-amber-800 border-amber-200/60",
@@ -204,10 +204,12 @@ export function StatusBadge({ status }: { status: string }) {
         ? "Priority"
         : status === "qc_completed_final_qc" || status === "QC Completed + Final QC"
           ? "QC Completed + Final QC"
+          : status === "duplicate_file_name"
+            ? "Identical file name"
           : status.replace(/_/g, " ");
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}
+      className={`pt-status-badge inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}
     >
       {label}
     </span>
@@ -235,7 +237,7 @@ export function WorkflowStatusBadge({
     STATUS_STYLES[status] ??
     "bg-muted/20 text-muted border-muted/30";
   return (
-    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}>
+    <span className={`pt-status-badge inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}>
       {label}
     </span>
   );

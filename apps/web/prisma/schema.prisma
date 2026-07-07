@@ -92,6 +92,8 @@ model Order {
   isPriority       Boolean  @default(false)
   status           String   @default("not_started")
   avgEditMinutes   Float
+  productionMinutesPerImage Float?
+  qcMinutesPerImage         Float?
   totalImageCount  Int      @default(0)
   registeredAt     DateTime @default(now())
   registeredById   String?
@@ -416,4 +418,29 @@ model AgentWatch {
   folderPath String
   active    Boolean  @default(true)
   updatedAt DateTime @updatedAt
+}
+
+model ProcessedAgentEvent {
+  eventId     String   @id
+  eventType   String
+  orderId     String?
+  processedAt DateTime @default(now())
+
+  @@index([processedAt])
+}
+
+model AgentHeartbeat {
+  agentId                String   @id
+  hostname               String?
+  version                String?
+  profile                String?
+  startedAt              DateTime?
+  watchedOrderCount      Int      @default(0)
+  queueDepth             Int      @default(0)
+  deadLetterCount        Int      @default(0)
+  lastSuccessfulIngestAt DateTime?
+  lastError              String?
+  updatedAt              DateTime @updatedAt
+
+  @@index([updatedAt])
 }

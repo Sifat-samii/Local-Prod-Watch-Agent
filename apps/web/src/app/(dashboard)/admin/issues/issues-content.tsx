@@ -325,7 +325,6 @@ export default function AdminIssuesContent() {
         <AdminKpiCard
           label="Wrong folder"
           value={report.kpis.wrongFolder}
-          hint={`${report.kpis.missingTarget} missing targets`}
         />
       </div>
 

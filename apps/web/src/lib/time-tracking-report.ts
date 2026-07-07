@@ -1,10 +1,9 @@
-import { findTargetTime } from "./client-target-times";
 import { prisma } from "./db";
 import {
   buildCategoryTimeReport,
   buildMainOrderTimeReport,
   computeQc2MinutesPerFile,
-  resolveClientTarget,
+  resolveOrderTargetTimes,
   type CategoryTimeReport,
   type MainOrderTimeReport,
   type TimeTrackingItemInput,
@@ -44,22 +43,12 @@ function mapWorkflowItem(item: {
   return item;
 }
 
-async function resolveOrderTarget(clientName: string | null, imageCategory: string | null, avgEditMinutes: number) {
-  if (!clientName?.trim() || !imageCategory?.trim()) {
-    return resolveClientTarget({ fallbackAvgEditMinutes: avgEditMinutes });
-  }
-
-  const row = await findTargetTime(prisma, clientName, imageCategory);
-  if (!row) {
-    return resolveClientTarget({ fallbackAvgEditMinutes: avgEditMinutes });
-  }
-
-  return resolveClientTarget({
-    productionMinutesPerImage: row.productionMinutesPerImage,
-    qcMinutesPerImage: row.qcMinutesPerImage,
-    targetMinutesPerImage: row.targetMinutesPerImage,
-    fallbackAvgEditMinutes: avgEditMinutes,
-  });
+async function resolveOrderTarget(order: {
+  avgEditMinutes: number;
+  productionMinutesPerImage: number | null;
+  qcMinutesPerImage: number | null;
+}) {
+  return resolveOrderTargetTimes(order);
 }
 
 export async function getCategoryTimeReport(orderId: string): Promise<CategoryTimeReport | null> {
@@ -86,7 +75,11 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
   if (!order) return null;
 
   const items = order.workflowItems.map(mapWorkflowItem);
-  const target = await resolveOrderTarget(order.clientName, order.imageCategory, order.avgEditMinutes);
+  const target = await resolveOrderTarget({
+    avgEditMinutes: order.avgEditMinutes,
+    productionMinutesPerImage: order.productionMinutesPerImage,
+    qcMinutesPerImage: order.qcMinutesPerImage,
+  });
 
   let qc2MinutesPerFile: number | null = null;
   let qc2WindowStart: Date | null = null;
@@ -145,7 +138,11 @@ export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainO
       imageCategory: order.imageCategory,
       totalImageCount: order.totalImageCount,
       avgEditMinutes: order.avgEditMinutes,
-      target: await resolveOrderTarget(order.clientName, order.imageCategory, order.avgEditMinutes),
+      target: await resolveOrderTarget({
+        avgEditMinutes: order.avgEditMinutes,
+        productionMinutesPerImage: order.productionMinutesPerImage,
+        qcMinutesPerImage: order.qcMinutesPerImage,
+      }),
       items: order.workflowItems.map(mapWorkflowItem),
     }))
   );
@@ -170,7 +167,22 @@ export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainO
   return report;
 }
 
-export async function listMainOrdersForTimeTracking() {
+export type MainOrderTimeTrackingListItem = {
+  id: string;
+  mainFolderName: string;
+  clientName: string | null;
+  status: string;
+  readyToUploadAt: Date | null;
+  categoryOrders: Array<{
+    id: string;
+    folderName: string;
+    orderCategoryName: string | null;
+    imageCategory: string | null;
+  }>;
+  _count: { categoryOrders: number };
+};
+
+export async function listMainOrdersForTimeTracking(): Promise<MainOrderTimeTrackingListItem[]> {
   return prisma.mainOrder.findMany({
     orderBy: { registeredAt: "desc" },
     select: {

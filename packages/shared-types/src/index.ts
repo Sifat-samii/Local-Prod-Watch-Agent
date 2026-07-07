@@ -53,6 +53,9 @@ export type AgentEventType =
   | "file_removed_from_designer"
   | "reconciliation";
 
+/** When `eventType` is `reconciliation`, selects a lighter server sync path. Omit or `full` keeps the authoritative full disk reconcile. */
+export type ReconcileScope = "full" | "final_done";
+
 export interface AgentEventPayload {
   eventId?: string;
   orderId?: string;
@@ -71,6 +74,7 @@ export interface AgentEventPayload {
   windowsUsername?: string;
   detectedAt?: string;
   folderName?: string;
+  reconcileScope?: ReconcileScope;
   occurredAt: string;
 }
 

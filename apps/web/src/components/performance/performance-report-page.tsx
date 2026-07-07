@@ -114,7 +114,6 @@ interface PerformanceReport {
       reverts: number;
       corrections: number;
       wrongFolder: number;
-      missingTarget: number;
     };
     overtime: {
       sessionCount: number;
@@ -577,7 +576,6 @@ export function PerformanceReportPage({
                 <IssueLine label="File reverts" value={summary!.issues.reverts} />
                 <IssueLine label="Corrections" value={summary!.issues.corrections} />
                 <IssueLine label="Wrong folder flags" value={summary!.issues.wrongFolder} />
-                <IssueLine label="Missing target times" value={summary!.issues.missingTarget} />
               </Card>
               <Card className="p-4 space-y-3">
                 <div className="font-medium">Overtime</div>

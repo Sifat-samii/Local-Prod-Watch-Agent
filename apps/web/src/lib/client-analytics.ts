@@ -217,7 +217,7 @@ export async function buildClientAnalytics(clientId: string): Promise<ClientAnal
         if (isQcCompletedItem(item)) completedFiles++;
         if (item.hasWrongFolderStatus) issueCount++;
         for (const flag of item.fileFlags) {
-          if (["qc_revert", "correction", "missing_target_time"].includes(flag.flagType)) {
+          if (["qc_revert", "correction"].includes(flag.flagType)) {
             issueCount++;
           }
         }

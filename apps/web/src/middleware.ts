@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { isSameOriginRequest, isUnsafeMethod } from "@/lib/request-security";
 
-const PUBLIC = ["/login", "/api/auth/login", "/api/auth/employee", "/api/events/ingest"];
+const PUBLIC = [
+  "/login",
+  "/api/auth/login",
+  "/api/auth/employee",
+  "/api/events/ingest",
+  "/api/events/agent-heartbeat",
+];
 
 function base64urlToString(value: string): string {
   const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
@@ -44,7 +50,7 @@ async function verifySessionCookie(raw: string, now = Date.now()): Promise<{ rol
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   if (PUBLIC.some((p) => pathname.startsWith(p))) return NextResponse.next();
-  if (pathname.startsWith("/api/events/ingest")) return NextResponse.next();
+  if (pathname.startsWith("/api/events/")) return NextResponse.next();
 
   if (pathname.startsWith("/api/") && isUnsafeMethod(req.method) && !isSameOriginRequest(req)) {
     return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });

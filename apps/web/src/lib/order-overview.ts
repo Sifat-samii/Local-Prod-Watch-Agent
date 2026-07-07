@@ -6,7 +6,6 @@ import type { WorkflowItemProgressInput } from "./order-progress";
 export type IssueSummary = {
   wrongFolder: number;
   newlyAdded: number;
-  missingTargetTime: number;
   qcRevert: number;
   correction: number;
   correctionLogs: number;
@@ -53,7 +52,6 @@ export function computeIssueSummary(
 ): IssueSummary {
   let wrongFolder = 0;
   let newlyAdded = 0;
-  let missingTargetTime = 0;
   let qcRevert = 0;
   let correction = 0;
 
@@ -61,7 +59,6 @@ export function computeIssueSummary(
     if (item.hasWrongFolderStatus) wrongFolder++;
     for (const flag of item.fileFlags ?? []) {
       if (flag.flagType === "newly_added") newlyAdded++;
-      else if (flag.flagType === "missing_target_time") missingTargetTime++;
       else if (flag.flagType === "qc_revert") qcRevert++;
       else if (flag.flagType === "correction") correction++;
     }
@@ -71,7 +68,6 @@ export function computeIssueSummary(
   const total =
     wrongFolder +
     newlyAdded +
-    missingTargetTime +
     qcRevert +
     correction +
     unreclaimedReverts +
@@ -80,7 +76,6 @@ export function computeIssueSummary(
   return {
     wrongFolder,
     newlyAdded,
-    missingTargetTime,
     qcRevert,
     correction,
     correctionLogs: correctionLogCount,

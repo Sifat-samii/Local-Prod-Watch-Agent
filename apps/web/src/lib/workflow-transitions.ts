@@ -153,6 +153,95 @@ export function buildNeedCorrectionPatch(): Prisma.WorkflowItemUpdateInput {
   };
 }
 
+export type QcItemForCorrection = {
+  id: string;
+  orderId: string;
+  baseName: string;
+  status: string;
+  designerName: string | null;
+  qcName: string | null;
+};
+
+/** QC reject: qc_in_progress -> need_correction with log, flag, and file instance. */
+export async function applyNeedCorrectionSubmitTransition(
+  item: QcItemForCorrection,
+  options: {
+    fileName: string;
+    filePath: string;
+    relativePath: string;
+    occurredAt: Date;
+  }
+): Promise<boolean> {
+  // #region agent log
+  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'workflow-transitions.ts:applyNeedCorrectionSubmitTransition',message:'correction submit',data:{itemId:item.id,itemStatus:item.status,fileName:options.fileName,qcName:item.qcName},timestamp:Date.now(),hypothesisId:'H7',runId:'post-fix'})}).catch(()=>{});
+  // #endregion
+  if (item.status !== "qc_in_progress" || !item.qcName) return false;
+
+  await prisma.fileInstance.deleteMany({
+    where: { workflowItemId: item.id, folderType: "qc" },
+  });
+
+  await prisma.workflowItem.update({
+    where: { id: item.id },
+    data: buildNeedCorrectionPatch(),
+  });
+
+  await prisma.fileInstance.create({
+    data: {
+      workflowItemId: item.id,
+      fileName: options.fileName,
+      relativePath: options.relativePath,
+      folderType: "need_correction",
+      statusAtDetect: "need_correction",
+      designerName: item.designerName,
+      qcName: item.qcName,
+      detectedAt: options.occurredAt,
+    },
+  });
+
+  const previousCorrections = await prisma.correctionLog.count({
+    where: { workflowItemId: item.id },
+  });
+  const correctionNumber = previousCorrections + 1;
+
+  await prisma.correctionLog.create({
+    data: {
+      orderId: item.orderId,
+      workflowItemId: item.id,
+      fileName: options.fileName,
+      baseName: item.baseName,
+      correctionNumber,
+      designerName: item.designerName,
+      qcName: item.qcName,
+      filePath: options.filePath,
+      occurredAt: options.occurredAt,
+    },
+  });
+
+  const existingCorrectionFlag = await prisma.fileFlag.findFirst({
+    where: { orderId: item.orderId, workflowItemId: item.id, flagType: "correction" },
+    orderBy: { createdAt: "desc" },
+  });
+  if (existingCorrectionFlag) {
+    await prisma.fileFlag.update({
+      where: { id: existingCorrectionFlag.id },
+      data: { details: `correction x ${correctionNumber}`, fileName: options.fileName },
+    });
+  } else {
+    await prisma.fileFlag.create({
+      data: {
+        orderId: item.orderId,
+        workflowItemId: item.id,
+        flagType: "correction",
+        details: `correction x ${correctionNumber}`,
+        fileName: options.fileName,
+      },
+    });
+  }
+
+  return true;
+}
+
 export function buildCompletedPatch(options: {
   fileName: string;
   occurredAt: Date;
@@ -195,7 +284,7 @@ export async function applyCorrectionPickupTransition(
   }
 ): Promise<boolean> {
   // #region agent log
-  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'workflow-transitions.ts:applyCorrectionPickupTransition',message:'pickup attempt',data:{itemId:item.id,itemStatus:item.status,designerLabel:options.designerLabel,fileName:options.fileName},timestamp:Date.now(),hypothesisId:'H3'})}).catch(()=>{});
+  fetch('http://127.0.0.1:7699/ingest/a4265211-bb62-40b4-9f0c-a64ddd1ddffa',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'9f399e'},body:JSON.stringify({sessionId:'9f399e',location:'workflow-transitions.ts:applyCorrectionPickupTransition',message:'pickup attempt',data:{itemId:item.id,itemStatus:item.status,designerLabel:options.designerLabel,fileName:options.fileName},timestamp:Date.now(),hypothesisId:'H3',runId:'post-fix'})}).catch(()=>{});
   // #endregion
   if (item.status !== "need_correction") return false;
 

@@ -4,7 +4,6 @@ import {
   employeeIdFromAssignmentLabel,
   type EmployeeRecord,
 } from "./employee-directory";
-import { normalizeTargetKey } from "./client-target-times";
 import { getOvertimeSessionsForWorkDate } from "./overtime-tracking";
 import { isQcCompletedItem } from "./order-progress";
 import {
@@ -13,7 +12,7 @@ import {
   type ShiftInfo,
 } from "./performance";
 import { formatWorkDate, getShiftWindow, isWithinWindow, type ShiftWindow } from "./shift-window";
-import { resolveClientTarget } from "./time-tracking";
+import { resolveOrderTargetTimes } from "./time-tracking";
 
 const SHIFT_CODE_BY_ID: Record<string, string> = {
   morning: "A",
@@ -103,7 +102,6 @@ export type PerformanceReport = {
       reverts: number;
       corrections: number;
       wrongFolder: number;
-      missingTarget: number;
     };
     overtime: {
       sessionCount: number;
@@ -139,15 +137,9 @@ type WorkflowItemRow = {
     clientName: string | null;
     imageCategory: string | null;
     avgEditMinutes: number;
+    productionMinutesPerImage: number | null;
+    qcMinutesPerImage: number | null;
   };
-};
-
-type TargetRow = {
-  clientNameKey: string;
-  imageCategoryKey: string;
-  productionMinutesPerImage: number;
-  qcMinutesPerImage: number;
-  targetMinutesPerImage: number;
 };
 
 function roundMinutes(value: number): number {
@@ -361,16 +353,6 @@ function resolvePaceStatus(acc: EmployeeAccumulator): EmployeePerformanceRow["pa
   return evaluateEditingPaceStatus(totalTarget, totalActual);
 }
 
-function lookupTarget(
-  targetMap: Map<string, TargetRow>,
-  clientName: string | null,
-  imageCategory: string | null
-): TargetRow | null {
-  if (!clientName?.trim() || !imageCategory?.trim()) return null;
-  const key = `${normalizeTargetKey(clientName)}::${normalizeTargetKey(imageCategory)}`;
-  return targetMap.get(key) ?? null;
-}
-
 export async function buildPerformanceReport(options?: {
   shiftId?: string;
   workDate?: string;
@@ -399,7 +381,6 @@ export async function buildPerformanceReport(options?: {
     revertLogs,
     correctionLogs,
     overtimeSessions,
-    targetRows,
   ] = await Promise.all([
     prisma.employee.findMany(),
     shiftCode
@@ -445,6 +426,8 @@ export async function buildPerformanceReport(options?: {
             clientName: true,
             imageCategory: true,
             avgEditMinutes: true,
+            productionMinutesPerImage: true,
+            qcMinutesPerImage: true,
           },
         },
       },
@@ -460,15 +443,7 @@ export async function buildPerformanceReport(options?: {
       },
     }),
     getOvertimeSessionsForWorkDate(window.workDate),
-    prisma.clientCategoryTargetTime.findMany(),
   ]);
-
-  const targetMap = new Map(
-    targetRows.map((row) => [
-      `${row.clientNameKey}::${row.imageCategoryKey}`,
-      row as TargetRow,
-    ])
-  );
 
   const employeesById = new Map(employees.map((e) => [e.employeeId, e as EmployeeRecord]));
   const rosterByEmployeeId = new Map(rosterRows.map((row) => [row.employeeId, row.shiftCode]));
@@ -478,29 +453,20 @@ export async function buildPerformanceReport(options?: {
   );
 
   const employeeMap = new Map<string, EmployeeAccumulator>();
-  let missingTarget = 0;
   const shiftProductionGaps: number[] = [];
 
   for (const item of items) {
-    const targetRow = lookupTarget(targetMap, item.order.clientName, item.order.imageCategory);
-    const target = resolveClientTarget({
-      productionMinutesPerImage: targetRow?.productionMinutesPerImage,
-      qcMinutesPerImage: targetRow?.qcMinutesPerImage,
-      targetMinutesPerImage: targetRow?.targetMinutesPerImage,
-      fallbackAvgEditMinutes: item.targetEditMinutes ?? item.order.avgEditMinutes,
-    });
+    const target = resolveOrderTargetTimes(item.order);
 
     const editMinutes =
       item.editDurationSeconds != null ? roundMinutes(secondsToMinutes(item.editDurationSeconds)) : null;
     const qcMinutes =
       item.qcDurationSeconds != null ? roundMinutes(secondsToMinutes(item.qcDurationSeconds)) : null;
-    const targetProduction = target?.productionMinutesPerImage ?? item.targetEditMinutes ?? null;
+    const targetProduction = target?.productionMinutesPerImage ?? item.targetEditMinutes ?? item.order.avgEditMinutes ?? null;
     const productionGap =
       editMinutes != null && targetProduction != null
         ? roundMinutes(editMinutes - targetProduction)
         : null;
-
-    if (!target && item.order.clientName && item.order.imageCategory) missingTarget++;
 
     const submittedInWindow = !!(item.needQcAt && isWithinWindow(item.needQcAt, window));
     const completedInWindow = !!(item.completedAt && isWithinWindow(item.completedAt, window));
@@ -671,7 +637,6 @@ export async function buildPerformanceReport(options?: {
         reverts: revertLogs.length,
         corrections: correctionLogs.length,
         wrongFolder: items.filter((item) => item.hasWrongFolderStatus).length,
-        missingTarget,
       },
       overtime: {
         sessionCount: overtimeSessions.length,
