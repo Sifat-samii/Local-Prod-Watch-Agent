@@ -73,7 +73,7 @@ export async function middleware(req: NextRequest) {
       return NextResponse.redirect(new URL("/login", req.url));
     }
     if (pathname.startsWith("/admin") && user.role !== "admin") {
-      return NextResponse.redirect(new URL("/shift-incharge/production", req.url));
+      return NextResponse.redirect(new URL("/shift-incharge/shift-dashboard", req.url));
     }
     if (pathname.startsWith("/shift-incharge") && user.role !== "shift_incharge") {
       return NextResponse.redirect(new URL("/admin/overview", req.url));

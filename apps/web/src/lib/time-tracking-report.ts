@@ -55,6 +55,8 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
+      assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
+      assignedQcs: { select: { id: true } },
       workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
       mainOrder: {
         select: {
@@ -108,6 +110,9 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
     folderName: order.folderName,
     imageCategory: order.imageCategory,
     totalImageCount: order.totalImageCount,
+    status: order.status,
+    assignedDesigners: order.assignedDesigners.map((designer) => designer.designerName),
+    assignedQcCount: order.assignedQcs.length,
     target,
     items,
     qc2MinutesPerFile,
@@ -122,6 +127,8 @@ export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainO
     include: {
       categoryOrders: {
         include: {
+          assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
+          assignedQcs: { select: { id: true } },
           workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
         },
         orderBy: { orderCategoryName: "asc" },
@@ -138,6 +145,9 @@ export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainO
       imageCategory: order.imageCategory,
       totalImageCount: order.totalImageCount,
       avgEditMinutes: order.avgEditMinutes,
+      status: order.status,
+      assignedDesigners: order.assignedDesigners.map((designer) => designer.designerName),
+      assignedQcCount: order.assignedQcs.length,
       target: await resolveOrderTarget({
         avgEditMinutes: order.avgEditMinutes,
         productionMinutesPerImage: order.productionMinutesPerImage,

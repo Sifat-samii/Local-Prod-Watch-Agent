@@ -3,7 +3,9 @@ import { requireSession } from "@/lib/auth";
 import { buildShiftDashboard, type ShiftDashboardFilter } from "@/lib/shift-dashboard";
 
 const VALID_FILTERS = new Set<ShiftDashboardFilter>([
+  "all",
   "all_active",
+  "active",
   "registered_this_shift",
   "from_last_shift",
   "priority",
@@ -13,10 +15,10 @@ const VALID_FILTERS = new Set<ShiftDashboardFilter>([
 export async function GET(req: NextRequest) {
   try {
     await requireSession(["shift_incharge", "admin"]);
-    const filterParam = req.nextUrl.searchParams.get("filter") ?? "all_active";
+    const filterParam = req.nextUrl.searchParams.get("filter") ?? "all";
     const filter = VALID_FILTERS.has(filterParam as ShiftDashboardFilter)
       ? (filterParam as ShiftDashboardFilter)
-      : "all_active";
+      : "all";
 
     const data = await buildShiftDashboard(filter);
     if ("error" in data && data.error === "NO_SHIFT_CONFIGURED") {

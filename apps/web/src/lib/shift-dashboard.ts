@@ -1,7 +1,7 @@
 import { prisma } from "./db";
 import { enrichCategoryOrder } from "./main-order";
 import { getShifts, getHourlyReportForShift } from "./analytics";
-import { getCurrentShiftFromHour } from "./performance";
+import { getCurrentShiftFromHour, evaluateEditingPaceStatus } from "./performance";
 import { getPreviousShiftWindow, getShiftWindow, isWithinWindow } from "./shift-window";
 import {
   getOvertimeSessionsForWorkDate,
@@ -15,13 +15,22 @@ import {
 import { employeeIdFromAssignmentLabel } from "./employee-directory";
 import { designerKeysMatch, qcKeysMatch } from "./folder-utils";
 import { getShiftRosterForDashboard } from "./shift-roster";
+import { buildShiftEmployeeRows, filterOrdersForDashboard, summarizeEmployeeWorkStates } from "./shift-employee-rows";
+export type { ShiftEmployeeRow } from "./shift-employee-rows";
 
 export type ShiftDashboardFilter =
+  | "all"
   | "all_active"
+  | "active"
   | "registered_this_shift"
   | "from_last_shift"
   | "priority"
   | "has_issues";
+
+function normalizeDashboardFilter(filter: ShiftDashboardFilter): ShiftDashboardFilter {
+  if (filter === "all_active") return "all";
+  return filter;
+}
 
 export type HandoffScenario = "continuing" | "handoff";
 export type HandoffType = "none" | "continuing_only" | "handoff_only" | "mixed";
@@ -64,6 +73,7 @@ export type CategoryOrderDashboardRow = {
 };
 
 type WorkflowItemRow = {
+  id: string;
   status: string;
   hasFinalQc: boolean;
   hasWrongFolderStatus: boolean;
@@ -76,6 +86,7 @@ type WorkflowItemRow = {
 };
 
 const workflowItemProgressSelect = {
+  id: true,
   status: true,
   hasFinalQc: true,
   hasWrongFolderStatus: true,
@@ -390,10 +401,43 @@ function countActiveDesignerPace(
   return { slowActive, proactiveActive };
 }
 
+function countActiveQcPace(
+  categoryOrders: Array<{
+    qcMinutesPerImage: number | null;
+    workflowItems: WorkflowItemRow[];
+  }>,
+  now: Date
+) {
+  const byQc = new Map<string, { totalTarget: number; totalActual: number }>();
+
+  for (const order of categoryOrders) {
+    const targetMinutes = order.qcMinutesPerImage ?? 0;
+    for (const item of order.workflowItems) {
+      if (item.status !== "qc_in_progress" || !item.qcName || !item.qcInProgressAt) continue;
+      const actualMinutes = (now.getTime() - item.qcInProgressAt.getTime()) / 60000;
+      const cur = byQc.get(item.qcName) ?? { totalTarget: 0, totalActual: 0 };
+      if (targetMinutes > 0) cur.totalTarget += targetMinutes;
+      cur.totalActual += actualMinutes;
+      byQc.set(item.qcName, cur);
+    }
+  }
+
+  let slowActive = 0;
+  let proactiveActive = 0;
+  for (const totals of byQc.values()) {
+    if (totals.totalTarget <= 0) continue;
+    const status = evaluateEditingPaceStatus(totals.totalTarget, totals.totalActual);
+    if (status === "slow") slowActive++;
+    else if (status === "pro_active") proactiveActive++;
+  }
+  return { slowActive, proactiveActive };
+}
+
 export async function buildShiftDashboard(
-  filter: ShiftDashboardFilter = "all_active",
+  filterInput: ShiftDashboardFilter = "all",
   now = new Date()
 ) {
+  const filter = normalizeDashboardFilter(filterInput);
   const shifts = await getShifts();
   const shift = getCurrentShiftFromHour(now.getHours(), shifts);
   if (!shift) {
@@ -519,26 +563,11 @@ export async function buildShiftDashboard(
     });
   }
 
-  let filteredOrders = allCategoryRows;
+  const filteredOrders = filterOrdersForDashboard(allCategoryRows, filter);
 
-  switch (filter) {
-    case "registered_this_shift":
-      filteredOrders = filteredOrders.filter((o) => o.registeredThisShift);
-      break;
-    case "from_last_shift":
-      filteredOrders = filteredOrders.filter((o) => o.isCarryover);
-      break;
-    case "priority":
-      filteredOrders = filteredOrders.filter((o) => o.isPriority);
-      break;
-    case "has_issues":
-      filteredOrders = filteredOrders.filter((o) => o.hasIssues);
-      break;
-    default:
-      break;
-  }
-
-  const scopeOrders = filter === "from_last_shift" ? filteredOrders : allCategoryRows;
+  const scopeOrders =
+    filter === "from_last_shift" ? filteredOrders : allCategoryRows;
+  const employeeScopeOrderIds = new Set(filteredOrders.map((o) => o.orderId));
   const carryoverOrders = allCategoryRows.filter((o) => o.isCarryover);
   const statusScope = filter === "from_last_shift" ? "carryover" : "all";
   const statusCounts = aggregateStatusCounts(scopeOrders, statusScope);
@@ -573,6 +602,7 @@ export async function buildShiftDashboard(
     activeDesignerLabels,
     hourlyReport?.performances ?? []
   );
+  const qcPaceCounts = countActiveQcPace(categoryOrdersRaw, now);
 
   const issues = [
     ...openFlags.map((f) => ({
@@ -602,6 +632,41 @@ export async function buildShiftDashboard(
       createdAt: r.occurredAt.toISOString(),
     })),
   ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const assignmentInputs = categoryOrdersRaw
+    .filter((order) => {
+      const items = order.workflowItems as WorkflowItemRow[];
+      return isCategoryOrderActive(items, order.totalImageCount, order.status);
+    })
+    .map((order) => ({
+      orderId: order.id,
+      designers: order.assignedDesigners.map((d) => ({ designerName: d.designerName })),
+      qcs: order.assignedQcs.map((q) => ({ qcName: q.qcName })),
+      items: order.workflowItems as WorkflowItemRow[],
+    }));
+
+  const allActiveOrderIds = new Set(assignmentInputs.map((a) => a.orderId));
+
+  const [employees, employeesAllScope] = await Promise.all([
+    buildShiftEmployeeRows({
+      assignments: assignmentInputs,
+      scopeOrderIds: employeeScopeOrderIds,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
+      filter,
+      now,
+    }),
+    buildShiftEmployeeRows({
+      assignments: assignmentInputs,
+      scopeOrderIds: allActiveOrderIds,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
+      filter: "all",
+      now,
+    }),
+  ]);
+
+  const workStateCounts = summarizeEmployeeWorkStates(employeesAllScope);
 
   const teamForFilter =
     filter === "from_last_shift"
@@ -655,6 +720,12 @@ export async function buildShiftDashboard(
         onOvertime: activeOvertime.length,
         slowActive: paceCounts.slowActive,
         proactiveActive: paceCounts.proactiveActive,
+        qcSlowActive: qcPaceCounts.slowActive,
+        qcProactiveActive: qcPaceCounts.proactiveActive,
+        designerWorking: workStateCounts.designerWorking,
+        designerIdle: workStateCounts.designerIdle,
+        qcWorking: workStateCounts.qcWorking,
+        qcIdle: workStateCounts.qcIdle,
         rosterOnDuty: roster.active?.onDutyToday ?? 0,
         rosterShiftA: roster.active?.byShift.A ?? 0,
         rosterShiftB: roster.active?.byShift.B ?? 0,
@@ -669,6 +740,7 @@ export async function buildShiftDashboard(
       mixed: mixedHandoffCount,
     },
     orders: filteredOrders,
+    employees,
     team: teamForFilter.map((e) => ({
       employeeKey: e.employeeKey,
       name: e.name,

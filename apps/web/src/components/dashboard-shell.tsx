@@ -64,11 +64,11 @@ export function DashboardShell({
   const router = useRouter();
 
   const shiftLinks = [
+    { href: "/shift-incharge/shift-dashboard", label: "Shift Dashboard" },
     { href: "/shift-incharge/production", label: "Live Workflow" },
     { href: "/shift-incharge/orders", label: "Orders" },
     { href: "/shift-incharge/clients", label: "Clients" },
     { href: "/shift-incharge/time-tracking", label: "Time Tracking" },
-    { href: "/shift-incharge/shift-dashboard", label: "Shift Dashboard" },
     { href: "/shift-incharge/hourly", label: "Performance Report" },
   ];
 
@@ -113,33 +113,27 @@ export function DashboardShell({
   }
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-border bg-sidebar/95 backdrop-blur supports-[backdrop-filter]:bg-sidebar/85">
-        <div className="w-full px-4 py-2.5 lg:px-6">
-          <div className="flex flex-col gap-2.5 xl:grid xl:grid-cols-[minmax(200px,1fr)_auto_minmax(200px,1fr)] xl:items-center xl:gap-3">
-            <div className="flex min-w-0 items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-primary/25 bg-primary/15">
-                  <Activity className="h-3.5 w-3.5 text-primary" />
-                </div>
-                <div className="min-w-0 leading-tight">
-                  <h1 className="whitespace-nowrap text-xs font-semibold tracking-tight text-foreground">
-                    Production
-                  </h1>
-                  <p className="whitespace-nowrap text-[10px] text-muted-foreground">Workflow</p>
-                </div>
+    <div className="min-h-screen flex flex-col bg-background">
+      <header className="sticky top-0 z-30 border-b border-border/60 bg-sidebar/95 backdrop-blur-md supports-[backdrop-filter]:bg-sidebar/80 shadow-[0_10px_28px_rgba(15,23,42,0.12)]">
+        <div className="w-full px-4 lg:px-6">
+          <div className="flex h-16 items-center gap-3 lg:gap-4">
+
+            {/* Brand */}
+            <div className="flex shrink-0 items-center gap-2.5 rounded-xl border border-border/60 bg-background/70 px-2.5 py-1.5 shadow-sm">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary-hover shadow-sm shadow-primary/35">
+                <Activity className="h-4 w-4 text-white" strokeWidth={2.4} />
               </div>
-              <button
-                type="button"
-                onClick={() => setRosterOpen(true)}
-                className="shrink-0 rounded-md border border-border/70 bg-background/60 px-2.5 py-1.5 text-[11px] font-semibold text-foreground transition-colors hover:border-border hover:bg-background"
-                aria-label="View shift roster"
-              >
-                {currentShiftName}
-              </button>
+              <div className="hidden sm:block leading-tight">
+                <p className="text-[13px] font-semibold tracking-tight text-foreground">Production Tracker</p>
+                <p className="text-[10px] font-medium text-muted-foreground tracking-[0.12em] uppercase">Operations Panel</p>
+              </div>
             </div>
 
-            <nav className="mx-auto flex max-w-full min-w-0 justify-center gap-1 overflow-x-auto rounded-xl border border-border bg-background/60 p-1">
+            {/* Divider */}
+            <div className="hidden sm:block h-7 w-px bg-border/60 shrink-0" />
+
+            {/* Nav */}
+            <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-2xl border border-border/60 bg-muted/30 p-1.5 shadow-inner">
               {links.map((l) => {
                 const Icon = NAV_ICONS[l.href] ?? ClipboardList;
                 const active = pathname === l.href;
@@ -148,38 +142,63 @@ export function DashboardShell({
                     key={l.href}
                     href={l.href}
                     className={cn(
-                      "flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-all duration-150",
+                      "group flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12px] font-semibold transition-all duration-200 whitespace-nowrap",
                       active
-                        ? "bg-primary-muted text-primary border border-primary/20 shadow-sm shadow-primary/5"
-                        : "text-muted hover:text-foreground hover:bg-card border border-transparent"
+                        ? "border-primary/25 bg-background text-primary shadow-[0_1px_4px_rgba(15,23,42,0.08)]"
+                        : "border-transparent text-muted-foreground hover:border-border/60 hover:bg-background/80 hover:text-foreground"
                     )}
                   >
-                    <Icon className={cn("w-4 h-4 shrink-0", active ? "text-primary" : "text-muted-foreground")} />
+                    <Icon
+                      className={cn(
+                        "h-3.5 w-3.5 shrink-0 transition-transform duration-200",
+                        active ? "text-primary" : "group-hover:scale-105"
+                      )}
+                    />
+                    {active ? <span className="h-1.5 w-1.5 rounded-full bg-primary/80" /> : null}
                     {l.label}
                   </Link>
                 );
               })}
             </nav>
 
-            <div className="flex min-w-0 items-center justify-start gap-2 sm:justify-end">
-              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border/50 bg-background/40 px-2 py-1.5 sm:flex-initial">
-                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-primary/20 bg-primary/15 text-[10px] font-semibold text-primary">
+            {/* Right side */}
+            <div className="flex shrink-0 items-center gap-2.5">
+              {/* Shift badge */}
+              <button
+                type="button"
+                onClick={() => setRosterOpen(true)}
+                aria-label="View shift roster"
+                className="hidden sm:flex items-center gap-1.5 rounded-xl border border-border/70 bg-background/80 px-2.5 py-1.5 text-[11px] font-semibold text-foreground/80 transition-all duration-200 hover:bg-background hover:border-border hover:text-foreground shadow-sm"
+              >
+                <span className="relative flex h-2 w-2">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary/35" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-primary/80" />
+                </span>
+                {currentShiftName}
+              </button>
+
+              {/* Divider */}
+              <div className="hidden sm:block h-7 w-px bg-border/60" />
+
+              {/* User */}
+              <div className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-background/75 px-2 py-1.5 shadow-sm">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/15 border border-primary/20 text-[10px] font-bold text-primary">
                   {initials}
                 </div>
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-foreground max-w-[140px] sm:max-w-[180px] lg:max-w-[220px]">
-                    {user.username}
-                  </p>
-                  <p className="text-[10px] leading-none text-muted-foreground">{roleLabel}</p>
+                <div className="hidden md:block leading-tight">
+                  <p className="text-[12px] font-semibold text-foreground truncate max-w-[150px]">{user.username}</p>
+                  <p className="text-[10px] font-medium text-muted-foreground">{roleLabel}</p>
                 </div>
               </div>
+
+              {/* Sign out */}
               <button
                 type="button"
                 onClick={logout}
-                className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/60 px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-card hover:text-foreground"
+                title="Sign out"
+                className="flex shrink-0 items-center justify-center h-8 w-8 rounded-xl border border-border/60 bg-background/75 text-muted-foreground transition-all duration-200 hover:-translate-y-0.5 hover:bg-red-50 hover:border-red-200 hover:text-red-600"
               >
-                <LogOut className="h-3.5 w-3.5 shrink-0" />
-                <span>Sign out</span>
+                <LogOut className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>

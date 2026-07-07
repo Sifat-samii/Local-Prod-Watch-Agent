@@ -551,7 +551,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
       )}
 
       <Card className="lw-shell-card w-full !p-0 overflow-hidden rounded-xl">
-        <CardHeader className="mb-0 w-full border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5">
+        <CardHeader className="mb-0 w-full border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5 shadow-[0_8px_12px_-14px_rgba(15,23,42,0.3)]">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
             <CardTitle className="lw-page-title">Live Workflow</CardTitle>
             <LiveStatusBadge refreshing={refreshing} />

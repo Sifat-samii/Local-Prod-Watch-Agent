@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  ChevronLeft,
+  FileStack,
   Layers,
   Timer,
   Upload,
@@ -24,11 +26,16 @@ import { cn, formatDuration } from "@/lib/utils";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 
 type ShiftDashboardFilter =
+  | "all"
   | "all_active"
+  | "active"
   | "registered_this_shift"
   | "from_last_shift"
   | "priority"
   | "has_issues";
+
+type MainTab = "orders" | "employees";
+type MetricsTab = MainTab | "file_status";
 
 type HandoffType = "none" | "continuing_only" | "handoff_only" | "mixed";
 
@@ -122,6 +129,12 @@ interface ShiftDashboardData {
       onOvertime: number;
       slowActive: number;
       proactiveActive: number;
+      qcSlowActive: number;
+      qcProactiveActive: number;
+      designerWorking: number;
+      designerIdle: number;
+      qcWorking: number;
+      qcIdle: number;
       rosterOnDuty: number;
       rosterShiftA: number;
       rosterShiftB: number;
@@ -135,6 +148,8 @@ interface ShiftDashboardData {
     mixed: number;
   };
   orders: OrderRow[];
+  employees: ShiftEmployeeRow[];
+  generatedAt?: string;
   team: Array<{
     employeeKey: string;
     name: string;
@@ -185,8 +200,23 @@ interface ShiftDashboardData {
   };
 }
 
+interface ShiftEmployeeRow {
+  employeeKey: string;
+  employeeId: string | null;
+  name: string;
+  designation: string | null;
+  role: "designer" | "qc";
+  workState: "working" | "idle";
+  lastActiveAt: string | null;
+  activeFileCount: number;
+  totalFilesWorked: number;
+  totalWorkingSeconds: number;
+  assignedOrderCount: number;
+}
+
 const FILTER_OPTIONS: { value: ShiftDashboardFilter; label: string }[] = [
-  { value: "all_active", label: "All active" },
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
   { value: "registered_this_shift", label: "Registered this shift" },
   { value: "from_last_shift", label: "From last shift" },
   { value: "priority", label: "Priority" },
@@ -252,52 +282,111 @@ function KpiCard({
   value,
   sub,
   accent,
+  className,
 }: {
   label: string;
   value: number | string;
   sub?: string;
   accent?: string;
+  className?: string;
 }) {
   return (
-    <div className="rounded-lg border border-border/60 bg-background/40 p-3 h-full min-h-[88px] flex flex-col justify-center">
-      <div className="text-[11px] font-medium text-muted-foreground leading-tight mb-1">{label}</div>
-      <div className={cn("text-2xl font-semibold tabular-nums", accent)}>{value}</div>
-      {sub && <div className="text-[10px] text-muted-foreground mt-1 leading-snug">{sub}</div>}
+    <div
+      className={cn(
+        "rounded-lg border border-border/60 bg-card p-2 sm:p-3 h-full min-h-[88px] min-w-0 flex flex-col justify-center",
+        className
+      )}
+    >
+      <div className="text-[10px] sm:text-[11px] font-medium text-muted-foreground leading-tight mb-1 line-clamp-2">
+        {label}
+      </div>
+      <div className={cn("text-lg sm:text-xl lg:text-2xl font-semibold tabular-nums", accent)}>
+        {value}
+      </div>
+      {sub && (
+        <div className="text-[9px] sm:text-[10px] text-muted-foreground mt-1 leading-snug line-clamp-2">
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
 
-function KpiPaceCard({ slow, proactive }: { slow: number; proactive: number }) {
-  return (
-    <div className="rounded-lg border border-border/60 bg-background/40 p-3 h-full">
-      <div className="text-[11px] font-medium text-muted-foreground mb-2">
-        Editing pace · active designers
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-md border border-danger/25 bg-danger/5 px-2 py-2 text-center">
-          <div className="text-[10px] uppercase tracking-wide text-danger/80 font-medium">Slow</div>
-          <div className="text-xl font-semibold tabular-nums text-danger">{slow}</div>
-        </div>
-        <div className="rounded-md border border-success/25 bg-success/5 px-2 py-2 text-center">
-          <div className="text-[10px] uppercase tracking-wide text-success/80 font-medium">
-            Proactive
-          </div>
-          <div className="text-xl font-semibold tabular-nums text-success">{proactive}</div>
-        </div>
-      </div>
-    </div>
-  );
-}
+function KpiDualMetricCard({
+  title,
+  leftLabel,
+  rightLabel,
+  leftValue,
+  rightValue,
+  tone = "pace",
+}: {
+  title: string;
+  leftLabel: string;
+  rightLabel: string;
+  leftValue: number;
+  rightValue: number;
+  tone?: "pace" | "status";
+}) {
+  const leftBoxClassName =
+    tone === "pace"
+      ? "border-danger/25 bg-danger/5"
+      : "border-border/60 bg-muted/30";
+  const rightBoxClassName =
+    tone === "pace" ? "border-success/25 bg-success/5" : "border-success/30 bg-success/10";
+  const leftLabelClassName = tone === "pace" ? "text-danger/80" : "text-success/80";
+  const rightLabelClassName = "text-success/80";
+  const leftValueClassName = tone === "pace" ? "text-danger" : "text-foreground";
+  const rightValueClassName = "text-success";
+  const metricLabelClassName =
+    "w-full text-center text-[9px] sm:text-[10px] uppercase tracking-wide font-medium leading-tight";
 
-function MetricsSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-2">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+    <div className="rounded-lg border border-border/60 bg-card p-2 sm:p-3 h-full min-h-[88px] min-w-0 flex flex-col justify-center">
+      <div className="text-[10px] sm:text-[11px] font-medium text-muted-foreground leading-tight mb-1.5 line-clamp-2">
         {title}
-      </h3>
-      {children}
+      </div>
+      <div className="flex gap-1.5 min-w-0">
+        <div
+          className={cn(
+            "flex flex-1 min-w-[3.75rem] flex-col items-center justify-center rounded-md border px-2 py-1.5",
+            leftBoxClassName
+          )}
+        >
+          <div className={cn(metricLabelClassName, leftLabelClassName)}>{leftLabel}</div>
+          <div className={cn("text-base sm:text-lg font-semibold tabular-nums", leftValueClassName)}>
+            {leftValue}
+          </div>
+        </div>
+        <div
+          className={cn(
+            "flex flex-1 min-w-[3.75rem] flex-col items-center justify-center rounded-md border px-2 py-1.5",
+            rightBoxClassName
+          )}
+        >
+          <div className={cn(metricLabelClassName, rightLabelClassName)}>{rightLabel}</div>
+          <div className={cn("text-base sm:text-lg font-semibold tabular-nums", rightValueClassName)}>
+            {rightValue}
+          </div>
+        </div>
+      </div>
     </div>
   );
+}
+
+function KpiMetricsRow({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-nowrap items-stretch gap-2 sm:gap-3 w-full min-w-0">{children}</div>;
+}
+
+function KpiMetricsCell({ children }: { children: React.ReactNode }) {
+  return <div className="flex-1 min-w-[5.5rem] basis-0">{children}</div>;
+}
+
+function KpiMetricsPairCell({ children }: { children: React.ReactNode }) {
+  return <div className="flex-[2.5] min-w-[13.5rem] basis-0 flex gap-2 sm:gap-3">{children}</div>;
+}
+
+function KpiMetricsPairItem({ children }: { children: React.ReactNode }) {
+  return <div className="flex-1 min-w-[6.25rem]">{children}</div>;
 }
 
 function formatWeekRange(startIso: string, endIso: string) {
@@ -306,6 +395,39 @@ function formatWeekRange(startIso: string, endIso: string) {
   const fmt = (d: Date) =>
     d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   return `${fmt(start)} – ${fmt(end)}`;
+}
+
+const rosterToolbarShell =
+  "rounded-lg border border-border/60 bg-card px-3 shadow-sm";
+
+const rosterOnDutyClass = cn(
+  "inline-flex h-11 items-center transition-colors",
+  rosterToolbarShell
+);
+
+function RosterShiftStat({
+  label,
+  value,
+  sub,
+}: {
+  label: string;
+  value: number | string;
+  sub: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "inline-flex h-11 min-w-[108px] shrink-0 flex-col justify-center",
+        rosterToolbarShell
+      )}
+    >
+      <div className="text-[10px] font-medium leading-none text-muted-foreground">{label}</div>
+      <div className="mt-1 flex items-baseline gap-1.5">
+        <span className="text-sm font-semibold tabular-nums text-foreground">{value}</span>
+        <span className="text-[10px] leading-none text-muted-foreground">{sub}</span>
+      </div>
+    </div>
+  );
 }
 
 function ShiftRosterUpload({
@@ -339,7 +461,7 @@ function ShiftRosterUpload({
   }
 
   return (
-    <div className="space-y-1">
+    <div className="relative">
       <input
         ref={inputRef}
         type="file"
@@ -350,16 +472,20 @@ function ShiftRosterUpload({
           if (file) void handleFile(file);
         }}
       />
-      <Button
-        size="sm"
-        variant="secondary"
+      <button
+        type="button"
         disabled={disabled || uploading}
         onClick={() => inputRef.current?.click()}
+        className="action-btn-primary gap-1.5"
       >
-        <Upload className="w-3.5 h-3.5 mr-1.5" />
+        <Upload className="h-4 w-4 shrink-0" strokeWidth={2.5} aria-hidden />
         {uploading ? "Uploading…" : "Upload next shift CSV"}
-      </Button>
-      {uploadError && <div className="text-xs text-danger">{uploadError}</div>}
+      </button>
+      {uploadError ? (
+        <div className="absolute right-0 top-[calc(100%+4px)] z-10 whitespace-nowrap text-[10px] text-danger">
+          {uploadError}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -376,37 +502,85 @@ function RosterPanel({
   onRosterUpdated: () => void;
 }) {
   const active = roster.active;
+  const [shiftDrawerOpen, setShiftDrawerOpen] = useState(false);
+  const rosterControlsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!shiftDrawerOpen) return;
+
+    function handlePointerDown(event: MouseEvent) {
+      if (!rosterControlsRef.current?.contains(event.target as Node)) {
+        setShiftDrawerOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [shiftDrawerOpen]);
 
   return (
-    <div className="rounded-lg border border-border/60 bg-card/40 p-4 space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground flex items-center gap-2">
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-semibold leading-tight tracking-tight text-foreground flex items-center gap-2">
             <Users className="w-5 h-5 shrink-0" />
             Shift Dashboard
           </h1>
           {shiftDescription && (
-            <p className="text-muted text-sm mt-1.5 max-w-2xl leading-relaxed">{shiftDescription}</p>
+            <p className="text-muted text-sm mt-1 max-w-2xl leading-snug">{shiftDescription}</p>
           )}
           {!active && (
-            <p className="text-muted text-sm mt-1.5">
+            <p className="text-muted text-sm mt-1">
               No active roster week loaded. Import a CSV to populate shift assignments.
             </p>
           )}
         </div>
-        <ShiftRosterUpload onUploaded={onRosterUpdated} />
-      </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <KpiCard
-          label="On duty (roster)"
-          value={kpi.rosterOnDuty}
-          sub={active?.currentShiftName ?? "Current shift"}
-          accent="text-primary"
-        />
-        <KpiCard label="Shift A" value={kpi.rosterShiftA} sub="07:00 – 15:00" />
-        <KpiCard label="Shift B" value={kpi.rosterShiftB} sub="15:00 – 23:00" />
-        <KpiCard label="Shift C" value={kpi.rosterShiftC} sub="23:00 – 07:00" />
+        <div ref={rosterControlsRef} className="flex items-center gap-2 shrink-0 self-center">
+          <div
+            className={cn(
+              "flex items-center gap-2 overflow-hidden transition-all duration-300 ease-out",
+              shiftDrawerOpen ? "max-w-[360px] opacity-100" : "max-w-0 opacity-0 pointer-events-none"
+            )}
+            aria-hidden={!shiftDrawerOpen}
+          >
+            <RosterShiftStat label="Shift A" value={kpi.rosterShiftA} sub="07:00–15:00" />
+            <RosterShiftStat label="Shift B" value={kpi.rosterShiftB} sub="15:00–23:00" />
+            <RosterShiftStat label="Shift C" value={kpi.rosterShiftC} sub="23:00–07:00" />
+          </div>
+
+          <button
+            type="button"
+            aria-expanded={shiftDrawerOpen}
+            aria-label={shiftDrawerOpen ? "Hide shift roster breakdown" : "Show shift roster breakdown"}
+            onClick={() => setShiftDrawerOpen((open) => !open)}
+            className={cn(
+              rosterOnDutyClass,
+              "gap-2 pr-2 hover:border-primary/35 hover:bg-muted/20",
+              shiftDrawerOpen && "border-primary/35 ring-2 ring-primary/15"
+            )}
+          >
+            <span className="min-w-0 text-left">
+              <span className="block text-[10px] font-medium leading-none text-muted-foreground">
+                On duty (roster)
+              </span>
+              <span className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-sm font-semibold tabular-nums text-primary">{kpi.rosterOnDuty}</span>
+                <span className="text-[10px] leading-none text-muted-foreground">
+                  {active?.currentShiftName ?? "Current shift"}
+                </span>
+              </span>
+            </span>
+            <ChevronLeft
+              className={cn(
+                "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-300",
+                shiftDrawerOpen && "rotate-180"
+              )}
+            />
+          </button>
+
+          <ShiftRosterUpload onUploaded={onRosterUpdated} />
+        </div>
       </div>
 
       {roster.next && roster.nextWeekLabel && roster.nextWeekLabel !== roster.activeWeekLabel && (
@@ -428,6 +602,8 @@ function MetricsPanel({
   roster,
   shiftDescription,
   onRosterUpdated,
+  metricsTab,
+  onMetricsTabChange,
 }: {
   isCarryoverView: boolean;
   kpi: ShiftDashboardData["kpiGroups"];
@@ -435,6 +611,8 @@ function MetricsPanel({
   roster: ShiftDashboardData["roster"];
   shiftDescription?: string;
   onRosterUpdated: () => void;
+  metricsTab: MetricsTab;
+  onMetricsTabChange: (tab: MetricsTab) => void;
 }) {
   return (
     <div className="space-y-5">
@@ -446,74 +624,197 @@ function MetricsPanel({
           onRosterUpdated={onRosterUpdated}
         />
       )}
-      <MetricsSection
-        title={isCarryoverView ? "File status · carryover orders" : "File status · floor"}
-      >
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          <KpiCard label="In production" value={kpi.fileStatus.inProgress} accent="text-primary" />
-          <KpiCard label="Need QC" value={kpi.fileStatus.needQc} />
-          <KpiCard label="QC in progress" value={kpi.fileStatus.qcInProgress} />
-          <KpiCard label="Need correction" value={kpi.fileStatus.needCorrection} />
-          <KpiCard
-            label="Completed (shift)"
-            value={kpi.fileStatus.completedThisShift}
-            accent="text-success"
-          />
+      <div className="space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => onMetricsTabChange("employees")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors",
+              metricsTab === "employees"
+                ? "bg-primary-muted text-primary border-primary/30"
+                : "border-border/60 text-muted-foreground hover:text-foreground hover:bg-card"
+            )}
+          >
+            <Users className="w-4 h-4" />
+            Employees
+          </button>
+          <button
+            type="button"
+            onClick={() => onMetricsTabChange("orders")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors",
+              metricsTab === "orders"
+                ? "bg-primary-muted text-primary border-primary/30"
+                : "border-border/60 text-muted-foreground hover:text-foreground hover:bg-card"
+            )}
+          >
+            <Layers className="w-4 h-4" />
+            Orders
+          </button>
+          <button
+            type="button"
+            onClick={() => onMetricsTabChange("file_status")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors",
+              metricsTab === "file_status"
+                ? "bg-primary-muted text-primary border-primary/30"
+                : "border-border/60 text-muted-foreground hover:text-foreground hover:bg-card"
+            )}
+          >
+            <FileStack className="w-4 h-4" />
+            File status
+          </button>
         </div>
-      </MetricsSection>
 
-      <div className="grid lg:grid-cols-2 gap-5">
-        <MetricsSection title="Orders">
-          <div className="grid grid-cols-2 gap-3">
-            <KpiCard label="Main Orders active" value={kpi.orders.activeMainOrders} />
-            <KpiCard
-              label={isCarryoverView ? "Carryover orders" : "Active orders"}
-              value={isCarryoverView ? carry.orderCount : kpi.orders.activeOrders}
-            />
+        {metricsTab === "employees" ? (
+          <KpiMetricsRow>
+            <KpiMetricsCell>
+              <KpiCard label="Total this shift" value={kpi.employees.totalThisShift} />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard
+                label="Designers"
+                value={kpi.employees.designersThisShift}
+                accent="text-primary"
+              />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard label="QC" value={kpi.employees.qcThisShift} />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard
+                label="Continuing (prior shift)"
+                value={kpi.employees.continuingFromPriorShift}
+                accent="text-amber-700"
+                sub="On carryover orders"
+              />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard
+                label="Handoff (this shift)"
+                value={kpi.employees.handoffThisShift}
+                accent="text-sky-700"
+                sub="Took over carryover"
+              />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard label="On overtime" value={kpi.employees.onOvertime} accent="text-warning" />
+            </KpiMetricsCell>
+            <KpiMetricsPairCell>
+              <KpiMetricsPairItem>
+                <KpiDualMetricCard
+                  title="Designers . Pace"
+                  leftLabel="Slow"
+                  rightLabel="Active"
+                  leftValue={kpi.employees.slowActive}
+                  rightValue={kpi.employees.proactiveActive}
+                  tone="pace"
+                />
+              </KpiMetricsPairItem>
+              <KpiMetricsPairItem>
+                <KpiDualMetricCard
+                  title="Designers · status"
+                  leftLabel="Idle"
+                  rightLabel="Working"
+                  leftValue={kpi.employees.designerIdle}
+                  rightValue={kpi.employees.designerWorking}
+                  tone="status"
+                />
+              </KpiMetricsPairItem>
+            </KpiMetricsPairCell>
+            <KpiMetricsPairCell>
+              <KpiMetricsPairItem>
+                <KpiDualMetricCard
+                  title="QC . Pace"
+                  leftLabel="Slow"
+                  rightLabel="Active"
+                  leftValue={kpi.employees.qcSlowActive}
+                  rightValue={kpi.employees.qcProactiveActive}
+                  tone="pace"
+                />
+              </KpiMetricsPairItem>
+              <KpiMetricsPairItem>
+                <KpiDualMetricCard
+                  title="QC · status"
+                  leftLabel="Idle"
+                  rightLabel="Working"
+                  leftValue={kpi.employees.qcIdle}
+                  rightValue={kpi.employees.qcWorking}
+                  tone="status"
+                />
+              </KpiMetricsPairItem>
+            </KpiMetricsPairCell>
+          </KpiMetricsRow>
+        ) : metricsTab === "orders" ? (
+          <KpiMetricsRow>
+            <KpiMetricsCell>
+              <KpiCard label="Main Orders active" value={kpi.orders.activeMainOrders} />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard
+                label={isCarryoverView ? "Carryover orders" : "Active orders"}
+                value={isCarryoverView ? carry.orderCount : kpi.orders.activeOrders}
+              />
+            </KpiMetricsCell>
             {!isCarryoverView ? (
               <>
-                <KpiCard
-                  label="From last shift"
-                  value={kpi.orders.carryoverOrders}
-                  accent={kpi.orders.carryoverOrders > 0 ? "text-amber-700" : undefined}
-                />
-                <KpiCard label="Registered this shift" value={kpi.orders.registeredThisShift} />
+                <KpiMetricsCell>
+                  <KpiCard
+                    label="From last shift"
+                    value={kpi.orders.carryoverOrders}
+                    accent={kpi.orders.carryoverOrders > 0 ? "text-amber-700" : undefined}
+                  />
+                </KpiMetricsCell>
+                <KpiMetricsCell>
+                  <KpiCard label="Registered this shift" value={kpi.orders.registeredThisShift} />
+                </KpiMetricsCell>
               </>
             ) : (
               <>
-                <KpiCard label="Continuing only" value={carry.continuingOnly} sub="Prior shift team" />
-                <KpiCard label="Handoff only" value={carry.handoffOnly} sub="This shift team" />
-                <div className="col-span-2">
-                  <KpiCard label="Mixed handoff" value={carry.mixed} sub="Both teams on same order" />
-                </div>
+                <KpiMetricsCell>
+                  <KpiCard
+                    label="Continuing only"
+                    value={carry.continuingOnly}
+                    sub="Prior shift team"
+                  />
+                </KpiMetricsCell>
+                <KpiMetricsCell>
+                  <KpiCard label="Handoff only" value={carry.handoffOnly} sub="This shift team" />
+                </KpiMetricsCell>
+                <KpiMetricsCell>
+                  <KpiCard
+                    label="Mixed handoff"
+                    value={carry.mixed}
+                    sub="Both teams on same order"
+                  />
+                </KpiMetricsCell>
               </>
             )}
-          </div>
-        </MetricsSection>
-
-        <MetricsSection title="Employees">
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <KpiCard label="Total this shift" value={kpi.employees.totalThisShift} />
-            <KpiCard label="Designers" value={kpi.employees.designersThisShift} accent="text-primary" />
-            <KpiCard label="QC" value={kpi.employees.qcThisShift} />
-            <KpiCard
-              label="Continuing (prior shift)"
-              value={kpi.employees.continuingFromPriorShift}
-              accent="text-amber-700"
-              sub="On carryover orders"
-            />
-            <KpiCard
-              label="Handoff (this shift)"
-              value={kpi.employees.handoffThisShift}
-              accent="text-sky-700"
-              sub="Took over carryover"
-            />
-            <KpiCard label="On overtime" value={kpi.employees.onOvertime} accent="text-warning" />
-            <div className="col-span-2 sm:col-span-3">
-              <KpiPaceCard slow={kpi.employees.slowActive} proactive={kpi.employees.proactiveActive} />
-            </div>
-          </div>
-        </MetricsSection>
+          </KpiMetricsRow>
+        ) : (
+          <KpiMetricsRow>
+            <KpiMetricsCell>
+              <KpiCard label="In production" value={kpi.fileStatus.inProgress} accent="text-primary" />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard label="Need QC" value={kpi.fileStatus.needQc} />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard label="QC in progress" value={kpi.fileStatus.qcInProgress} />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard label="Need correction" value={kpi.fileStatus.needCorrection} />
+            </KpiMetricsCell>
+            <KpiMetricsCell>
+              <KpiCard
+                label="Completed (shift)"
+                value={kpi.fileStatus.completedThisShift}
+                accent="text-success"
+              />
+            </KpiMetricsCell>
+          </KpiMetricsRow>
+        )}
       </div>
     </div>
   );
@@ -574,9 +875,80 @@ function EmployeeChip({ emp, variant }: { emp: EmployeeContribution; variant: "c
   );
 }
 
+function resolveEmployeeWorkState(
+  row: ShiftEmployeeRow,
+  nowMs: number
+): "working" | "idle" {
+  if (row.activeFileCount > 0) return "working";
+  if (!row.lastActiveAt) return "idle";
+  return nowMs - new Date(row.lastActiveAt).getTime() <= 60_000 ? "working" : "idle";
+}
+
+function EmployeeTable({ rows, nowMs }: { rows: ShiftEmployeeRow[]; nowMs: number }) {
+  if (rows.length === 0) {
+    return <EmptyState message="No employees match this filter" />;
+  }
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-border/60 text-left text-xs text-muted-foreground">
+            <th className="py-2 pr-3 font-medium">Name</th>
+            <th className="py-2 pr-3 font-medium">ID</th>
+            <th className="py-2 pr-3 font-medium">Designation</th>
+            <th className="py-2 pr-3 font-medium">Status</th>
+            <th className="py-2 pr-3 font-medium text-center">Assigned orders</th>
+            <th className="py-2 pr-3 font-medium text-center">Active files</th>
+            <th className="py-2 pr-3 font-medium text-center">Total done</th>
+            <th className="py-2 font-medium text-center">Working time</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const workState = resolveEmployeeWorkState(row, nowMs);
+            return (
+              <tr
+                key={`${row.employeeKey}-${row.role}`}
+                className="border-b border-border/30 last:border-0"
+              >
+                <td className="py-2.5 pr-3 font-medium">{row.name}</td>
+                <td className="py-2.5 pr-3 tabular-nums text-muted-foreground">
+                  {row.employeeId ?? "—"}
+                </td>
+                <td className="py-2.5 pr-3 text-muted-foreground max-w-[160px] truncate">
+                  {row.designation ?? "—"}
+                </td>
+                <td className="py-2.5 pr-3">
+                  <span
+                    className={cn(
+                      "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium capitalize",
+                      workState === "working"
+                        ? "border-success/30 bg-success/10 text-success"
+                        : "border-border/60 bg-muted/30 text-muted-foreground"
+                    )}
+                  >
+                    {workState}
+                  </span>
+                </td>
+                <td className="py-2.5 pr-3 text-center tabular-nums">{row.assignedOrderCount}</td>
+                <td className="py-2.5 pr-3 text-center tabular-nums">{row.activeFileCount}</td>
+                <td className="py-2.5 pr-3 text-center tabular-nums">{row.totalFilesWorked}</td>
+                <td className="py-2.5 text-center tabular-nums">
+                  {formatDuration(row.totalWorkingSeconds)}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function OrderCard({ order }: { order: OrderRow }) {
   return (
-    <div className="rounded-lg border border-border/60 bg-background/30 p-4 space-y-3">
+    <div className="rounded-lg border border-border/60 bg-card p-4 space-y-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -656,11 +1028,14 @@ function OrderCard({ order }: { order: OrderRow }) {
 }
 
 export function ShiftDashboardPage() {
-  const [filter, setFilter] = useState<ShiftDashboardFilter>("all_active");
+  const [filter, setFilter] = useState<ShiftDashboardFilter>("all");
+  const [mainTab, setMainTab] = useState<MainTab>("employees");
+  const [metricsTab, setMetricsTab] = useState<MetricsTab>("employees");
   const [data, setData] = useState<ShiftDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [acting, setActing] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const initialLoadRef = useRef(true);
 
   const load = useCallback(
@@ -693,6 +1068,23 @@ export function ShiftDashboardPage() {
   }, [load]);
 
   useShiftDashboardSync(useCallback(() => load(true), [load]));
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  function handleMetricsTabChange(tab: MetricsTab) {
+    setMetricsTab(tab);
+    if (tab !== "file_status") {
+      setMainTab(tab);
+    }
+  }
+
+  function handleMainTabChange(tab: MainTab) {
+    setMainTab(tab);
+    setMetricsTab(tab);
+  }
 
   async function handleOvertimeAction(sessionId: string, action: "end" | "approve") {
     setActing(sessionId);
@@ -744,6 +1136,8 @@ export function ShiftDashboardPage() {
         roster={data.roster}
         shiftDescription={headerDescription}
         onRosterUpdated={() => void load(true)}
+        metricsTab={metricsTab}
+        onMetricsTabChange={handleMetricsTabChange}
       />
 
       <div className="flex flex-wrap gap-2">
@@ -771,19 +1165,49 @@ export function ShiftDashboardPage() {
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         <div className="xl:col-span-2 space-y-4">
           <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Layers className="w-4 h-4" />
-                Orders ({data.orders.length})
-              </CardTitle>
+            <CardHeader className="space-y-3">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleMainTabChange("employees")}
+                  className={cn(
+                    "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors",
+                    mainTab === "employees"
+                      ? "bg-primary-muted text-primary border-primary/30"
+                      : "border-border/60 text-muted-foreground hover:text-foreground hover:bg-card"
+                  )}
+                >
+                  <Users className="w-4 h-4" />
+                  Employee ({data.employees?.length ?? 0})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleMainTabChange("orders")}
+                  className={cn(
+                    "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors",
+                    mainTab === "orders"
+                      ? "bg-primary-muted text-primary border-primary/30"
+                      : "border-border/60 text-muted-foreground hover:text-foreground hover:bg-card"
+                  )}
+                >
+                  <Layers className="w-4 h-4" />
+                  Orders ({data.orders.length})
+                </button>
+              </div>
             </CardHeader>
-            <div className="p-4 pt-0 space-y-3 max-h-[720px] overflow-y-auto">
-              {data.orders.length === 0 ? (
-                <EmptyState message="No orders match this filter" />
+            <div className="p-4 pt-0 max-h-[720px] overflow-y-auto">
+              {mainTab === "orders" ? (
+                data.orders.length === 0 ? (
+                  <EmptyState message="No orders match this filter" />
+                ) : (
+                  <div className="space-y-3">
+                    {data.orders.map((order) => (
+                      <OrderCard key={order.orderId} order={order} />
+                    ))}
+                  </div>
+                )
               ) : (
-                data.orders.map((order) => (
-                  <OrderCard key={order.orderId} order={order} />
-                ))
+                <EmployeeTable rows={data.employees ?? []} nowMs={nowMs} />
               )}
             </div>
           </Card>
@@ -806,7 +1230,7 @@ export function ShiftDashboardPage() {
                   (session) => (
                     <div
                       key={session.id}
-                      className="rounded-lg border border-border/60 bg-background/30 p-3 space-y-2"
+                      className="rounded-lg border border-border/60 bg-card p-3 space-y-2"
                     >
                       <div className="flex justify-between gap-2">
                         <div className="font-medium text-sm">{session.employeeName}</div>

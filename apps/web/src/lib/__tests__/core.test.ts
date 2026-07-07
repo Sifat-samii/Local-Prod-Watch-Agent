@@ -457,6 +457,7 @@ describe("time tracking batches and variance", () => {
     expect(img2?.totalActualMinutes).toBe(17.75);
     expect(img2?.gapTotalMinutes).toBe(2.75);
     expect(report.summary.averageProductionMinutes).toBe(13);
+    expect(report.summary.averageQcMinutes).toBe(3.75);
     expect(report.summary.averageActualMinutes).toBe(16.75);
   });
 });
