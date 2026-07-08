@@ -15,6 +15,7 @@ import {
   PageHeader,
   StatusBadge,
   SuccessAlert,
+  useRealtime,
 } from "@/components/ui";
 import { cn } from "@/lib/utils";
 
@@ -166,54 +167,6 @@ function TimingFields({
   );
 }
 
-/** Order-only SSE sync — no polling, no workflow activity events (Clients page only). */
-const CLIENT_ORDER_SYNC_EVENTS = new Set(["order_created", "order_updated", "order_deleted"]);
-
-function useClientOrderSync(onRefresh: () => void) {
-  const onRefreshRef = useRef(onRefresh);
-  onRefreshRef.current = onRefresh;
-
-  useEffect(() => {
-    let es: EventSource | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    let closed = false;
-
-    const schedule = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => onRefreshRef.current(), 400);
-    };
-
-    const connect = () => {
-      if (closed) return;
-      es?.close();
-      es = new EventSource("/api/sse");
-      es.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data) as { type?: string };
-          if (data.type && CLIENT_ORDER_SYNC_EVENTS.has(data.type)) schedule();
-        } catch {
-          /* ignore malformed SSE payloads */
-        }
-      };
-      es.onerror = () => {
-        es?.close();
-        es = null;
-        if (!closed) reconnectTimer = setTimeout(connect, 1500);
-      };
-    };
-
-    connect();
-
-    return () => {
-      closed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (debounceTimer) clearTimeout(debounceTimer);
-      es?.close();
-    };
-  }, []);
-}
-
 export function ClientsPage({ showAnalytics = false }: { showAnalytics?: boolean }) {
   const [search, setSearch] = useState("");
   const [clients, setClients] = useState<ClientSummaryRow[]>([]);
@@ -340,7 +293,7 @@ export function ClientsPage({ showAnalytics = false }: { showAnalytics?: boolean
     else setDetail(null);
   }, [selectedId, loadDetail]);
 
-  useClientOrderSync(silentRefresh);
+  useRealtime(silentRefresh);
 
   function resetClientForm(client?: ClientDetail | ClientSummaryRow | null) {
     setFormName(client?.name ?? "");

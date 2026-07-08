@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { prisma } from "./db";
 import { enrichCategoryOrder, enrichMainOrder } from "./main-order";
 import type { WorkflowItemProgressInput } from "./order-progress";
+import { hasEffectiveWrongFolderStatus } from "./wrong-folder-recovery";
 
 export type IssueSummary = {
   wrongFolder: number;
@@ -56,7 +57,13 @@ export function computeIssueSummary(
   let correction = 0;
 
   for (const item of items) {
-    if (item.hasWrongFolderStatus) wrongFolder++;
+    if (hasEffectiveWrongFolderStatus({
+      status: item.status,
+      hasFinalQc: item.hasFinalQc,
+      hasWrongFolderStatus: item.hasWrongFolderStatus ?? false,
+    })) {
+      wrongFolder++;
+    }
     for (const flag of item.fileFlags ?? []) {
       if (flag.flagType === "newly_added") newlyAdded++;
       else if (flag.flagType === "qc_revert") qcRevert++;

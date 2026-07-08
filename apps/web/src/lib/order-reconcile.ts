@@ -23,10 +23,12 @@ import { prisma } from "./db";
 import { type FileLocKind } from "./file-location";
 import {
   findBestLocationForItem,
+  findQcItemForQcDonePaste,
   getEffectiveInventoryPath,
   normalizeInventoryPath,
   countItemsByBaseName,
 } from "./workflow-item-match";
+import { getDeliveryDir } from "./qc2-delivery";
 import {
   recalculateOrderStatus,
   resetWorkflowItemToNotStarted,
@@ -39,6 +41,7 @@ import { resolveOrderFileImageCategory } from "./client-target-times";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
 import {
   formatWrongFolderDetails,
+  isWrongFolderTrackingActive,
   shouldSkipWrongFolderMark,
   WRONG_FOLDER_CLEAR_FIELDS,
 } from "./wrong-folder-recovery";
@@ -249,35 +252,54 @@ export async function reconcileFinalDoneFromDisk(
 
   const occurredAt = new Date();
   const finalFiles = await scanFinalDoneFiles(order.finalDonePath);
-  const finalByBase = new Map(finalFiles.map((file) => [file.baseName.toLowerCase(), file]));
+  const finalByBase = new Map<string, FinalDoneFile[]>();
+  for (const file of finalFiles) {
+    const key = file.baseName.toLowerCase();
+    const list = finalByBase.get(key);
+    if (list) list.push(file);
+    else finalByBase.set(key, [file]);
+  }
   const currentItems = await prisma.workflowItem.findMany({ where: { orderId } });
   let changed = false;
 
   for (const item of currentItems) {
-    const finalFile = finalByBase.get(item.baseName.toLowerCase());
-    if (!finalFile) continue;
+    const candidates = finalByBase.get(item.baseName.toLowerCase());
+    if (!candidates || candidates.length === 0) continue;
+
+    // Final QC requires the file to sit in the client's original subfolder.
+    const expectedDir = getDeliveryDir(getEffectiveInventoryPath(item)).toLowerCase();
+    const matched = candidates.find(
+      (file) => getDeliveryDir(file.relativePath).toLowerCase() === expectedDir
+    );
 
     if (item.status !== "completed" && item.status !== "final_qc") {
-      await markWrongFolderStatus(item, finalFile.fileName, "_Final Done");
-      changed = true;
+      // Wrong-folder tracking stops at QC Completed; ignore pre-complete files in Final Done.
+      continue;
+    }
+
+    if (!matched) {
+      // Basename is present in Final Done but at the wrong sub-path; do not
+      // promote to Final QC. Leave the item as QC Completed.
       continue;
     }
 
     const needsFinalQcUpdate =
       !item.hasFinalQc ||
       item.status === "final_qc" ||
-      item.finalQcFileName !== finalFile.fileName;
+      item.finalQcFileName !== matched.fileName ||
+      item.finalQcRelativePath !== matched.relativePath;
     if (needsFinalQcUpdate) {
       await prisma.workflowItem.update({
         where: { id: item.id },
         data: {
           status: "completed",
-          ...latestImageFileData(finalFile.fileName),
-          completedFileName: item.completedFileName ?? finalFile.fileName,
+          ...latestImageFileData(matched.fileName),
+          completedFileName: item.completedFileName ?? matched.fileName,
           completedAt: item.completedAt ?? occurredAt,
           hasFinalQc: true,
           finalQcAt: item.finalQcAt ?? occurredAt,
-          finalQcFileName: finalFile.fileName,
+          finalQcFileName: matched.fileName,
+          finalQcRelativePath: matched.relativePath,
           hasWrongFolderStatus: false,
           wrongFolderDetails: null,
           wrongFolderAt: null,
@@ -316,10 +338,19 @@ async function createPersistentFlag(
 }
 
 async function markWrongFolderStatus(
-  item: { id: string; status: string },
+  item: { id: string; status: string; hasFinalQc?: boolean; hasWrongFolderStatus?: boolean },
   fileName: string,
   attemptedFolder: string
 ) {
+  if (!isWrongFolderTrackingActive(item)) {
+    if (item.hasWrongFolderStatus) {
+      await prisma.workflowItem.update({
+        where: { id: item.id },
+        data: WRONG_FOLDER_CLEAR_FIELDS,
+      });
+    }
+    return;
+  }
   await prisma.workflowItem.update({
     where: { id: item.id },
     data: {
@@ -448,6 +479,15 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   }
 
   for (const item of items) {
+    if (!isWrongFolderTrackingActive(item) && item.hasWrongFolderStatus) {
+      await prisma.workflowItem.update({
+        where: { id: item.id },
+        data: WRONG_FOLDER_CLEAR_FIELDS,
+      });
+      item.hasWrongFolderStatus = false;
+      changed = true;
+    }
+
     const loc = findBestLocationForItem(item, located);
 
     if (!loc) {
@@ -730,6 +770,30 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
     if (loc.kind === "ready_to_deliver") {
       if (item.status !== "qc_in_progress" && item.status !== "completed") {
+        const recovered = await findQcItemForQcDonePaste(orderId, loc.fileName, {
+          orderPath,
+          filePath: path.join(orderPath, loc.relativePath),
+        });
+        if (recovered?.recoveredFromRevert && recovered.item.id === item.id) {
+          let qcDurationSeconds: number | null = null;
+          if (recovered.qcInProgressAt) {
+            qcDurationSeconds = Math.max(
+              0,
+              Math.floor((occurredAt.getTime() - recovered.qcInProgressAt.getTime()) / 1000)
+            );
+          }
+          await prisma.workflowItem.update({
+            where: { id: item.id },
+            data: buildCompletedPatch({
+              fileName: loc.fileName,
+              occurredAt,
+              qcDurationSeconds,
+            }),
+          });
+          await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
+          changed = true;
+          continue;
+        }
         if (!shouldSkipWrongFolderMark(item, "ready_to_deliver")) {
           await markWrongFolderStatus(item, loc.fileName, "_QC_Done");
           changed = true;

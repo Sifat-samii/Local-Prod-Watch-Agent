@@ -129,14 +129,12 @@ export function PathWithCopy({
   pathClassName,
   copyVariant = "icon",
   multiline = false,
-  inline = false,
 }: {
   path: string;
   className?: string;
   pathClassName?: string;
   copyVariant?: "icon" | "sm";
   multiline?: boolean;
-  inline?: boolean;
 }) {
   if (!path.trim()) return null;
 

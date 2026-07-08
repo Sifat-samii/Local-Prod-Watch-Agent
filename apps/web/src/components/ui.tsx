@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { AlertCircle, Inbox } from "lucide-react";
+import { REALTIME_EVENT_TYPES } from "@/lib/realtime";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 import { cn } from "@/lib/utils";
 import { Spinner } from "./ui-primitives";
@@ -20,18 +21,14 @@ export {
 } from "./ui-primitives";
 export { CopyPathButton, PathWithCopy } from "./copy-path-button";
 
-const REALTIME_EVENT_TYPES = new Set([
-  "activity_instant",
-  "activity_deferred",
-  "order_created",
-  "order_updated",
-  "order_deleted",
-]);
+export { REALTIME_EVENT_TYPES } from "@/lib/realtime";
+
+const REALTIME_EVENT_SET = new Set<string>(REALTIME_EVENT_TYPES);
 
 const INSTANT_REFRESH_DEBOUNCE_MS = 150;
 const DEFERRED_REFRESH_DEBOUNCE_MS = 450;
 const SSE_RECONNECT_MS = 1500;
-const REALTIME_POLL_MS = 3000;
+const DEFAULT_REALTIME_POLL_MS = 3000;
 
 function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: number) {
   const onRefreshRef = useRef(onRefresh);
@@ -76,7 +73,11 @@ function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: 
   }, [debounceMs]);
 }
 
-function useSseRefresh(onRefresh: () => void | Promise<void>, eventTypes: Set<string>) {
+function useSseRefresh(
+  onRefresh: () => void | Promise<void>,
+  eventTypes: Set<string>,
+  pollMs: number
+) {
   const scheduleInstant = useDebouncedRefresh(onRefresh, INSTANT_REFRESH_DEBOUNCE_MS);
   const scheduleDeferred = useDebouncedRefresh(onRefresh, DEFERRED_REFRESH_DEBOUNCE_MS);
   const schedulePoll = useDebouncedRefresh(onRefresh, 0);
@@ -114,9 +115,11 @@ function useSseRefresh(onRefresh: () => void | Promise<void>, eventTypes: Set<st
     };
 
     connect();
-    pollTimer = setInterval(() => {
-      if (!document.hidden) schedulePoll();
-    }, REALTIME_POLL_MS);
+    if (pollMs > 0) {
+      pollTimer = setInterval(() => {
+        if (!document.hidden) schedulePoll();
+      }, pollMs);
+    }
 
     return () => {
       closed = true;
@@ -124,12 +127,34 @@ function useSseRefresh(onRefresh: () => void | Promise<void>, eventTypes: Set<st
       if (pollTimer) clearInterval(pollTimer);
       es?.close();
     };
-  }, [eventTypes, scheduleDeferred, scheduleInstant, schedulePoll]);
+  }, [eventTypes, pollMs, scheduleDeferred, scheduleInstant, schedulePoll]);
 }
 
-/** SSE-only refresh for all workflow and order changes (no polling). */
-export function useRealtime(onRefresh: () => void | Promise<void>) {
-  useSseRefresh(onRefresh, REALTIME_EVENT_TYPES);
+export type UseRealtimeOptions = {
+  /** Safety-net poll interval when tab is visible. Default 3000ms; set 0 to disable. */
+  pollMs?: number;
+  /** Extra refresh for clock-driven metrics (OT, roster on-duty, idle grace). Default 0. */
+  timeRefreshMs?: number;
+};
+
+/** SSE + optional polling for live dashboard updates across the app. */
+export function useRealtime(
+  onRefresh: () => void | Promise<void>,
+  options: UseRealtimeOptions = {}
+) {
+  const { pollMs = DEFAULT_REALTIME_POLL_MS, timeRefreshMs = 0 } = options;
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  useSseRefresh(onRefresh, REALTIME_EVENT_SET, pollMs);
+
+  useEffect(() => {
+    if (timeRefreshMs <= 0) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void onRefreshRef.current();
+    }, timeRefreshMs);
+    return () => clearInterval(timer);
+  }, [timeRefreshMs]);
 }
 
 /** @deprecated Use useRealtime — all stages update instantly via SSE. */

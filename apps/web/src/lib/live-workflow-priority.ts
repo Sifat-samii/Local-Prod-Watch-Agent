@@ -1,5 +1,7 @@
 /** Utilities for attention scoring, status age, and alert aggregation on the Live Workflow page. */
 
+import { hasEffectiveWrongFolderStatus } from "./wrong-folder-recovery";
+
 // ---------------------------------------------------------------------------
 // Status age
 // ---------------------------------------------------------------------------
@@ -67,6 +69,7 @@ export type CategoryAlertInput = {
   workflowItems: Array<{
     hasWrongFolderStatus: boolean;
     status: string;
+    hasFinalQc?: boolean;
     isReverted?: boolean;
     fileFlags?: { flagType: string }[];
   }>;
@@ -89,7 +92,7 @@ export function computeAlerts(category: CategoryAlertInput): AlertCounts {
   let newlyAdded = 0;
 
   for (const item of category.workflowItems) {
-    if (item.hasWrongFolderStatus) wrongFolder++;
+    if (hasEffectiveWrongFolderStatus(item)) wrongFolder++;
     const hasCorrectionFlag = item.fileFlags?.some((f) => f.flagType === "correction");
     if (item.status === "need_correction" || hasCorrectionFlag) needCorrection++;
     for (const flag of item.fileFlags ?? []) {

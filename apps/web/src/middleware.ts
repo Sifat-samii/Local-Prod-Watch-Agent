@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { ADMIN_HOME, SHIFT_INCHARGE_HOME } from "@/lib/dashboard-routes";
 import { isSameOriginRequest, isUnsafeMethod } from "@/lib/request-security";
 
 const PUBLIC = [
@@ -73,10 +74,10 @@ export async function middleware(req: NextRequest) {
       return NextResponse.redirect(new URL("/login", req.url));
     }
     if (pathname.startsWith("/admin") && user.role !== "admin") {
-      return NextResponse.redirect(new URL("/shift-incharge/shift-dashboard", req.url));
+      return NextResponse.redirect(new URL(SHIFT_INCHARGE_HOME, req.url));
     }
     if (pathname.startsWith("/shift-incharge") && user.role !== "shift_incharge") {
-      return NextResponse.redirect(new URL("/admin/overview", req.url));
+      return NextResponse.redirect(new URL(ADMIN_HOME, req.url));
     }
   }
 

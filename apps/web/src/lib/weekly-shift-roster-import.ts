@@ -248,6 +248,29 @@ export type RosterWeekSummary = {
   currentShiftName: string;
 };
 
+type RosterOnDutyRow = {
+  employeeId: string;
+  employeeName?: string;
+  shiftCode: string;
+  shiftStartAt: Date;
+  shiftEndAt: Date;
+};
+
+/** Count roster assignments active at `now` (handles overnight Shift C after midnight). */
+export function countRosterOnDuty(rows: RosterOnDutyRow[], now: Date): number {
+  const currentShiftCode = shiftCodeFromHour(now.getHours());
+  const seen = new Set<string>();
+  let count = 0;
+  for (const row of rows) {
+    if (row.shiftCode !== currentShiftCode) continue;
+    if (now < row.shiftStartAt || now >= row.shiftEndAt) continue;
+    if (seen.has(row.employeeId)) continue;
+    seen.add(row.employeeId);
+    count++;
+  }
+  return count;
+}
+
 export async function summarizeRosterWeek(
   prisma: PrismaClient,
   weekLabel: string,
@@ -279,14 +302,7 @@ export async function summarizeRosterWeek(
   }
 
   const currentShiftCode = shiftCodeFromHour(now.getHours());
-  const workDate = formatWorkDate(now);
-  const onDutyToday = rows.filter(
-    (row) =>
-      row.shiftCode === currentShiftCode &&
-      formatWorkDate(row.shiftStartAt) === workDate &&
-      now >= row.shiftStartAt &&
-      now < row.shiftEndAt
-  ).length;
+  const onDutyToday = countRosterOnDuty(rows, now);
 
   const shiftName = SHIFT_DEFS[currentShiftCode].name;
   const first = rows[0]!;

@@ -1,5 +1,12 @@
 import { prisma } from "./db";
-import { enrichCategoryOrder } from "./main-order";
+import { enrichCategoryOrder, resolveMainOrderRegistrationShift } from "./main-order";
+import {
+  computeCategoryOrderMilestones,
+  formatAssignmentLabel,
+  groupCategoryOrdersIntoMainOrders,
+  type MainOrderDashboardGroup,
+  type OrderMilestones,
+} from "./shift-dashboard-orders";
 import { getShifts, getHourlyReportForShift } from "./analytics";
 import { getCurrentShiftFromHour, evaluateEditingPaceStatus } from "./performance";
 import { getPreviousShiftWindow, getShiftWindow, isWithinWindow } from "./shift-window";
@@ -15,7 +22,19 @@ import {
 import { employeeIdFromAssignmentLabel } from "./employee-directory";
 import { designerKeysMatch, qcKeysMatch } from "./folder-utils";
 import { getShiftRosterForDashboard } from "./shift-roster";
-import { buildShiftEmployeeRows, filterOrdersForDashboard, summarizeEmployeeWorkStates } from "./shift-employee-rows";
+import {
+  buildShiftEmployeeRows,
+  filterOrdersForDashboard,
+  summarizeEmployeeWorkStates,
+  buildRosterOnDutyEmployeeRows,
+  mergeFloorAndRosterEmployees,
+  finalizeEmployeeWorkStates,
+  buildRosterScopeEmployees,
+  summarizeRosterOnDutyByRole,
+} from "./shift-employee-rows";
+import { attachShiftEmployeePaceStatuses } from "./shift-employee-pace";
+import { hasEffectiveWrongFolderStatus } from "./wrong-folder-recovery";
+import { computeCategoryDisplayStatus } from "./order-progress";
 export type { ShiftEmployeeRow } from "./shift-employee-rows";
 
 export type ShiftDashboardFilter =
@@ -70,7 +89,13 @@ export type CategoryOrderDashboardRow = {
   statusCounts: Record<string, number>;
   continuingFromPriorShift: EmployeeContribution[];
   pickedUpThisShift: EmployeeContribution[];
+  assignedDesigners: string[];
+  assignedQcs: string[];
+  milestones: OrderMilestones;
+  display: ReturnType<typeof computeCategoryDisplayStatus>;
 };
+
+export type { MainOrderDashboardGroup, OrderMilestones };
 
 type WorkflowItemRow = {
   id: string;
@@ -83,6 +108,7 @@ type WorkflowItemRow = {
   needQcAt: Date | null;
   completedAt: Date | null;
   qcInProgressAt: Date | null;
+  finalQcAt: Date | null;
 };
 
 const workflowItemProgressSelect = {
@@ -96,6 +122,7 @@ const workflowItemProgressSelect = {
   needQcAt: true,
   completedAt: true,
   qcInProgressAt: true,
+  finalQcAt: true,
   isReverted: true,
 };
 
@@ -455,7 +482,16 @@ export async function buildShiftDashboard(
       prisma.order.findMany({
         where: { mainOrderId: { not: null } },
         include: {
-          mainOrder: { select: { id: true, mainFolderName: true, clientName: true, status: true } },
+          mainOrder: {
+            select: {
+              id: true,
+              mainFolderName: true,
+              clientName: true,
+              status: true,
+              registeredAt: true,
+              readyToUploadAt: true,
+            },
+          },
           shift: { select: { id: true, name: true } },
           assignedDesigners: true,
           assignedQcs: true,
@@ -533,7 +569,16 @@ export async function buildShiftDashboard(
     });
 
     const flagCount = order.fileFlags.length;
-    const wrongFolderCount = items.filter((i) => i.hasWrongFolderStatus).length;
+    const wrongFolderCount = items.filter((i) =>
+      hasEffectiveWrongFolderStatus({
+        status: i.status,
+        hasFinalQc: i.hasFinalQc,
+        hasWrongFolderStatus: i.hasWrongFolderStatus,
+      })
+    ).length;
+
+    const shiftName =
+      order.shift?.name ?? (order.shiftId ? shiftNameById.get(order.shiftId) ?? null : null);
 
     allCategoryRows.push({
       orderId: order.id,
@@ -547,7 +592,7 @@ export async function buildShiftDashboard(
       registeredAt: order.registeredAt.toISOString(),
       originShift: {
         id: order.shiftId,
-        name: order.shift?.name ?? (order.shiftId ? shiftNameById.get(order.shiftId) ?? null : null),
+        name: shiftName,
       },
       isCarryover,
       registeredThisShift,
@@ -560,10 +605,61 @@ export async function buildShiftDashboard(
       statusCounts: countByStatus(items),
       continuingFromPriorShift: continuing,
       pickedUpThisShift: handoff,
+      assignedDesigners: order.assignedDesigners.map((d) =>
+        formatAssignmentLabel(d.designerName)
+      ),
+      assignedQcs: order.assignedQcs.map((q) => formatAssignmentLabel(q.qcName)),
+      display: enriched.display,
+      milestones: computeCategoryOrderMilestones({
+        registeredAt: order.registeredAt,
+        readyToUploadAt: order.readyToUploadAt,
+        finalQcArrangedAt: order.finalQcArrangedAt,
+        assignedShiftName: shiftName,
+        totalImageCount: order.totalImageCount,
+        display: enriched.display,
+        items,
+      }),
     });
   }
 
   const filteredOrders = filterOrdersForDashboard(allCategoryRows, filter);
+
+  const mainMetaById = new Map<
+    string,
+    {
+      mainFolderName: string;
+      clientName: string | null;
+      status: string;
+      registeredAt: Date;
+      readyToUploadAt: Date | null;
+      assignedShiftName: string | null;
+    }
+  >();
+
+  const seenMainIds = new Set<string>();
+  for (const order of categoryOrdersRaw) {
+    if (!order.mainOrder || seenMainIds.has(order.mainOrder.id)) continue;
+    seenMainIds.add(order.mainOrder.id);
+    const registrationShift = resolveMainOrderRegistrationShift(
+      categoryOrdersRaw
+        .filter((row) => row.mainOrderId === order.mainOrderId)
+        .map((row) => ({
+          registeredAt: row.registeredAt,
+          shiftId: row.shiftId,
+          shift: row.shift,
+        }))
+    );
+    mainMetaById.set(order.mainOrder.id, {
+      mainFolderName: order.mainOrder.mainFolderName,
+      clientName: order.mainOrder.clientName,
+      status: order.mainOrder.status,
+      registeredAt: order.mainOrder.registeredAt,
+      readyToUploadAt: order.mainOrder.readyToUploadAt,
+      assignedShiftName: registrationShift?.name ?? null,
+    });
+  }
+
+  const mainOrderGroups = groupCategoryOrdersIntoMainOrders(filteredOrders, mainMetaById);
 
   const scopeOrders =
     filter === "from_last_shift" ? filteredOrders : allCategoryRows;
@@ -588,9 +684,6 @@ export async function buildShiftDashboard(
   const pendingApproval = overtimeSessions.filter((s) => s.status === "ended");
 
   const floorTeam = buildFloorTeam(allItems, window.windowStart);
-  const totalEmployeesThisShift = floorTeam.length;
-  const designersThisShift = floorTeam.filter((t) => t.role === "designer").length;
-  const qcThisShift = floorTeam.filter((t) => t.role === "qc").length;
 
   const activeDesignerLabels = new Set<string>();
   for (const item of allItems) {
@@ -647,7 +740,7 @@ export async function buildShiftDashboard(
 
   const allActiveOrderIds = new Set(assignmentInputs.map((a) => a.orderId));
 
-  const [employees, employeesAllScope] = await Promise.all([
+  const [employeesRaw, employeesAllScopeRaw, rosterOnDutyEmployees] = await Promise.all([
     buildShiftEmployeeRows({
       assignments: assignmentInputs,
       scopeOrderIds: employeeScopeOrderIds,
@@ -664,9 +757,30 @@ export async function buildShiftDashboard(
       filter: "all",
       now,
     }),
+    buildRosterOnDutyEmployeeRows(roster.activeWeekLabel, now),
   ]);
 
-  const workStateCounts = summarizeEmployeeWorkStates(employeesAllScope);
+  const rosterOnDutyByRole = summarizeRosterOnDutyByRole(rosterOnDutyEmployees);
+  const rosterScopeEmployees = buildRosterScopeEmployees(
+    employeesAllScopeRaw,
+    rosterOnDutyEmployees,
+    now
+  );
+  const workStateCounts = summarizeEmployeeWorkStates(rosterScopeEmployees);
+
+  const rosterOnDutyForList = filter === "active" ? [] : rosterOnDutyEmployees;
+  const employees = attachShiftEmployeePaceStatuses(
+    finalizeEmployeeWorkStates(
+      mergeFloorAndRosterEmployees(employeesRaw, rosterOnDutyForList),
+      now
+    ),
+    {
+      performances: hourlyReport?.performances ?? [],
+      categoryOrders: categoryOrdersRaw,
+      assignments: assignmentInputs,
+      now,
+    }
+  );
 
   const teamForFilter =
     filter === "from_last_shift"
@@ -712,9 +826,9 @@ export async function buildShiftDashboard(
         mixedHandoffOrders: mixedHandoffCount,
       },
       employees: {
-        totalThisShift: totalEmployeesThisShift,
-        designersThisShift,
-        qcThisShift,
+        totalThisShift: rosterOnDutyByRole.total,
+        designersThisShift: rosterOnDutyByRole.designers,
+        qcThisShift: rosterOnDutyByRole.qcs,
         continuingFromPriorShift: continuingEmployees.length,
         handoffThisShift: handoffEmployees.length,
         onOvertime: activeOvertime.length,
@@ -724,8 +838,10 @@ export async function buildShiftDashboard(
         qcProactiveActive: qcPaceCounts.proactiveActive,
         designerWorking: workStateCounts.designerWorking,
         designerIdle: workStateCounts.designerIdle,
+        designerUnassigned: workStateCounts.designerUnassigned,
         qcWorking: workStateCounts.qcWorking,
         qcIdle: workStateCounts.qcIdle,
+        qcUnassigned: workStateCounts.qcUnassigned,
         rosterOnDuty: roster.active?.onDutyToday ?? 0,
         rosterShiftA: roster.active?.byShift.A ?? 0,
         rosterShiftB: roster.active?.byShift.B ?? 0,
@@ -740,6 +856,7 @@ export async function buildShiftDashboard(
       mixed: mixedHandoffCount,
     },
     orders: filteredOrders,
+    mainOrderGroups,
     employees,
     team: teamForFilter.map((e) => ({
       employeeKey: e.employeeKey,

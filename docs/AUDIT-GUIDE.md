@@ -19,14 +19,17 @@ pnpm lint
 pnpm build
 ```
 
-Expected result: tests pass, lint passes, build succeeds.
+Expected result: tests pass (189 tests), lint passes, build succeeds.
 
 ## Manual Smoke Test
 
 1. Start web: `pnpm dev`.
 2. Start agent: `pnpm dev:agent`.
 3. Login as `Md. Mizanur Rahman Riyad_1032` / `password` or `Shift Incharge 1` / `password`.
-4. Open **Orders**.
+4. Confirm landing page is **Shift Dashboard** (`/shift-incharge/shift-dashboard`).
+5. Open roster drawer; confirm on-duty counts and Shift A/B/C cards load.
+6. Switch Orders / Employees tabs and KPI sub-tabs (file status, orders, employees).
+7. Open **Orders**.
 5. Paste a main client order folder path, load its tree, select the client, and enter the `_Final Done` root path.
 6. Add an order category from the tree, scan it, select client/category target time, and assign designers/QC.
 7. Push to Production and confirm system folders plus `_Final Done/<main order>/<category>`.
@@ -47,10 +50,13 @@ Expected result: tests pass, lint passes, build succeeds.
 22. Confirm status becomes `completed` and the UI shows **QC Completed**.
 23. Open Revert Log and Correction Log from the category card on **Orders**.
 24. Complete all files and confirm category status becomes `qc_done`; progress bar should reach 100%.
-25. Move/copy completed files into `_Final Done/<main order>/<category>` and run reconciliation.
-26. Confirm files keep `status: completed`, show **QC Completed + Final QC**, and `hasFinalQc` is true.
-27. Repeat for all categories under the main order, then use **Ready to Upload** on the main order panel.
-28. Confirm main order status becomes `ready_to_upload`.
+25. Open **QC2 Final Delivery**; confirm the QC-Completed category appears with a pending-arrange count.
+26. Press **Preview** and confirm the planned moves list the correct `_Final Done` subfolder targets without touching disk.
+27. Press **Arrange to Final Done**; confirm files move from `_QC_Done` into the correct `_Final Done/<main order>/<category>/...` subfolders, files show **QC Completed + Final QC**, `hasFinalQc` is true, and the category becomes `final_qc`.
+28. Expand the delivery folder tree, hover a file, and rename it; confirm the file is renamed on disk, `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName` update, and Final QC is preserved after a reconcile.
+29. Repeat arrange for all categories under the main order and confirm the main order becomes `final_qc`, then use **Ready to Upload** on the main order panel.
+30. Confirm main order status becomes `ready_to_upload`.
+31. Open **Time Tracking**; confirm three tabs load and main-order combined view works when all categories are selected.
 
 ## Business Rules To Verify
 
@@ -62,7 +68,10 @@ Expected result: tests pass, lint passes, build succeeds.
 | Need Correction paste | Only `qc_in_progress` -> `need_correction` |
 | Need Correction reclaim | Only `need_correction` -> `in_progress` through designer folder |
 | _QC_Done paste | Only `qc_in_progress` -> `completed` (UI: QC Completed) |
-| _Final Done detection | Only `completed` -> `hasFinalQc: true` (UI: QC Completed + Final QC); status stays `completed` |
+| _Final Done detection | Only `completed` in the correct client subfolder -> `hasFinalQc: true` (UI: QC Completed + Final QC); status stays `completed` |
+| QC2 Arrange | QC-Completed category: `_QC_Done` files move into `_Final Done` (client subfolders preserved); category -> `final_qc`; idempotent on re-run |
+| QC2 Arrange preflight | Blocks on missing `_Final Done` path, incomplete QC, missing source, or ambiguous duplicate basenames |
+| QC2 Rename | Delivered file renamed in place; delivery fields updated; `baseName` and `hasFinalQc` preserved; conflicts/invalid names rejected |
 | Category progress | Reaches 100% when all files are QC Completed; Final QC does not increase progress |
 | Main order progress | Weighted average of category QC progress |
 | Ready to Upload | Main-order panel only; requires all categories to have every file at Final QC |
@@ -82,6 +91,10 @@ Expected result: tests pass, lint passes, build succeeds.
 | State transitions | `apps/web/src/lib/state-engine.ts` |
 | Agent event routing | `apps/web/src/lib/event-router.ts` |
 | Disk reconciliation | `apps/web/src/lib/order-reconcile.ts` |
+| QC2 delivery helpers | `apps/web/src/lib/qc2-delivery.ts` |
+| QC2 arrange engine | `apps/web/src/lib/qc2-arrange.ts` |
+| QC2 rename engine | `apps/web/src/lib/qc2-rename.ts` |
+| QC2 panel summaries | `apps/web/src/lib/qc2-summary.ts` |
 | Folder parsing | `apps/web/src/lib/folder-utils.ts` |
 | Order progress + labels | `apps/web/src/lib/order-progress.ts` |
 | Main order grouping | `apps/web/src/lib/main-order.ts` |
@@ -108,6 +121,9 @@ Expected result: tests pass, lint passes, build succeeds.
 10. Are CSV-backed target times seeded and visible from `/api/client-target-times`?
 11. Are imported weekly shift assignments present for the expected roster period, and does the Orders employee selector fall back safely when no DB roster row exists?
 12. Does Final QC remain additive (`hasFinalQc`) rather than replacing `status: completed`?
+13. Does QC2 Arrange preserve the client's original subfolder structure and only mark Final QC when files land in the correct subfolder?
+14. Is QC2 Arrange idempotent and safe to re-run, with each run recorded in `Qc2ArrangeRun`?
+15. Does QC2 Rename keep `baseName` unchanged so reconciliation never clears Final QC, and is each rename recorded in `Qc2RenameLog`?
 
 ## Known Gaps
 

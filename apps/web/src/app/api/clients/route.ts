@@ -6,6 +6,7 @@ import {
   getGlobalClientSummary,
   validateCreateClientInput,
 } from "@/lib/clients";
+import { publishEvent } from "@/lib/realtime";
 
 export async function GET(req: NextRequest) {
   try {
@@ -78,6 +79,8 @@ export async function POST(req: NextRequest) {
         status: input.status,
       },
     });
+
+    publishEvent("clients_updated", { clientId: client.id });
 
     return NextResponse.json({ client }, { status: 201 });
   } catch (e) {

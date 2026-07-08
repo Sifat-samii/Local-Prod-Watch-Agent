@@ -39,14 +39,18 @@ flowchart LR
 
 | Page | Route | Purpose |
 |------|-------|---------|
-| Live Workflow | `/shift-incharge/production` | File-level live workflow table, filters, flags, logs |
-| Orders | `/shift-incharge/orders` | Main-order registration, nested Registered Orders panels, category assignment management |
-| Shift Dashboard | `/shift-incharge/shift` | Shift-level operational view |
-| Performance Report | `/shift-incharge/hourly` | Rolling 5-minute employee performance buckets |
-| Time Tracking | `/shift-incharge/time-tracking`, `/admin/time-tracking` | Batch-adjusted production/QC1/QC2 variance vs client targets |
-| Admin Orders | `/admin/orders` | Admin order analysis |
+| Shift Dashboard | `/shift-incharge/shift-dashboard`, `/admin/shift-dashboard` | Shift KPIs (file status / orders / employees), roster drawer, order filters including **From last shift**, employee pace view; default post-login page for shift_incharge |
+| Live Workflow | `/shift-incharge/production`, `/admin/workflow` | File-level live workflow table, filters, flags, logs |
+| Orders | `/shift-incharge/orders`, `/admin/orders` | Main-order registration, nested Registered Orders panels, category assignment management |
+| QC2 Final Delivery | `/shift-incharge/qc2`, `/admin/qc2` | Per-category Preview/Arrange into `_Final Done`, delivery folder tree with inline rename, pending-arrange badge, last-run info |
+| Time Tracking | `/shift-incharge/time-tracking`, `/admin/time-tracking` | Three-tab variance report (Order files, Production timing, QC timing); admin view adds client rollup |
+| Clients | `/shift-incharge/clients`, `/admin/clients` | Client registry, category timings, linked orders |
+| Performance Report | `/shift-incharge/hourly`, `/admin/performance` | Rolling 5-minute employee performance buckets |
+| Admin Overview | `/admin/overview` | Executive KPIs, charts, attention queue; default post-login page for admin |
 | Admin Employees | `/admin/employees` | Employee performance |
 | Admin Shifts | `/admin/shifts` | Shift overview |
+
+Legacy redirect: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`.
 
 ## Active State Flow
 
@@ -67,8 +71,12 @@ Designer folder entry writes `in_progress`. `in_qc` is a legacy concept only; ac
 | `main-order.ts` | Main order create/link, status recalc, enrichment, Ready to Upload gate |
 | `state-engine.ts` | Owns workflow transitions, flags, audit events, durations |
 | `event-router.ts` | Routes agent events and chooses realtime refresh tier |
-| `order-reconcile.ts` | Scans disk and aligns DB state with authoritative file locations |
-| `workflow-reset.ts` | Resets items and recalculates order status |
+| `order-reconcile.ts` | Scans disk and aligns DB state with authoritative file locations; path-aware `hasFinalQc` from `_Final Done` |
+| `qc2-delivery.ts` | Pure QC2 helpers: delivery path resolution, `_QC_Done`↔item matching, arrange preflight |
+| `qc2-arrange.ts` | Moves `_QC_Done` files into `_Final Done` (idempotent, cross-volume safe), logs `Qc2ArrangeRun` |
+| `qc2-rename.ts` | Validates and renames delivered files in place, logs `Qc2RenameLog`, preserves `baseName` |
+| `qc2-summary.ts` | Builds QC2 panel summaries for all main orders or a single main order |
+| `workflow-reset.ts` | Resets items and recalculates order status (`final_qc` for fully-arranged categories) |
 | `folder-utils.ts` | Parses designer/QC/system folders, basenames, extensions |
 | `designer-folders.ts` | Creates system, designer, and QC folders |
 | `client-target-times.ts` | Parses/seeds/matches client-category target editing times |
@@ -100,6 +108,8 @@ Important tables:
 | `FileRevertLog` | Designer and QC revert records |
 | `CorrectionLog` | Correction cycle records |
 | `HourlyPerformance` | Rolling employee performance report rows |
+| `Qc2ArrangeRun` | One row per QC2 arrange execution (mode, status, moved/skipped/failed counts, JSON detail) |
+| `Qc2RenameLog` | One row per QC2 delivery rename (from/to relative path and file name) |
 | `AgentWatch` | Active folders watched by the agent |
 
 `WorkflowItem` still has legacy columns for the abandoned local-file-open strategy (`localWorkPath`, `openedByProcess`, `workstationName`, `windowsUsername`). They are not part of the active state flow.
@@ -120,7 +130,9 @@ Current master-data sources:
 | File enters `_Need_QC/_CH_<Name>_<ID>_QC` | `processQcFolderPaste` | `qc_in_progress`, clears `qc_revert` |
 | File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
 | File enters `_QC_Done` | `processReadyToDeliverPaste` | `completed` |
-| File appears in saved `_Final Done/<main order>/<category>` | `reconcileOrderFromDisk` | `hasFinalQc: true` (status stays `completed`) |
+| File appears in the correct `_Final Done/<main order>/<category>` subfolder | `reconcileFinalDoneFromDisk` | `hasFinalQc: true` (status stays `completed`) |
+| QC2 **Arrange** pressed for a QC-Completed category | `arrangeOrderToFinalDone` | Moves `_QC_Done` files into `_Final Done`; sets `hasFinalQc`; category → `final_qc` |
+| QC2 **Rename** on a delivered file | `renameFinalDoneFiles` | Renames in place; updates delivery fields; keeps `baseName` and `hasFinalQc` |
 | Disk sync runs | `reconcileOrderFromDisk` | Aligns DB with disk; recalculates category and main order status |
 
 ## API Surface
@@ -131,6 +143,13 @@ Current master-data sources:
 | `GET /api/events/ingest` | Agent active-watch polling |
 | `GET/POST /api/orders` | List main orders + category orders, create/link categories to a main order |
 | `GET/PATCH /api/main-orders/[id]` | Main order detail and main-level Ready to Upload |
+| `GET /api/main-orders/[id]/qc2` | Single main-order QC2 summary |
+| `GET /api/qc2/orders` | QC2 panel list: main orders at/after QC Completed with per-category delivery readiness |
+| `GET /api/orders/[id]/qc2/preflight` | QC2 arrange preflight report for a category |
+| `POST /api/orders/[id]/qc2/arrange` | Arrange a category's `_QC_Done` files into `_Final Done` (`dry_run` / `execute`) |
+| `POST /api/orders/[id]/qc2/rename` | Rename delivered files in a category's `_Final Done` (`dry_run` / `execute`) |
+| `GET /api/orders/[id]/qc2/runs` | QC2 arrange run history for a category |
+| `POST /api/orders/tree` | Read a folder tree (used for the QC2 delivery tree) |
 | `POST /api/orders/scan` | Preview order folder scan |
 | `POST /api/orders/reconcile` | Reconcile one/all orders from disk |
 | `DELETE /api/orders/[id]` | Delete category order; recalculates or removes parent main order |
@@ -147,13 +166,23 @@ Current master-data sources:
 
 ## Realtime
 
-The ingest and reconciliation paths publish SSE events. UI pages subscribe through `useRealtime`. The current pages refresh from server state rather than mutating local workflow state optimistically.
+The ingest and reconciliation paths publish SSE events. UI pages subscribe through `useRealtime`. The current pages refresh from server state rather than mutating local workflow state optimistically. QC2 arrange and rename publish `qc2_arranged` / `qc2_renamed`, which the QC2 panel listens for.
 
 ## Tests
 
 | File | Scope |
 |------|-------|
-| `src/lib/__tests__/core.test.ts` | Folder parsing, performance math, location priority, refresh tiers, order progress |
+| `src/lib/__tests__/core.test.ts` | Folder parsing, performance math, location priority, refresh tiers, order progress, time tracking |
 | `src/lib/__tests__/workflow.integration.test.ts` | End-to-end transitions, reconciliation, target-time assignment |
+| `src/lib/__tests__/shift-employee-rows.test.ts` | Shift dashboard employee row grouping |
+| `src/lib/__tests__/security.test.ts` | Session and request-security helpers |
+| `src/app/api/events/ingest/__tests__/ingest-idempotency.test.ts` | Agent ingest idempotency |
+| `src/app/api/events/agent-heartbeat/__tests__/heartbeat.test.ts` | Agent heartbeat API |
+| `src/lib/__tests__/qc2-delivery.test.ts` | QC2 pure helpers: path resolution, matching, preflight |
+| `src/lib/__tests__/qc2-arrange.integration.test.ts` | QC2 arrange end-to-end: moves, idempotency, path-aware Final QC, main-order promotion |
+| `src/lib/__tests__/qc2-rename.test.ts` | QC2 rename validation and target building |
+| `src/lib/__tests__/qc2-rename.integration.test.ts` | QC2 rename end-to-end: disk rename, delivery-field updates, reconcile safety, conflicts |
+
+Current total: 189 tests.
 
 Known gap: `apps/watch-agent` has no dedicated unit tests.

@@ -1,5 +1,10 @@
 import { prisma } from "./db";
-import { employeeIdFromAssignmentLabel } from "./employee-directory";
+import {
+  employeeIdFromAssignmentLabel,
+  getRosterDesignationBucket,
+} from "./employee-directory";
+import { getActiveFileCountsByEmployeeId } from "./employee-active-files";
+import { shiftCodeFromHour } from "./weekly-shift-roster-import";
 import { designerKeysMatch, qcKeysMatch } from "./folder-utils";
 import { isQcCompletedItem } from "./order-progress";
 import { isWithinWindow } from "./shift-window";
@@ -15,13 +20,18 @@ export type ShiftEmployeeFilter =
 
 const IDLE_GRACE_MS = 60_000;
 
+export type ShiftEmployeeWorkState = "working" | "idle" | "unassigned";
+
+export type ShiftEmployeePaceStatus = "slow" | "active" | null;
+
 export type ShiftEmployeeRow = {
   employeeKey: string;
   employeeId: string | null;
   name: string;
   designation: string | null;
   role: "designer" | "qc";
-  workState: "working" | "idle";
+  workState: ShiftEmployeeWorkState;
+  paceStatus: ShiftEmployeePaceStatus;
   lastActiveAt: string | null;
   activeFileCount: number;
   totalFilesWorked: number;
@@ -65,7 +75,7 @@ function formatEmployeeName(label: string): string {
   return label.replace(/_\d+.*$/, "").replace(/_/g, " ").trim() || label;
 }
 
-function employeeRowKey(employeeKey: string, role: "designer" | "qc"): string {
+function roleScopedRowKey(employeeKey: string, role: "designer" | "qc"): string {
   return `${employeeKey}:${role}`;
 }
 
@@ -112,14 +122,25 @@ function itemMatchesQc(item: WorkflowItemForEmployee, label: string): boolean {
   return !!item.qcName && qcKeysMatch(item.qcName, label);
 }
 
-function resolveWorkState(
+export function resolveEmployeeWorkState(
   activeFileCount: number,
   lastActiveAt: Date | null,
+  assignedOrderCount: number,
   now: Date
-): "working" | "idle" {
+): ShiftEmployeeWorkState {
+  if (assignedOrderCount === 0) return "unassigned";
   if (activeFileCount > 0) return "working";
   if (!lastActiveAt) return "idle";
   return now.getTime() - lastActiveAt.getTime() <= IDLE_GRACE_MS ? "working" : "idle";
+}
+
+function resolveWorkState(
+  activeFileCount: number,
+  lastActiveAt: Date | null,
+  assignedOrderCount: number,
+  now: Date
+): ShiftEmployeeWorkState {
+  return resolveEmployeeWorkState(activeFileCount, lastActiveAt, assignedOrderCount, now);
 }
 
 function addDesignerIntervals(
@@ -211,7 +232,7 @@ function touchEmployee(
 ): EmployeeAccumulator {
   const employeeId = employeeIdFromAssignmentLabel(label);
   const employeeKey = employeeId ?? `unregistered:${label}`;
-  const key = employeeRowKey(employeeKey, role);
+  const key = roleScopedRowKey(employeeKey, role);
 
   let acc = map.get(key);
   if (!acc) {
@@ -352,7 +373,12 @@ export async function buildShiftEmployeeRows(input: {
     const merged = mergeIntervals(acc.intervals);
     let totalWorkingSeconds = sumIntervalSeconds(merged);
 
-    const workState = resolveWorkState(acc.activeFileCount, acc.lastActiveAt, now);
+    const workState = resolveWorkState(
+      acc.activeFileCount,
+      acc.lastActiveAt,
+      acc.assignedOrderIds.size,
+      now
+    );
     if (
       workState === "working" &&
       acc.activeFileCount === 0 &&
@@ -373,6 +399,7 @@ export async function buildShiftEmployeeRows(input: {
         (acc.role === "designer" ? "Designer" : "QC"),
       role: acc.role,
       workState,
+      paceStatus: null,
       lastActiveAt: acc.lastActiveAt?.toISOString() ?? null,
       activeFileCount: acc.activeFileCount,
       totalFilesWorked: acc.totalFilesWorked,
@@ -386,7 +413,10 @@ export async function buildShiftEmployeeRows(input: {
   }
 
   return rows.sort((a, b) => {
-    if (a.workState !== b.workState) return a.workState === "working" ? -1 : 1;
+    const rank = (state: ShiftEmployeeWorkState) =>
+      state === "working" ? 0 : state === "idle" ? 1 : 2;
+    const rankDiff = rank(a.workState) - rank(b.workState);
+    if (rankDiff !== 0) return rankDiff;
     if (b.activeFileCount !== a.activeFileCount) return b.activeFileCount - a.activeFileCount;
     return a.name.localeCompare(b.name);
   });
@@ -398,11 +428,144 @@ export function summarizeEmployeeWorkStates(rows: ShiftEmployeeRow[]) {
   return {
     designerWorking: designers.filter((row) => row.workState === "working").length,
     designerIdle: designers.filter((row) => row.workState === "idle").length,
+    designerUnassigned: designers.filter((row) => row.workState === "unassigned").length,
     qcWorking: qcs.filter((row) => row.workState === "working").length,
     qcIdle: qcs.filter((row) => row.workState === "idle").length,
+    qcUnassigned: qcs.filter((row) => row.workState === "unassigned").length,
   };
+}
+
+export function summarizeRosterOnDutyByRole(rows: ShiftEmployeeRow[]) {
+  const designers = rows.filter((row) => row.role === "designer").length;
+  const qcs = rows.filter((row) => row.role === "qc").length;
+  return {
+    total: rows.length,
+    designers,
+    qcs,
+  };
+}
+
+export function employeeRowKey(row: Pick<ShiftEmployeeRow, "employeeId" | "employeeKey">): string {
+  return row.employeeId ?? row.employeeKey;
+}
+
+export function finalizeEmployeeWorkStates(rows: ShiftEmployeeRow[], now: Date): ShiftEmployeeRow[] {
+  return rows.map((row) => ({
+    ...row,
+    workState: resolveEmployeeWorkState(
+      row.activeFileCount,
+      row.lastActiveAt ? new Date(row.lastActiveAt) : null,
+      row.assignedOrderCount,
+      now
+    ),
+  }));
+}
+
+/** Keep roster on-duty people, enriched with floor assignment/activity when available. */
+export function buildRosterScopeEmployees(
+  floor: ShiftEmployeeRow[],
+  roster: ShiftEmployeeRow[],
+  now: Date
+): ShiftEmployeeRow[] {
+  const rosterKeys = new Set(roster.map((row) => employeeRowKey(row)));
+  const merged = finalizeEmployeeWorkStates(mergeFloorAndRosterEmployees(floor, roster), now);
+  return merged.filter((row) => rosterKeys.has(employeeRowKey(row)));
 }
 
 export function isShiftWindowDate(date: Date, window: { windowStart: Date; windowEnd: Date }): boolean {
   return isWithinWindow(date, window);
+}
+
+function rosterRoleFromDesignation(designation: string | null): "designer" | "qc" {
+  return getRosterDesignationBucket(designation ?? "") === "qc" ? "qc" : "designer";
+}
+
+/** Roster members scheduled for the current shift window (not yet on an order). */
+export async function buildRosterOnDutyEmployeeRows(
+  weekLabel: string | null,
+  now: Date
+): Promise<ShiftEmployeeRow[]> {
+  if (!weekLabel) return [];
+
+  const currentShiftCode = shiftCodeFromHour(now.getHours());
+  const assignments = await prisma.weeklyShiftAssignment.findMany({
+    where: { weekLabel, shiftCode: currentShiftCode },
+    select: {
+      employeeId: true,
+      employeeName: true,
+      shiftCode: true,
+      shiftStartAt: true,
+      shiftEndAt: true,
+    },
+  });
+
+  const onDuty = assignments.filter(
+    (row) => now >= row.shiftStartAt && now < row.shiftEndAt
+  );
+  if (onDuty.length === 0) return [];
+
+  const uniqueByEmployee = new Map<string, (typeof onDuty)[number]>();
+  for (const row of onDuty) {
+    if (!uniqueByEmployee.has(row.employeeId)) uniqueByEmployee.set(row.employeeId, row);
+  }
+
+  const employeeIds = [...uniqueByEmployee.keys()];
+  const [employees, designerActive, qcActive] = await Promise.all([
+    prisma.employee.findMany({
+      where: { employeeId: { in: employeeIds } },
+      select: { employeeId: true, name: true, designation: true },
+    }),
+    getActiveFileCountsByEmployeeId("designer"),
+    getActiveFileCountsByEmployeeId("qc"),
+  ]);
+  const employeeById = new Map(employees.map((e) => [e.employeeId, e]));
+
+  return [...uniqueByEmployee.values()]
+    .map((assignment) => {
+      const dbEmployee = employeeById.get(assignment.employeeId);
+      const designation = dbEmployee?.designation ?? null;
+      const role = rosterRoleFromDesignation(designation);
+      const activeFileCount =
+        role === "qc"
+          ? (qcActive.get(assignment.employeeId) ?? 0)
+          : (designerActive.get(assignment.employeeId) ?? 0);
+
+      return {
+        employeeKey: assignment.employeeId,
+        employeeId: assignment.employeeId,
+        name: dbEmployee?.name ?? assignment.employeeName,
+        designation,
+        role,
+        workState: resolveEmployeeWorkState(activeFileCount, null, 0, now),
+        paceStatus: null,
+        lastActiveAt: null,
+        activeFileCount,
+        totalFilesWorked: 0,
+        totalWorkingSeconds: 0,
+        assignedOrderCount: 0,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Merge floor activity rows with on-duty roster; floor rows win when both exist. */
+export function mergeFloorAndRosterEmployees(
+  floor: ShiftEmployeeRow[],
+  roster: ShiftEmployeeRow[]
+): ShiftEmployeeRow[] {
+  const merged = new Map<string, ShiftEmployeeRow>();
+  for (const row of floor) {
+    merged.set(row.employeeId ?? row.employeeKey, row);
+  }
+  for (const row of roster) {
+    const key = row.employeeId ?? row.employeeKey;
+    if (!merged.has(key)) merged.set(key, row);
+  }
+  return [...merged.values()].sort((a, b) => {
+    const rank = (state: ShiftEmployeeWorkState) =>
+      state === "working" ? 0 : state === "idle" ? 1 : 2;
+    const rankDiff = rank(a.workState) - rank(b.workState);
+    if (rankDiff !== 0) return rankDiff;
+    return a.name.localeCompare(b.name);
+  });
 }

@@ -1,6 +1,6 @@
 # Phase 0 Architecture Stabilization Plan
 
-Last updated: 2026-07-05
+Last updated: 2026-07-07. Several Phase 0 security items are partially addressed in code (session `exp` validation in middleware, same-origin guard for unsafe API methods); SSE protection and transactional workflow writes remain open.
 
 ## Goal
 

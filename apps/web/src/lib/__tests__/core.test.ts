@@ -22,6 +22,8 @@ import {
 import {
   getDesignerInventorySuffix,
   inventoryPathsMatch,
+  inventoryPathRefersToSameFile,
+  extractInventoryRelativePath,
   isInventorySourcePath,
   normalizeInventoryPath,
   resolveInventoryPathFromFileLocation,
@@ -67,7 +69,9 @@ import {
   formatWrongFolderDetails,
   formatWrongFolderRecoveryHint,
   getValidRecoveryFolders,
+  hasEffectiveWrongFolderStatus,
   isWrongFolderRecoveryDestination,
+  isWrongFolderTrackingActive,
   shouldSkipWrongFolderMark,
 } from "@/lib/wrong-folder-recovery";
 import { escapeCsvCell, rowsToCsv } from "@/lib/csv-export";
@@ -89,6 +93,7 @@ import {
   buildShiftColumnCells,
   buildShiftColumnSections,
   shiftCodeFromHour,
+  countRosterOnDuty,
 } from "@/lib/weekly-shift-roster-import";
 import {
   buildWorkflowItemTimeline,
@@ -157,6 +162,18 @@ describe("folder-utils", () => {
     expect(getDesignerInventorySuffix("Abul Kalam_1474/Batch A/photo.jpg")).toBe("Batch A/photo.jpg");
     expect(
       inventoryPathsMatch("Batch A/photo.jpg", "Abul Kalam_1474/Batch A/photo.jpg", "designer")
+    ).toBe(true);
+    expect(
+      inventoryPathsMatch("Batch A/photo.jpg", "_Need_QC/Batch A/photo.psd", "need_qc")
+    ).toBe(true);
+    expect(
+      inventoryPathsMatch("Batch A/photo.jpg", "_QC_Done/Batch A/photo.psd", "ready_to_deliver")
+    ).toBe(true);
+    expect(extractInventoryRelativePath("_Need_QC/Batch A/photo.psd", "need_qc")).toBe(
+      "Batch A/photo.psd"
+    );
+    expect(
+      inventoryPathRefersToSameFile("Batch A/photo.jpg", "Batch A/photo.psd")
     ).toBe(true);
     expect(
       isInventorySourcePath(orderPath, "E:/Orders/Category/Batch A/photo.jpg")
@@ -764,6 +781,28 @@ describe("weekly-shift-roster-import", () => {
     expect(shiftCodeFromHour(23)).toBe("C");
   });
 
+  it("counts on-duty roster after midnight during overnight Shift C", () => {
+    const rows = [
+      {
+        employeeId: "1001",
+        shiftCode: "C",
+        shiftStartAt: new Date("2026-07-07T23:00:00+06:00"),
+        shiftEndAt: new Date("2026-07-08T07:00:00+06:00"),
+      },
+      {
+        employeeId: "1002",
+        shiftCode: "C",
+        shiftStartAt: new Date("2026-07-07T23:00:00+06:00"),
+        shiftEndAt: new Date("2026-07-08T07:00:00+06:00"),
+      },
+    ];
+    const duringShift = new Date("2026-07-08T03:13:00+06:00");
+    expect(countRosterOnDuty(rows, duringShift)).toBe(2);
+
+    const beforeShift = new Date("2026-07-07T22:30:00+06:00");
+    expect(countRosterOnDuty(rows, beforeShift)).toBe(0);
+  });
+
   it("builds aligned roster grid rows across shifts", () => {
     const byShift = {
       A: buildShiftColumnCells([
@@ -905,6 +944,30 @@ describe("order-overview", () => {
     expect(issues.qcRevert).toBe(1);
     expect(issues.unreclaimedReverts).toBe(1);
     expect(issues.total).toBe(3);
+  });
+
+  it("ignores wrong-folder flags after QC Completed or Final QC", () => {
+    const issues = computeIssueSummary([
+      {
+        id: "1",
+        status: "completed",
+        hasFinalQc: false,
+        hasWrongFolderStatus: true,
+        rawFileName: "a",
+        designerName: null,
+        qcName: null,
+      },
+      {
+        id: "2",
+        status: "completed",
+        hasFinalQc: true,
+        hasWrongFolderStatus: true,
+        rawFileName: "b",
+        designerName: null,
+        qcName: null,
+      },
+    ]);
+    expect(issues.wrongFolder).toBe(0);
   });
 });
 
@@ -1211,6 +1274,26 @@ describe("wrong-folder recovery", () => {
     expect(formatWrongFolderRecoveryHint("need_qc")).toContain("return to _Need_QC");
     expect(formatWrongFolderRecoveryHint("need_qc")).toContain("move forward to QC folder");
     expect(formatWrongFolderDetails("photo.psd", "need_qc", "_QC_Done")).toContain("photo.psd");
+  });
+
+  it("stops wrong-folder tracking after QC Completed or Final QC", () => {
+    expect(isWrongFolderTrackingActive({ status: "need_qc" })).toBe(true);
+    expect(isWrongFolderTrackingActive({ status: "completed" })).toBe(false);
+    expect(isWrongFolderTrackingActive({ status: "final_qc" })).toBe(false);
+    expect(isWrongFolderTrackingActive({ status: "in_progress", hasFinalQc: true })).toBe(false);
+    expect(
+      hasEffectiveWrongFolderStatus({
+        status: "completed",
+        hasFinalQc: true,
+        hasWrongFolderStatus: true,
+      })
+    ).toBe(false);
+    expect(
+      shouldSkipWrongFolderMark(
+        { status: "completed", hasFinalQc: true, hasWrongFolderStatus: true },
+        "designer"
+      )
+    ).toBe(true);
   });
 });
 

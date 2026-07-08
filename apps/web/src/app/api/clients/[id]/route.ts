@@ -3,6 +3,7 @@ import { requireSession } from "@/lib/auth";
 import { clientNameMatches, getClientOrderStats, validateCreateClientInput } from "@/lib/clients";
 import { normalizeTargetKey } from "@/lib/client-target-times";
 import { prisma } from "@/lib/db";
+import { publishEvent } from "@/lib/realtime";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -151,6 +152,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         data: { clientName: input.name },
       });
     }
+
+    publishEvent("clients_updated", { clientId: id });
 
     return NextResponse.json({ client });
   } catch (e) {

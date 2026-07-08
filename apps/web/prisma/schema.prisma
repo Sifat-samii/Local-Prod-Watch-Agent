@@ -76,6 +76,8 @@ model MainOrder {
   registeredById     String?
   readyToUploadAt    DateTime?
   readyToUploadById  String?
+  deliveryTreeJson       String?
+  deliveryTreeCapturedAt DateTime?
 
   categoryOrders Order[]
 
@@ -105,6 +107,9 @@ model Order {
   finalDonePath    String?
   readyToUploadAt  DateTime?
   readyToUploadById String?
+  finalQcArrangedAt     DateTime?
+  finalQcArrangedById   String?
+  deliveryFolderMapJson String?
 
   assignedDesigners   OrderAssignedDesigner[]
   assignedQcs         OrderAssignedQc[]
@@ -116,6 +121,8 @@ model Order {
   fileRevertLogs      FileRevertLog[]
   correctionLogs      CorrectionLog[]
   hourlyPerformance   HourlyPerformance[]
+  qc2ArrangeRuns      Qc2ArrangeRun[]
+  qc2RenameLogs       Qc2RenameLog[]
 }
 
 model Client {
@@ -218,6 +225,8 @@ model WorkflowItem {
   hasFinalQc           Boolean   @default(false)
   finalQcAt            DateTime?
   finalQcFileName      String?
+  finalQcRelativePath  String?
+  deliveryFileName     String?
   isReverted           Boolean   @default(false)
   hasWrongFolderStatus Boolean   @default(false)
   wrongFolderDetails   String?
@@ -410,6 +419,40 @@ model OvertimeActivity {
   @@index([overtimeSessionId])
   @@index([orderId])
   @@map("overtime_activities")
+}
+
+model Qc2ArrangeRun {
+  id            String    @id @default(cuid())
+  orderId       String
+  order         Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  mainOrderId   String?
+  triggeredById String?
+  mode          String
+  status        String
+  movedCount    Int       @default(0)
+  skippedCount  Int       @default(0)
+  failedCount   Int       @default(0)
+  detailsJson   String?
+  startedAt     DateTime  @default(now())
+  completedAt   DateTime?
+
+  @@index([orderId, startedAt])
+}
+
+model Qc2RenameLog {
+  id               String   @id @default(cuid())
+  orderId          String
+  order            Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  mainOrderId      String?
+  workflowItemId   String?
+  triggeredById    String?
+  fromRelativePath String
+  toRelativePath   String
+  fromFileName     String
+  toFileName       String
+  createdAt        DateTime @default(now())
+
+  @@index([orderId, createdAt])
 }
 
 model AgentWatch {

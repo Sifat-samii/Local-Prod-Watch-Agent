@@ -3,6 +3,7 @@ import { requireSession } from "@/lib/auth";
 import { validateUpsertCategoryInput } from "@/lib/clients";
 import { upsertClientCategoryTiming } from "@/lib/client-target-times";
 import { prisma } from "@/lib/db";
+import { publishEvent } from "@/lib/realtime";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -24,6 +25,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
 
     const category = await upsertClientCategoryTiming(prisma, client, input);
+
+    publishEvent("target_times_updated", { clientId: id, categoryId: category.id });
+    publishEvent("clients_updated", { clientId: id });
 
     return NextResponse.json({ category }, { status: 201 });
   } catch (e) {

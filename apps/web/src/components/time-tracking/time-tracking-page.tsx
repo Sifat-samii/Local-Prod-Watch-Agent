@@ -11,6 +11,7 @@ import {
   LoadingState,
   PageHeader,
   StatusBadge,
+  useRealtime,
 } from "@/components/ui";
 import { cn, formatMinutes } from "@/lib/utils";
 
@@ -510,8 +511,8 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
   const [loading, setLoading] = useState(true);
   const [reportLoading, setReportLoading] = useState(false);
 
-  const loadMainOrders = useCallback(async () => {
-    setLoading(true);
+  const loadMainOrders = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     const requests = [fetch("/api/analytics/time-tracking?list=mainOrders")];
     if (showClientRollup) {
       requests.push(fetch("/api/analytics/time-tracking?rollup=clients"));
@@ -523,7 +524,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
       const rollupData = await rollupRes.json();
       setClientRollup(rollupData.clients ?? []);
     }
-    setLoading(false);
+    if (!silent) setLoading(false);
   }, [showClientRollup]);
 
   const loadReport = useCallback(async (mainOrderId: string, silent = false) => {
@@ -542,6 +543,13 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
     if (selectedMainOrderId) void loadReport(selectedMainOrderId);
     else setReport(null);
   }, [selectedMainOrderId, loadReport]);
+
+  const refreshLive = useCallback(async () => {
+    await loadMainOrders(true);
+    if (selectedMainOrderId) await loadReport(selectedMainOrderId, true);
+  }, [loadMainOrders, loadReport, selectedMainOrderId]);
+
+  useRealtime(refreshLive);
 
   const filteredMainOrders = mainOrders.filter((order) => {
     const q = search.trim().toLowerCase();

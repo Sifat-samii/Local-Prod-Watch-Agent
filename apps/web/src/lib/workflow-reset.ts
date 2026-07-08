@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { getExtension } from "./folder-utils";
 import {
+  isCategoryFinalQcComplete,
   isCategoryQcComplete,
   type WorkflowItemProgressInput,
 } from "./order-progress";
@@ -22,6 +23,8 @@ export const RESET_WORKFLOW_ITEM = {
   hasFinalQc: false,
   finalQcAt: null,
   finalQcFileName: null,
+  finalQcRelativePath: null,
+  deliveryFileName: null,
   durationInferred: false,
   isReverted: false,
   hasWrongFolderStatus: false,
@@ -69,11 +72,14 @@ export async function recalculateOrderStatus(orderId: string) {
   const items = order.workflowItems as WorkflowItemProgressInput[];
   const total = order.totalImageCount;
   const qcComplete = isCategoryQcComplete(items, total);
+  const finalQcComplete = isCategoryFinalQcComplete(items, total);
   const anyActive = items.some((w) => w.status !== "not_started");
 
   let status = order.status;
   if (order.status === "ready_to_upload") {
     status = "ready_to_upload";
+  } else if (finalQcComplete) {
+    status = "final_qc";
   } else if (qcComplete) {
     status = "qc_done";
   } else if (anyActive) {
@@ -82,12 +88,13 @@ export async function recalculateOrderStatus(orderId: string) {
     status = "not_started";
   }
 
+  const keepsReadyToDeliverAt =
+    status === "qc_done" || status === "final_qc" || status === "ready_to_upload";
   await prisma.order.update({
     where: { id: orderId },
     data: {
       status,
-      readyToDeliverAt:
-        status === "qc_done" || status === "ready_to_upload" ? order.readyToDeliverAt ?? new Date() : null,
+      readyToDeliverAt: keepsReadyToDeliverAt ? order.readyToDeliverAt ?? new Date() : null,
     },
   });
 

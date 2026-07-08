@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   CalendarDays,
   AlarmClock,
+  PackageCheck,
 } from "lucide-react";
 import { ShiftRosterPopup } from "@/components/shift-roster-popup";
 import { cn } from "@/lib/utils";
@@ -29,6 +30,8 @@ import type { SessionUser } from "@/lib/session-types";
 const NAV_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   "/shift-incharge/production": ClipboardList,
   "/shift-incharge/orders": Package,
+  "/shift-incharge/qc2": PackageCheck,
+  "/admin/qc2": PackageCheck,
   "/shift-incharge/shift-dashboard": LayoutDashboard,
   "/shift-incharge/shift": LayoutDashboard,
   "/shift-incharge/hourly": Clock,
@@ -67,6 +70,7 @@ export function DashboardShell({
     { href: "/shift-incharge/shift-dashboard", label: "Shift Dashboard" },
     { href: "/shift-incharge/production", label: "Live Workflow" },
     { href: "/shift-incharge/orders", label: "Orders" },
+    { href: "/shift-incharge/qc2", label: "QC2 Final Delivery" },
     { href: "/shift-incharge/clients", label: "Clients" },
     { href: "/shift-incharge/time-tracking", label: "Time Tracking" },
     { href: "/shift-incharge/hourly", label: "Performance Report" },
@@ -78,6 +82,7 @@ export function DashboardShell({
     { href: "/admin/performance", label: "Performance" },
     { href: "/admin/shift-dashboard", label: "Shift Dashboard" },
     { href: "/admin/orders", label: "Orders Analysis" },
+    { href: "/admin/qc2", label: "QC2 Final Delivery" },
     { href: "/admin/issues", label: "Issues" },
     { href: "/admin/overtime", label: "Overtime" },
     { href: "/admin/roster", label: "Roster" },

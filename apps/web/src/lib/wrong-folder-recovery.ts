@@ -22,6 +22,25 @@ const WRONG_FOLDER_CLEAR_FIELDS = {
 
 export { WRONG_FOLDER_CLEAR_FIELDS };
 
+export type WrongFolderTrackableItem = {
+  status: string;
+  hasFinalQc?: boolean;
+  hasWrongFolderStatus?: boolean;
+};
+
+/** Wrong-folder tracking ends once a file reaches QC Completed or Final QC. */
+export function isWrongFolderTrackingActive(item: WrongFolderTrackableItem): boolean {
+  if (item.hasFinalQc === true) return false;
+  if (item.status === "completed" || item.status === "final_qc") return false;
+  return true;
+}
+
+export function hasEffectiveWrongFolderStatus(
+  item: WrongFolderTrackableItem & { hasWrongFolderStatus: boolean }
+): boolean {
+  return item.hasWrongFolderStatus && isWrongFolderTrackingActive(item);
+}
+
 /**
  * Valid recovery destinations while a file keeps its last correct primary status.
  * - previous: folder the file was in before the mistaken move
@@ -90,9 +109,10 @@ export function formatWrongFolderDetails(
 }
 
 export function shouldSkipWrongFolderMark(
-  item: { status: string; hasWrongFolderStatus: boolean },
+  item: WrongFolderTrackableItem & { hasWrongFolderStatus: boolean },
   destinationKind: RecoveryFolderKind
 ): boolean {
+  if (!isWrongFolderTrackingActive(item)) return true;
   return (
     item.hasWrongFolderStatus &&
     isWrongFolderRecoveryDestination(item.status, destinationKind)
