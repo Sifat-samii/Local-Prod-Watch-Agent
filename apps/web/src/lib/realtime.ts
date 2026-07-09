@@ -1,3 +1,24 @@
+/** SSE event types that should trigger dashboard refetches. */
+export const REALTIME_EVENT_TYPES = [
+  "activity_instant",
+  "activity_deferred",
+  "order_created",
+  "order_updated",
+  "order_deleted",
+  "qc2_arranged",
+  "qc2_renamed",
+  "overtime_updated",
+  "shift_roster_updated",
+  "clients_updated",
+  "target_times_updated",
+] as const;
+
+export type RealtimeEventType = (typeof REALTIME_EVENT_TYPES)[number];
+
+export function isRealtimeEventType(type: string): type is RealtimeEventType {
+  return (REALTIME_EVENT_TYPES as readonly string[]).includes(type);
+}
+
 type Listener = (data: unknown) => void;
 
 class EventBus {

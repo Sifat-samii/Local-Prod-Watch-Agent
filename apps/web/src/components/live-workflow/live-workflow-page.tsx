@@ -50,6 +50,7 @@ import {
   ageCategory,
   statusAgeMs,
 } from "@/lib/live-workflow-priority";
+import { hasEffectiveWrongFolderStatus } from "@/lib/wrong-folder-recovery";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -301,7 +302,7 @@ function filterWorkflowItems(
       if (filters.status === "reverted") {
         if (!isRevertedNotStarted(item)) return false;
       } else if (filters.status === "wrong_folder") {
-        if (!item.hasWrongFolderStatus) return false;
+        if (!hasEffectiveWrongFolderStatus(item)) return false;
       } else if (filters.status === "final_qc") {
         if (!item.hasFinalQc && item.status !== "final_qc") return false;
       } else if (filters.status === "completed") {
@@ -415,7 +416,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   // Fetch
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders");
+    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders?shape=main-orders");
     if (result.ok) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
@@ -497,7 +498,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
         if (item.hasFinalQc || item.status === "final_qc") statuses.add("final_qc");
         if (item.status === "completed" && !item.hasFinalQc) statuses.add("completed");
         if (isRevertedNotStarted(item)) statuses.add("reverted");
-        if (item.hasWrongFolderStatus) statuses.add("wrong_folder");
+        if (hasEffectiveWrongFolderStatus(item)) statuses.add("wrong_folder");
         if (item.designerName) designers.add(item.designerName);
         const revertedBy = latestRevertedByDesigner(item);
         if (revertedBy) designers.add(revertedBy);
@@ -551,7 +552,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
       )}
 
       <Card className="lw-shell-card w-full !p-0 overflow-hidden rounded-xl">
-        <CardHeader className="mb-0 w-full border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5">
+        <CardHeader className="mb-0 w-full border-b border-[var(--lw-border-subtle)] px-6 pb-4 pt-5 shadow-[0_8px_12px_-14px_rgba(15,23,42,0.3)]">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
             <CardTitle className="lw-page-title">Live Workflow</CardTitle>
             <LiveStatusBadge refreshing={refreshing} />
@@ -887,7 +888,6 @@ function LiveMainOrderPanel({
                 <div className="lw-main-title">{mainOrder.mainFolderName}</div>
                 <PathWithCopy
                   path={mainOrder.mainFolderPath}
-                  inline
                   className="mt-1"
                   pathClassName="text-[var(--lw-text-muted)]"
                 />
@@ -1116,7 +1116,7 @@ function LiveOrderWorkflow({
   const revertedCount = displayItems.filter(isRevertedNotStarted).length;
   const newlyAddedCount = displayItems.filter((i) => itemHasFlag(i, "newly_added")).length;
   const qcRevertCount = displayItems.filter((i) => itemHasFlag(i, "qc_revert")).length;
-  const wrongFolderCount = displayItems.filter((i) => i.hasWrongFolderStatus).length;
+  const wrongFolderCount = displayItems.filter((i) => hasEffectiveWrongFolderStatus(i)).length;
 
   const sortedStatuses = [
     ...WORKFLOW_STATUS_ORDER.filter((s) => statusCounts[s]),
@@ -1420,7 +1420,7 @@ function LiveOrderWorkflow({
                               <StatusBadge status="duplicate_file_name" />
                             </span>
                           )}
-                          {item.hasWrongFolderStatus && (
+                          {hasEffectiveWrongFolderStatus(item) && (
                             <span title={item.wrongFolderDetails ?? undefined}>
                               <StatusBadge status="wrong_folder" />
                             </span>
@@ -1811,7 +1811,7 @@ function LiveFileDetailDrawer({
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} />
             {isRevertedNotStarted(item) && <StatusBadge status="reverted" />}
-            {item.hasWrongFolderStatus && <StatusBadge status="wrong_folder" />}
+            {hasEffectiveWrongFolderStatus(item) && <StatusBadge status="wrong_folder" />}
           </div>
         </div>
         <button
@@ -1910,7 +1910,7 @@ function LiveFileDetailDrawer({
         )}
 
         {/* Wrong folder details */}
-        {item.hasWrongFolderStatus && item.wrongFolderDetails && (
+        {hasEffectiveWrongFolderStatus(item) && item.wrongFolderDetails && (
           <div className="lw-drawer-section lw-drawer-section-alert">
             <p className="lw-drawer-section-title">Wrong folder</p>
             <p className="text-[12px] text-red-700">{item.wrongFolderDetails}</p>

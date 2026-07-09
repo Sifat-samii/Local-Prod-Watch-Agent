@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Button, Input, Label } from "@/components/ui";
+import { cn } from "@/lib/utils";
 
 interface DeleteOrderDialogProps {
   orderId: string;
@@ -113,10 +114,12 @@ export function DeleteOrderButton({
   orderId,
   folderName,
   onDeleted,
+  className,
 }: {
   orderId: string;
   folderName: string;
   onDeleted: () => void;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -125,11 +128,20 @@ export function DeleteOrderButton({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="p-2 rounded-lg border border-border text-muted-foreground hover:text-danger hover:border-danger/40 hover:bg-danger-muted transition-all duration-150"
+        className={cn(
+          "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-all duration-150",
+          open
+            ? "border-danger/50 bg-danger/10 text-danger shadow-sm"
+            : "border-border/60 bg-background text-muted-foreground hover:border-danger/45 hover:bg-danger/10 hover:text-danger",
+          "active:scale-95 active:border-danger active:bg-danger/15 active:text-danger",
+          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/30",
+          className
+        )}
         title={`Delete ${folderName}`}
         aria-label={`Delete order ${folderName}`}
+        aria-pressed={open}
       >
-        <Trash2 className="w-4 h-4" />
+        <Trash2 className="h-4 w-4 transition-colors" />
       </button>
       <DeleteOrderDialog
         orderId={orderId}

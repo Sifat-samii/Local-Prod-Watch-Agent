@@ -7,16 +7,16 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "vitest run",
+    "test": "dotenv -e .env.local -- vitest run",
     "db:generate": "prisma generate",
-    "db:push": "prisma db push",
-    "db:seed": "tsx prisma/seed.ts",
-    "db:import-shifts": "tsx prisma/import-weekly-shifts.ts",
-    "db:import-employees": "tsx prisma/import-employees.ts"
+    "db:push": "dotenv -e .env.local -- prisma db push",
+    "db:seed": "dotenv -e .env.local -- tsx prisma/seed.ts",
+    "db:import-shifts": "dotenv -e .env.local -- tsx prisma/import-weekly-shifts.ts",
+    "db:import-employees": "dotenv -e .env.local -- tsx prisma/import-employees.ts"
   },
   "dependencies": {
-    "@production-tracker/shared-types": "workspace:*",
     "@prisma/client": "^6.5.0",
+    "@production-tracker/shared-types": "workspace:*",
     "bcryptjs": "^3.0.2",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
@@ -29,11 +29,13 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@next/bundle-analyzer": "^16.2.10",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.13.10",
     "@types/react": "^19.0.11",
     "@types/react-dom": "^19.0.4",
     "autoprefixer": "^10.4.21",
+    "dotenv-cli": "^11.0.0",
     "eslint": "^9.22.0",
     "eslint-config-next": "^15.2.3",
     "postcss": "^8.5.3",

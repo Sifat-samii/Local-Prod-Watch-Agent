@@ -137,6 +137,49 @@
     @apply px-3 py-1.5 text-xs rounded-md;
   }
 
+  .action-btn-primary {
+    @apply inline-flex shrink-0 items-center rounded-lg border px-3.5 h-11 text-[13px] font-semibold
+      transition-all duration-200;
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 8%, white) 0%,
+      white 100%
+    );
+    color: var(--primary);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  }
+
+  .action-btn-primary:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 14%, white) 0%,
+      color-mix(in srgb, var(--primary) 4%, white) 100%
+    );
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 18%, transparent);
+    transform: translateY(-1px);
+  }
+
+  .action-btn-primary:active:not(:disabled) {
+    transform: translateY(0);
+  }
+
+  .action-btn-primary[aria-expanded="true"] {
+    border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 14%, white) 0%,
+      color-mix(in srgb, var(--primary) 4%, white) 100%
+    );
+    box-shadow: 0 2px 8px color-mix(in srgb, var(--primary) 18%, transparent);
+  }
+
+  .action-btn-primary:disabled {
+    @apply cursor-not-allowed opacity-60;
+    transform: none;
+  }
+
   .card {
     @apply border border-border rounded-xl bg-card;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04);

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
 import { validateUpsertCategoryInput } from "@/lib/clients";
 import { prisma } from "@/lib/db";
+import { publishEvent } from "@/lib/realtime";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -54,6 +55,9 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         qcMinutesPerImage: input.qcMinutesPerImage,
       },
     });
+
+    publishEvent("target_times_updated", { categoryId: category.id, clientId: existing.clientId });
+    publishEvent("clients_updated", { clientId: existing.clientId });
 
     return NextResponse.json({ category });
   } catch (e) {

@@ -69,11 +69,11 @@ export async function POST(req: NextRequest) {
     }
 
     const refreshOrderId = result.orderId ?? event.orderId;
-    if (result.ok && !result.skipped && result.refreshTier !== "none") {
-      if (result.refreshTier === "deferred") {
-        if (refreshOrderId) deferredOrderIds.add(refreshOrderId);
+    if (result.ok && !result.skipped && refreshOrderId) {
+      if (result.refreshTier === "instant") {
+        instantOrderIds.add(refreshOrderId);
       } else {
-        if (refreshOrderId) instantOrderIds.add(refreshOrderId);
+        deferredOrderIds.add(refreshOrderId);
       }
     }
   }

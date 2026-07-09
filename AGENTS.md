@@ -35,6 +35,12 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Folder/name rules | `apps/web/src/lib/folder-utils.ts` |
 | Order progress + display labels | `apps/web/src/lib/order-progress.ts` |
 | Main order grouping + status | `apps/web/src/lib/main-order.ts` |
+| QC2 delivery helpers (pure) | `apps/web/src/lib/qc2-delivery.ts` |
+| QC2 arrange engine | `apps/web/src/lib/qc2-arrange.ts` |
+| QC2 rename engine | `apps/web/src/lib/qc2-rename.ts` |
+| QC2 panel summaries | `apps/web/src/lib/qc2-summary.ts` |
+| QC2 API | `apps/web/src/app/api/qc2/orders/route.ts`, `apps/web/src/app/api/orders/[id]/qc2/*`, `apps/web/src/app/api/main-orders/[id]/qc2/route.ts` |
+| QC2 panel UI | `apps/web/src/components/qc2/qc2-page.tsx`, `apps/web/src/components/qc2/qc2-category-card.tsx` |
 | Folder creation/removal | `apps/web/src/lib/designer-folders.ts`, `apps/web/src/lib/remove-designer-from-order.ts` |
 | Target editing time | `apps/web/src/lib/client-target-times.ts`, `apps/web/src/lib/clients.ts` |
 | Employee assignment rules | `apps/web/src/lib/employee-directory.ts` |
@@ -53,10 +59,12 @@ packages/shared-types/ Shared enums and AgentEventPayload
 
 | Role | Routes |
 |------|--------|
-| shift_incharge | `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/shift-dashboard`, `/shift-incharge/hourly` |
-| admin | `/admin/orders`, `/admin/clients`, `/admin/time-tracking`, `/admin/shift-dashboard`, `/admin/employees`, `/admin/shifts` |
+| shift_incharge | `/shift-incharge/shift-dashboard` (default), `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/qc2`, `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/hourly` |
+| admin | `/admin/overview` (default), `/admin/shift-dashboard`, `/admin/time-tracking`, `/admin/orders`, `/admin/qc2`, `/admin/clients`, `/admin/employees`, `/admin/shifts` |
 
-`/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`.
+Post-login redirect: shift_incharge → `/shift-incharge/shift-dashboard`; admin → `/admin/overview`. Route constants live in `apps/web/src/lib/dashboard-routes.ts`.
+
+`/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`. Legacy `/shift-incharge/shift` redirects to Shift Dashboard.
 
 ## Dev Commands
 
@@ -96,8 +104,11 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 - `_QC_Done` is the active first-QC completion folder; `_Done` is legacy compatibility only.
 - QC check folders are created as `_Need_QC/_CH_<QC_Name>_<ID>`.
 - Each main client folder registers as a `MainOrder` with one or more linked category `Order` rows.
-- `completed` is displayed as **QC Completed**. Final QC is additive via `WorkflowItem.hasFinalQc` (displayed as **QC Completed + Final QC**); `status` stays `completed`.
-- Final QC is detected from the saved `_Final Done/<main order>/<category>` folder during reconciliation.
+- `completed` is displayed as **QC Completed**. Final QC is additive via `WorkflowItem.hasFinalQc` (displayed as **QC Completed + Final QC**); `WorkflowItem.status` stays `completed`.
+- `final_qc` is an active status at the **category `Order`** and **`MainOrder`** level (set by QC2 arrangement), not a `WorkflowItem` status.
+- QC2 (Final Delivery) is a manual per-category action on `/…/qc2`: **Arrange** moves `_QC_Done` files into `_Final Done/<main order>/<category>/...` (client subfolders preserved), sets `hasFinalQc`, and moves the category to `final_qc`. It is preflight-gated, idempotent, cross-volume safe, and logged to `Qc2ArrangeRun`.
+- Final QC on a file is only set when it sits in the correct client subfolder under `_Final Done` (inventory-path aware), whether placed by QC2 Arrange or detected by reconciliation.
+- QC2 **Rename** edits delivered file names in place; it keeps `baseName` (so reconcile never clears Final QC), updates `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName`, and logs to `Qc2RenameLog`.
 - Ready to Upload is a manual **main-order** action after every file in every category has Final QC.
 - Category progress is QC Completed only (0–100%). Main order progress aggregates category QC progress.
 - Client/category target times come from `client_category_target_times`; missing matches create `missing_target_time`.
@@ -107,7 +118,7 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 - No dedicated test suite for `apps/watch-agent`.
 - UI rendering has no automated browser tests.
 - Weekly shift details have a Week 28_2026 DB import path; the frontend helper remains as fallback.
-- The final-done folder is reconciled but is not yet a separate live watch path.
+- The final-done folder is reconciled and populated by QC2 Arrange, but is not yet a separate live watch path (arrange/rename update state directly; disk changes made outside the app are picked up on the next reconcile).
 - Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered or backfilled.
 - Legacy columns for abandoned local-file-open detection remain in the Prisma model but are not part of the active state flow.
 

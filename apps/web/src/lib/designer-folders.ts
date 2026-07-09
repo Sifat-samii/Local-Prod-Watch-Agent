@@ -112,6 +112,31 @@ export async function ensureFinalDoneCategoryFolder(
   return categoryFolderPath;
 }
 
+/**
+ * Pre-create the client's delivery subfolders inside the per-category
+ * `_Final Done/<main order>/<category>` folder so QC2 can arrange files into an
+ * identical folder structure. Prefixes come from the order inventory map.
+ */
+export async function ensureFinalDoneDeliveryFolders(
+  finalDonePath: string,
+  prefixes: string[]
+): Promise<string[]> {
+  const root = path.resolve(finalDonePath.trim());
+  const created: string[] = [];
+
+  for (const prefix of prefixes) {
+    const trimmed = prefix.trim();
+    if (!trimmed) continue;
+    const target = path.resolve(root, trimmed);
+    const rel = path.relative(root, target);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    await fs.mkdir(target, { recursive: true });
+    created.push(rel.split(path.sep).join("/"));
+  }
+
+  return created;
+}
+
 export async function deleteQcFolder(orderPath: string, qcName: string): Promise<boolean> {
   const folderPath = resolveQcFolderPath(orderPath, qcName);
   if (!folderPath) return false;

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Activity } from "lucide-react";
 import { Button, ErrorState, Input, Label } from "@/components/ui";
+import { ADMIN_HOME, SHIFT_INCHARGE_HOME } from "@/lib/dashboard-routes";
 
 type LoginEmployee = {
   employeeId: string;
@@ -68,7 +69,7 @@ export default function LoginPage() {
       setError(data.error ?? "Login failed");
       return;
     }
-    router.push(data.user.role === "admin" ? "/admin/overview" : "/shift-incharge/production");
+    router.push(data.user.role === "admin" ? ADMIN_HOME : SHIFT_INCHARGE_HOME);
   }
 
   return (

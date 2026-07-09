@@ -1,7 +1,14 @@
 import { prisma } from "./db";
-import { enrichCategoryOrder } from "./main-order";
-import { getShifts, getHourlyReportForShift } from "./analytics";
-import { getCurrentShiftFromHour } from "./performance";
+import { enrichCategoryOrder, resolveMainOrderRegistrationShift } from "./main-order";
+import {
+  computeCategoryOrderMilestones,
+  formatAssignmentLabel,
+  groupCategoryOrdersIntoMainOrders,
+  type MainOrderDashboardGroup,
+  type OrderMilestones,
+} from "./shift-dashboard-orders";
+import { getShifts } from "./analytics";
+import { getCurrentShiftFromHour, evaluateEditingPaceStatus } from "./performance";
 import { getPreviousShiftWindow, getShiftWindow, isWithinWindow } from "./shift-window";
 import {
   getOvertimeSessionsForWorkDate,
@@ -10,18 +17,39 @@ import {
 } from "./overtime-tracking";
 import {
   isCategoryFinalQcComplete,
+  isCategoryProductionClosed,
   isQcCompletedItem,
 } from "./order-progress";
 import { employeeIdFromAssignmentLabel } from "./employee-directory";
 import { designerKeysMatch, qcKeysMatch } from "./folder-utils";
 import { getShiftRosterForDashboard } from "./shift-roster";
+import {
+  buildShiftEmployeeRows,
+  filterOrdersForDashboard,
+  summarizeEmployeeWorkStates,
+  buildRosterOnDutyEmployeeRows,
+  mergeFloorAndRosterEmployees,
+  finalizeEmployeeWorkStates,
+  buildRosterScopeEmployees,
+  summarizeRosterOnDutyByRole,
+} from "./shift-employee-rows";
+import { attachShiftEmployeePaceStatuses, buildLiveDesignerPaceByLabel } from "./shift-employee-pace";
+import { computeCategoryDisplayStatus } from "./order-progress";
+export type { ShiftEmployeeRow } from "./shift-employee-rows";
 
 export type ShiftDashboardFilter =
+  | "all"
   | "all_active"
+  | "active"
   | "registered_this_shift"
   | "from_last_shift"
   | "priority"
   | "has_issues";
+
+function normalizeDashboardFilter(filter: ShiftDashboardFilter): ShiftDashboardFilter {
+  if (filter === "all_active") return "all";
+  return filter;
+}
 
 export type HandoffScenario = "continuing" | "handoff";
 export type HandoffType = "none" | "continuing_only" | "handoff_only" | "mixed";
@@ -54,37 +82,46 @@ export type CategoryOrderDashboardRow = {
   registeredThisShift: boolean;
   handoffType: HandoffType;
   flagCount: number;
-  wrongFolderCount: number;
   hasIssues: boolean;
   totalImageCount: number;
   qcProgress: number;
   statusCounts: Record<string, number>;
   continuingFromPriorShift: EmployeeContribution[];
   pickedUpThisShift: EmployeeContribution[];
+  assignedDesigners: string[];
+  assignedQcs: string[];
+  milestones: OrderMilestones;
+  display: ReturnType<typeof computeCategoryDisplayStatus>;
 };
 
+export type { MainOrderDashboardGroup, OrderMilestones };
+
 type WorkflowItemRow = {
+  id: string;
   status: string;
   hasFinalQc: boolean;
-  hasWrongFolderStatus: boolean;
   designerName: string | null;
   qcName: string | null;
   inProgressAt: Date | null;
+  targetEditMinutes?: number | null;
   needQcAt: Date | null;
   completedAt: Date | null;
   qcInProgressAt: Date | null;
+  finalQcAt: Date | null;
 };
 
 const workflowItemProgressSelect = {
+  id: true,
   status: true,
   hasFinalQc: true,
-  hasWrongFolderStatus: true,
   designerName: true,
   qcName: true,
   inProgressAt: true,
+  targetEditMinutes: true,
   needQcAt: true,
   completedAt: true,
   qcInProgressAt: true,
+  finalQcAt: true,
   isReverted: true,
 };
 
@@ -106,6 +143,7 @@ function isCategoryOrderActive(
   status: string
 ): boolean {
   if (status === "ready_to_upload") return false;
+  if (isCategoryProductionClosed(items, totalImageCount, status)) return false;
   return !isCategoryFinalQcComplete(items, totalImageCount);
 }
 
@@ -367,33 +405,61 @@ function buildFloorTeam(
     .sort((a, b) => b.activeProduction + b.activeQc - (a.activeProduction + a.activeQc));
 }
 
-function countActiveDesignerPace(
-  activeDesignerLabels: Set<string>,
-  performances: Array<{ designerName: string; status: string; hourStart: Date }>
+function countLiveActiveDesignerPace(
+  categoryOrders: Array<{
+    avgEditMinutes: number | null;
+    qcMinutesPerImage: number | null;
+    workflowItems: WorkflowItemRow[];
+  }>,
+  now: Date
 ) {
-  const latestByDesigner = new Map<string, { status: string; hourStart: Date }>();
-  for (const row of performances) {
-    const cur = latestByDesigner.get(row.designerName);
-    if (!cur || row.hourStart > cur.hourStart) {
-      latestByDesigner.set(row.designerName, { status: row.status, hourStart: row.hourStart });
+  const paceByDesigner = buildLiveDesignerPaceByLabel(categoryOrders, now);
+  let slowActive = 0;
+  let proactiveActive = 0;
+  for (const status of paceByDesigner.values()) {
+    if (status === "slow" || status === "critical") slowActive++;
+    else if (status === "pro_active") proactiveActive++;
+  }
+  return { slowActive, proactiveActive };
+}
+
+function countActiveQcPace(
+  categoryOrders: Array<{
+    qcMinutesPerImage: number | null;
+    workflowItems: WorkflowItemRow[];
+  }>,
+  now: Date
+) {
+  const byQc = new Map<string, { totalTarget: number; totalActual: number }>();
+
+  for (const order of categoryOrders) {
+    const targetMinutes = order.qcMinutesPerImage ?? 0;
+    for (const item of order.workflowItems) {
+      if (item.status !== "qc_in_progress" || !item.qcName || !item.qcInProgressAt) continue;
+      const actualMinutes = (now.getTime() - item.qcInProgressAt.getTime()) / 60000;
+      const cur = byQc.get(item.qcName) ?? { totalTarget: 0, totalActual: 0 };
+      if (targetMinutes > 0) cur.totalTarget += targetMinutes;
+      cur.totalActual += actualMinutes;
+      byQc.set(item.qcName, cur);
     }
   }
 
   let slowActive = 0;
   let proactiveActive = 0;
-  for (const label of activeDesignerLabels) {
-    const pace = latestByDesigner.get(label);
-    if (!pace) continue;
-    if (pace.status === "slow" || pace.status === "critical") slowActive++;
-    else if (pace.status === "pro_active") proactiveActive++;
+  for (const totals of byQc.values()) {
+    if (totals.totalTarget <= 0) continue;
+    const status = evaluateEditingPaceStatus(totals.totalTarget, totals.totalActual);
+    if (status === "slow") slowActive++;
+    else if (status === "pro_active") proactiveActive++;
   }
   return { slowActive, proactiveActive };
 }
 
 export async function buildShiftDashboard(
-  filter: ShiftDashboardFilter = "all_active",
+  filterInput: ShiftDashboardFilter = "all",
   now = new Date()
 ) {
+  const filter = normalizeDashboardFilter(filterInput);
   const shifts = await getShifts();
   const shift = getCurrentShiftFromHour(now.getHours(), shifts);
   if (!shift) {
@@ -404,17 +470,45 @@ export async function buildShiftDashboard(
   const previousWindow = getPreviousShiftWindow(window, shifts);
   const shiftNameById = new Map(shifts.map((s) => [s.id, s.name]));
 
-  await refreshLiveOvertimeMarkers(now);
+  void refreshLiveOvertimeMarkers(now).catch(() => {
+    /* Live OT markers are monitoring-only; never block dashboard reads. */
+  });
 
-  const [categoryOrdersRaw, shiftEvents, openFlags, unreviewedReverts, overtimeSessions, activeMainOrdersCount, hourlyReport, roster] =
+  const [categoryOrdersRaw, shiftEvents, openFlags, unreviewedReverts, overtimeSessions, activeMainOrdersCount, closedMainOrdersCount, roster] =
     await Promise.all([
       prisma.order.findMany({
         where: { mainOrderId: { not: null } },
-        include: {
-          mainOrder: { select: { id: true, mainFolderName: true, clientName: true, status: true } },
+        select: {
+          id: true,
+          folderName: true,
+          folderPath: true,
+          clientName: true,
+          imageCategory: true,
+          orderCategoryName: true,
+          status: true,
+          avgEditMinutes: true,
+          qcMinutesPerImage: true,
+          totalImageCount: true,
+          registeredAt: true,
+          readyToUploadAt: true,
+          finalDonePath: true,
+          finalQcArrangedAt: true,
+          shiftId: true,
+          isPriority: true,
+          mainOrderId: true,
+          mainOrder: {
+            select: {
+              id: true,
+              mainFolderName: true,
+              clientName: true,
+              status: true,
+              registeredAt: true,
+              readyToUploadAt: true,
+            },
+          },
           shift: { select: { id: true, name: true } },
-          assignedDesigners: true,
-          assignedQcs: true,
+          assignedDesigners: { select: { designerName: true, assignedAt: true } },
+          assignedQcs: { select: { qcName: true, assignedAt: true } },
           workflowItems: { select: workflowItemProgressSelect },
           fileFlags: { select: { id: true } },
         },
@@ -422,19 +516,27 @@ export async function buildShiftDashboard(
       }),
       prisma.fileEvent.findMany({
         where: {
-          OR: [
-            { shiftId: shift.id, occurredAt: { gte: window.windowStart, lt: window.windowEnd } },
-            { occurredAt: { gte: window.windowStart, lt: window.windowEnd } },
-          ],
+          occurredAt: { gte: window.windowStart, lt: window.windowEnd },
         },
         orderBy: { occurredAt: "desc" },
         take: 40,
-        include: { order: { select: { folderName: true, mainOrderId: true } } },
+        select: {
+          id: true,
+          eventType: true,
+          fileName: true,
+          occurredAt: true,
+          order: { select: { folderName: true, mainOrderId: true } },
+        },
       }),
       prisma.fileFlag.findMany({
         orderBy: { createdAt: "desc" },
         take: 30,
-        include: {
+        select: {
+          id: true,
+          flagType: true,
+          details: true,
+          fileName: true,
+          createdAt: true,
           order: { select: { folderName: true, mainOrderId: true, id: true } },
           workflowItem: { select: { baseName: true } },
         },
@@ -443,15 +545,29 @@ export async function buildShiftDashboard(
         where: { reviewed: false },
         orderBy: { occurredAt: "desc" },
         take: 20,
-        include: { order: { select: { folderName: true, mainOrderId: true } } },
+        select: {
+          id: true,
+          orderId: true,
+          fileName: true,
+          revertedByDesigner: true,
+          occurredAt: true,
+          order: { select: { folderName: true, mainOrderId: true } },
+        },
       }),
       getOvertimeSessionsForWorkDate(window.workDate),
       prisma.mainOrder.count({
         where: { status: { not: "ready_to_upload" } },
       }),
-      getHourlyReportForShift(shift.id, now),
+      prisma.mainOrder.count({
+        where: { status: "ready_to_upload" },
+      }),
       getShiftRosterForDashboard(now),
     ]);
+
+  const closedCategoryOrders = categoryOrdersRaw.filter((order) => {
+    const items = order.workflowItems as WorkflowItemRow[];
+    return isCategoryProductionClosed(items, order.totalImageCount, order.status);
+  }).length;
 
   const allCategoryRows: CategoryOrderDashboardRow[] = [];
 
@@ -489,7 +605,9 @@ export async function buildShiftDashboard(
     });
 
     const flagCount = order.fileFlags.length;
-    const wrongFolderCount = items.filter((i) => i.hasWrongFolderStatus).length;
+
+    const shiftName =
+      order.shift?.name ?? (order.shiftId ? shiftNameById.get(order.shiftId) ?? null : null);
 
     allCategoryRows.push({
       orderId: order.id,
@@ -503,42 +621,84 @@ export async function buildShiftDashboard(
       registeredAt: order.registeredAt.toISOString(),
       originShift: {
         id: order.shiftId,
-        name: order.shift?.name ?? (order.shiftId ? shiftNameById.get(order.shiftId) ?? null : null),
+        name: shiftName,
       },
       isCarryover,
       registeredThisShift,
       handoffType: isCarryover ? handoffType : "none",
       flagCount,
-      wrongFolderCount,
-      hasIssues: flagCount > 0 || wrongFolderCount > 0,
+      hasIssues: flagCount > 0,
       totalImageCount: order.totalImageCount,
       qcProgress: enriched.display.qcProgress,
       statusCounts: countByStatus(items),
       continuingFromPriorShift: continuing,
       pickedUpThisShift: handoff,
+      assignedDesigners: order.assignedDesigners.map((d) =>
+        formatAssignmentLabel(d.designerName)
+      ),
+      assignedQcs: order.assignedQcs.map((q) => formatAssignmentLabel(q.qcName)),
+      display: enriched.display,
+      milestones: computeCategoryOrderMilestones({
+        registeredAt: order.registeredAt,
+        readyToUploadAt: order.readyToUploadAt,
+        finalQcArrangedAt: order.finalQcArrangedAt,
+        assignedShiftName: shiftName,
+        totalImageCount: order.totalImageCount,
+        display: enriched.display,
+        items,
+      }),
     });
   }
 
-  let filteredOrders = allCategoryRows;
+  const filteredOrders = filterOrdersForDashboard(allCategoryRows, filter);
 
-  switch (filter) {
-    case "registered_this_shift":
-      filteredOrders = filteredOrders.filter((o) => o.registeredThisShift);
-      break;
-    case "from_last_shift":
-      filteredOrders = filteredOrders.filter((o) => o.isCarryover);
-      break;
-    case "priority":
-      filteredOrders = filteredOrders.filter((o) => o.isPriority);
-      break;
-    case "has_issues":
-      filteredOrders = filteredOrders.filter((o) => o.hasIssues);
-      break;
-    default:
-      break;
+  const mainMetaById = new Map<
+    string,
+    {
+      mainFolderName: string;
+      clientName: string | null;
+      status: string;
+      registeredAt: Date;
+      readyToUploadAt: Date | null;
+      assignedShiftName: string | null;
+    }
+  >();
+
+  const seenMainIds = new Set<string>();
+  const ordersByMainId = new Map<string, typeof categoryOrdersRaw>();
+  for (const order of categoryOrdersRaw) {
+    if (!order.mainOrderId) continue;
+    const list = ordersByMainId.get(order.mainOrderId) ?? [];
+    list.push(order);
+    ordersByMainId.set(order.mainOrderId, list);
   }
 
-  const scopeOrders = filter === "from_last_shift" ? filteredOrders : allCategoryRows;
+  for (const order of categoryOrdersRaw) {
+    if (!order.mainOrder || seenMainIds.has(order.mainOrder.id)) continue;
+    seenMainIds.add(order.mainOrder.id);
+    const registrationShift = resolveMainOrderRegistrationShift(
+      (ordersByMainId.get(order.mainOrder.id) ?? [])
+        .map((row) => ({
+          registeredAt: row.registeredAt,
+          shiftId: row.shiftId,
+          shift: row.shift,
+        }))
+    );
+    mainMetaById.set(order.mainOrder.id, {
+      mainFolderName: order.mainOrder.mainFolderName,
+      clientName: order.mainOrder.clientName,
+      status: order.mainOrder.status,
+      registeredAt: order.mainOrder.registeredAt,
+      readyToUploadAt: order.mainOrder.readyToUploadAt,
+      assignedShiftName: registrationShift?.name ?? null,
+    });
+  }
+
+  const mainOrderGroups = groupCategoryOrdersIntoMainOrders(filteredOrders, mainMetaById);
+
+  const scopeOrders =
+    filter === "from_last_shift" ? filteredOrders : allCategoryRows;
+  const employeeScopeOrderIds = new Set(filteredOrders.map((o) => o.orderId));
   const carryoverOrders = allCategoryRows.filter((o) => o.isCarryover);
   const statusScope = filter === "from_last_shift" ? "carryover" : "all";
   const statusCounts = aggregateStatusCounts(scopeOrders, statusScope);
@@ -559,20 +719,9 @@ export async function buildShiftDashboard(
   const pendingApproval = overtimeSessions.filter((s) => s.status === "ended");
 
   const floorTeam = buildFloorTeam(allItems, window.windowStart);
-  const totalEmployeesThisShift = floorTeam.length;
-  const designersThisShift = floorTeam.filter((t) => t.role === "designer").length;
-  const qcThisShift = floorTeam.filter((t) => t.role === "qc").length;
 
-  const activeDesignerLabels = new Set<string>();
-  for (const item of allItems) {
-    if (item.status === "in_progress" && item.designerName) {
-      activeDesignerLabels.add(item.designerName);
-    }
-  }
-  const paceCounts = countActiveDesignerPace(
-    activeDesignerLabels,
-    hourlyReport?.performances ?? []
-  );
+  const paceCounts = countLiveActiveDesignerPace(categoryOrdersRaw, now);
+  const qcPaceCounts = countActiveQcPace(categoryOrdersRaw, now);
 
   const issues = [
     ...openFlags.map((f) => ({
@@ -602,6 +751,81 @@ export async function buildShiftDashboard(
       createdAt: r.occurredAt.toISOString(),
     })),
   ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const assignmentInputs = categoryOrdersRaw
+    .filter((order) => {
+      const items = order.workflowItems as WorkflowItemRow[];
+      return isCategoryOrderActive(items, order.totalImageCount, order.status);
+    })
+    .map((order) => ({
+      orderId: order.id,
+      designers: order.assignedDesigners.map((d) => ({ designerName: d.designerName })),
+      qcs: order.assignedQcs.map((q) => ({ qcName: q.qcName })),
+      items: order.workflowItems as WorkflowItemRow[],
+    }));
+
+  const allActiveOrderIds = new Set(assignmentInputs.map((a) => a.orderId));
+  const activeWorkflowItemIds = [
+    ...new Set(assignmentInputs.flatMap((order) => order.items.map((item) => item.id))),
+  ];
+  const correctionLogs =
+    activeWorkflowItemIds.length > 0
+      ? await prisma.correctionLog.findMany({
+          where: {
+            workflowItemId: { in: activeWorkflowItemIds },
+            occurredAt: { gte: window.windowStart, lt: window.windowEnd },
+          },
+          select: { workflowItemId: true, occurredAt: true },
+          orderBy: { occurredAt: "asc" },
+        })
+      : [];
+  const correctionEndsByWorkflowItemId = new Map<string, Date>();
+  for (const log of correctionLogs) {
+    if (log.workflowItemId) correctionEndsByWorkflowItemId.set(log.workflowItemId, log.occurredAt);
+  }
+
+  const [employeesRaw, employeesAllScopeRaw, rosterOnDutyEmployees] = await Promise.all([
+    buildShiftEmployeeRows({
+      assignments: assignmentInputs,
+      scopeOrderIds: employeeScopeOrderIds,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
+      filter,
+      now,
+      correctionEndsByWorkflowItemId,
+    }),
+    buildShiftEmployeeRows({
+      assignments: assignmentInputs,
+      scopeOrderIds: allActiveOrderIds,
+      windowStart: window.windowStart,
+      windowEnd: window.windowEnd,
+      filter: "all",
+      now,
+      correctionEndsByWorkflowItemId,
+    }),
+    buildRosterOnDutyEmployeeRows(roster.activeWeekLabel, now),
+  ]);
+
+  const rosterOnDutyByRole = summarizeRosterOnDutyByRole(rosterOnDutyEmployees);
+  const rosterScopeEmployees = buildRosterScopeEmployees(
+    employeesAllScopeRaw,
+    rosterOnDutyEmployees,
+    now
+  );
+  const workStateCounts = summarizeEmployeeWorkStates(rosterScopeEmployees);
+
+  const rosterOnDutyForList = filter === "active" ? [] : rosterOnDutyEmployees;
+  const employees = attachShiftEmployeePaceStatuses(
+    finalizeEmployeeWorkStates(
+      mergeFloorAndRosterEmployees(employeesRaw, rosterOnDutyForList),
+      now
+    ),
+    {
+      categoryOrders: categoryOrdersRaw,
+      assignments: assignmentInputs,
+      now,
+    }
+  );
 
   const teamForFilter =
     filter === "from_last_shift"
@@ -645,16 +869,26 @@ export async function buildShiftDashboard(
         carryoverOrders: carryoverOrders.length,
         registeredThisShift: allCategoryRows.filter((o) => o.registeredThisShift).length,
         mixedHandoffOrders: mixedHandoffCount,
+        closedCategoryOrders,
+        closedMainOrders: closedMainOrdersCount,
       },
       employees: {
-        totalThisShift: totalEmployeesThisShift,
-        designersThisShift,
-        qcThisShift,
+        totalThisShift: rosterOnDutyByRole.total,
+        designersThisShift: rosterOnDutyByRole.designers,
+        qcThisShift: rosterOnDutyByRole.qcs,
         continuingFromPriorShift: continuingEmployees.length,
         handoffThisShift: handoffEmployees.length,
         onOvertime: activeOvertime.length,
         slowActive: paceCounts.slowActive,
         proactiveActive: paceCounts.proactiveActive,
+        qcSlowActive: qcPaceCounts.slowActive,
+        qcProactiveActive: qcPaceCounts.proactiveActive,
+        designerWorking: workStateCounts.designerWorking,
+        designerIdle: workStateCounts.designerIdle,
+        designerUnassigned: workStateCounts.designerUnassigned,
+        qcWorking: workStateCounts.qcWorking,
+        qcIdle: workStateCounts.qcIdle,
+        qcUnassigned: workStateCounts.qcUnassigned,
         rosterOnDuty: roster.active?.onDutyToday ?? 0,
         rosterShiftA: roster.active?.byShift.A ?? 0,
         rosterShiftB: roster.active?.byShift.B ?? 0,
@@ -669,6 +903,8 @@ export async function buildShiftDashboard(
       mixed: mixedHandoffCount,
     },
     orders: filteredOrders,
+    mainOrderGroups,
+    employees,
     team: teamForFilter.map((e) => ({
       employeeKey: e.employeeKey,
       name: e.name,

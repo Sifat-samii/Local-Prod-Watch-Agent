@@ -2,7 +2,7 @@
 name: Production Tracker MVP
 overview: "On-prem production tracker for image-editing teams. Node watch-agent monitors registered category folders, tracks files through not_started->in_progress->need_qc->qc_in_progress->completed with additive Final QC (hasFinalQc), handles corrections/reverts/wrong-folder flags, groups categories under MainOrder, applies client/category target edit times, and serves Shift Incharge + Admin dashboards."
 status: mostly_complete
-last_updated: 2026-07-06
+last_updated: 2026-07-07
 isProject: true
 ---
 
@@ -27,7 +27,7 @@ isProject: true
 | Ready to Upload | Manual **main-order** action after all categories have every file at Final QC |
 | Progress | Category QC progress 0–100%; main order progress aggregates category QC progress |
 | Target edit time | Client/category master data supplies target minutes per image |
-| Performance rule | Rolling 5-minute development buckets against target/order average edit time |
+| Performance rule | Realtime pace compares active workflow state against target/order average edit time |
 | Auth | Real employee-backed admin and shift-incharge users plus compatibility logins |
 
 ## Implementation Deviations From Original Plan
@@ -39,7 +39,7 @@ isProject: true
 | AccessTimePoller/local open detection as primary work detector | Folder events and reconciliation drive the active workflow |
 | Agent offline SQLite queue | Direct HTTP to API |
 | shadcn/ui | Custom Tailwind components |
-| Single Production Control page | Separate Live Workflow and Orders pages |
+| Single Production Control page | Separate Live Workflow, Orders, and Shift Dashboard pages; Shift Dashboard is the default shift_incharge landing page |
 
 ## File State Machine
 
@@ -58,7 +58,8 @@ Removed/renamed active states:
 ## MVP Exit Test
 
 1. Register a main order with at least one category from `/shift-incharge/orders`.
-2. Select client/category and confirm target average time.
+2. Login as shift_incharge and confirm default landing is `/shift-incharge/shift-dashboard`.
+3. Select client/category and confirm target average time.
 3. Assign designers and QC.
 4. Move files into designer folders and verify `in_progress`.
 5. Paste edited files into Need QC and verify `need_qc`.
@@ -69,7 +70,7 @@ Removed/renamed active states:
 10. Complete all category files and verify order status `qc_done` and progress 100%.
 11. Move/copy completed files into `_Final Done/<main order>/<category>`, reconcile, and verify `hasFinalQc: true` (UI: QC Completed + Final QC).
 12. Mark Ready to Upload on the main order panel and verify main order status `ready_to_upload`.
-13. Verify wrong-folder flags, newly-added flags, target-time flags, nested Registered Orders UI, logs, performance reporting, and live SSE refresh.
+13. Verify wrong-folder flags, newly-added flags, target-time flags, nested Registered Orders UI, logs, performance reporting, shift dashboard KPIs, time tracking tabs, and live SSE refresh.
 
 ## Remaining Work
 

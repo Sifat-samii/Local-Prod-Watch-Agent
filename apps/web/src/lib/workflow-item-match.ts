@@ -1,10 +1,14 @@
 import {
+  baseNameMatch,
   designerKeysMatch,
   getBaseName,
+  getNestedQcFolderFromParts,
   getRelativePathFromOrder,
+  isNeedCorrectionFolder,
   isNeedQcFolder,
   isOrderRootFile,
   isPipelineRootFolder,
+  isReadyToDeliverFolder,
   parseDesignerFolder,
   parseQcFolder,
   qcKeysMatch,
@@ -85,6 +89,151 @@ export async function findQcItemForCorrectionPaste(
   return null;
 }
 
+export type QcDonePasteMatch = {
+  item: WorkflowItem;
+  qcName: string;
+  qcInProgressAt: Date | null;
+  recoveredFromRevert: boolean;
+};
+
+/** Resolve the QC In Progress (or falsely reverted) item for a file landing in `_QC_Done`. */
+export async function findQcItemForQcDonePaste(
+  orderId: string,
+  fileName: string,
+  options?: { orderPath?: string; filePath?: string; fromPath?: string }
+): Promise<QcDonePasteMatch | null> {
+  const fileLower = fileName.toLowerCase();
+  const baseLower = getBaseName(fileName).toLowerCase();
+
+  const qcItems = await prisma.workflowItem.findMany({
+    where: { orderId, status: "qc_in_progress", qcName: { not: null } },
+    include: { fileInstances: true },
+  });
+
+  if (options?.orderPath && options.fromPath) {
+    const fromRel = normalizeInventoryPath(getRelativePathFromOrder(options.orderPath, options.fromPath));
+    const byFromInstance = qcItems.find((item) =>
+      item.fileInstances.some(
+        (inst) => inst.folderType === "qc" && inst.relativePath === fromRel
+      )
+    );
+    if (byFromInstance?.qcName) {
+      return {
+        item: byFromInstance,
+        qcName: byFromInstance.qcName,
+        qcInProgressAt: byFromInstance.qcInProgressAt ?? byFromInstance.inQcAt,
+        recoveredFromRevert: false,
+      };
+    }
+  }
+
+  const byInstance = qcItems.find((item) =>
+    item.fileInstances.some(
+      (inst) => inst.folderType === "qc" && inst.fileName.toLowerCase() === fileLower
+    )
+  );
+  if (byInstance?.qcName) {
+    return {
+      item: byInstance,
+      qcName: byInstance.qcName,
+      qcInProgressAt: byInstance.qcInProgressAt ?? byInstance.inQcAt,
+      recoveredFromRevert: false,
+    };
+  }
+
+  const byQcFileName = qcItems.find((item) => {
+    const qcFile = item.needQcFileName ?? item.rawFileName;
+    return qcFile.toLowerCase() === fileLower;
+  });
+  if (byQcFileName?.qcName) {
+    return {
+      item: byQcFileName,
+      qcName: byQcFileName.qcName,
+      qcInProgressAt: byQcFileName.qcInProgressAt ?? byQcFileName.inQcAt,
+      recoveredFromRevert: false,
+    };
+  }
+
+  if (options?.orderPath) {
+    for (const pathKey of ["fromPath", "filePath"] as const) {
+      const locatedPath = options[pathKey];
+      if (!locatedPath) continue;
+
+      const invSuffix = getNeedQcNestedInventorySuffix(options.orderPath, locatedPath);
+      if (invSuffix) {
+        const byInv = await prisma.workflowItem.findUnique({
+          where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath: invSuffix } },
+        });
+        if (byInv?.status === "qc_in_progress" && byInv.qcName) {
+          return {
+            item: byInv,
+            qcName: byInv.qcName,
+            qcInProgressAt: byInv.qcInProgressAt ?? byInv.inQcAt,
+            recoveredFromRevert: false,
+          };
+        }
+      }
+
+      const byLookup = await findWorkflowItemForFile(orderId, fileName, {
+        orderPath: options.orderPath,
+        filePath: locatedPath,
+        fromPath: options.fromPath,
+        status: "qc_in_progress",
+      });
+      if (byLookup?.status === "qc_in_progress" && byLookup.qcName) {
+        return {
+          item: byLookup,
+          qcName: byLookup.qcName,
+          qcInProgressAt: byLookup.qcInProgressAt ?? byLookup.inQcAt,
+          recoveredFromRevert: false,
+        };
+      }
+    }
+  }
+
+  const baseMatches = qcItems.filter((item) => item.baseName.toLowerCase() === baseLower);
+  if (baseMatches.length === 1) {
+    const only = baseMatches[0]!;
+    const qcName = only.qcName;
+    if (!qcName) {
+      // fall through to recovery path
+    } else {
+      return {
+        item: only,
+        qcName,
+        qcInProgressAt: only.qcInProgressAt ?? only.inQcAt,
+        recoveredFromRevert: false,
+      };
+    }
+  }
+
+  const needQcCandidates = await prisma.workflowItem.findMany({
+    where: { orderId, status: "need_qc", baseName: getBaseName(fileName) },
+  });
+  for (const candidate of needQcCandidates) {
+    const revertFlag = await prisma.fileFlag.findFirst({
+      where: { orderId, workflowItemId: candidate.id, flagType: "qc_revert" },
+    });
+    if (!revertFlag || !candidate.designerName) continue;
+
+    const revertLog = await prisma.fileRevertLog.findFirst({
+      where: { workflowItemId: candidate.id, revertType: "qc" },
+      orderBy: { occurredAt: "desc" },
+    });
+    const qcName = revertLog?.revertedByDesigner;
+    if (!qcName) continue;
+
+    return {
+      item: candidate,
+      qcName,
+      qcInProgressAt: revertLog?.occurredAt ?? null,
+      recoveredFromRevert: true,
+    };
+  }
+
+  return null;
+}
+
 
 /** Path segments after the designer root folder, e.g. `Batch A/photo.jpg`. */
 export function getDesignerInventorySuffix(relativePath: string): string | null {
@@ -131,18 +280,101 @@ export function getEffectiveInventoryPath(item: {
   return normalizeInventoryPath(path);
 }
 
+/** Compare inventory paths, allowing extension differences on the filename. */
+export function inventoryPathRefersToSameFile(a: string, b: string): boolean {
+  const normA = normalizeInventoryPath(a);
+  const normB = normalizeInventoryPath(b);
+  if (normA === normB) return true;
+
+  const fileA = normA.split("/").pop() ?? normA;
+  const fileB = normB.split("/").pop() ?? normB;
+  if (!baseNameMatch(fileA, fileB)) return false;
+
+  const dirA = normA.includes("/") ? normA.slice(0, normA.lastIndexOf("/")) : "";
+  const dirB = normB.includes("/") ? normB.slice(0, normB.lastIndexOf("/")) : "";
+  return dirA === dirB;
+}
+
+/** Map a pipeline or inventory file location back to its inventory-relative path. */
+export function extractInventoryRelativePath(relativePath: string, kind: FileLocKind): string | null {
+  const normalized = normalizeInventoryPath(relativePath);
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+
+  switch (kind) {
+    case "root":
+    case "inventory":
+      return normalized;
+    case "designer":
+      return getDesignerInventorySuffix(normalized);
+    case "need_qc": {
+      if (!isNeedQcFolder(parts[0] ?? "")) return null;
+      let idx = 1;
+      if (parts[idx] && parseQcFolder(parts[idx]!)) idx++;
+      if (idx >= parts.length) return null;
+      return parts.slice(idx).join("/");
+    }
+    case "qc": {
+      const nestedQcFolder = getNestedQcFolderFromParts(parts);
+      if (!nestedQcFolder || !isNeedQcFolder(parts[0] ?? "")) return null;
+      const qcIdx = parts.indexOf(nestedQcFolder);
+      if (qcIdx < 0 || qcIdx + 1 >= parts.length) return null;
+      return parts.slice(qcIdx + 1).join("/");
+    }
+    case "need_correction": {
+      if (!isNeedCorrectionFolder(parts[0] ?? "")) return null;
+      if (parts.length < 2) return null;
+      return parts.slice(1).join("/");
+    }
+    case "ready_to_deliver": {
+      if (!isReadyToDeliverFolder(parts[0] ?? "")) return null;
+      if (parts.length < 2) return null;
+      return parts.slice(1).join("/");
+    }
+    default:
+      return null;
+  }
+}
+
+/** Resolve the inventory path for a file at its current on-disk location. */
+export function resolveItemInventoryPathFromLocatedFile(
+  orderPath: string,
+  filePath: string
+): string | null {
+  const fromSource = resolveInventoryPathFromFileLocation(orderPath, filePath);
+  if (fromSource) return fromSource;
+
+  const rel = normalizeInventoryPath(getRelativePathFromOrder(orderPath, filePath));
+  const parts = rel.split("/").filter(Boolean);
+  const root = parts[0] ?? "";
+
+  const needQcSuffix = getNeedQcNestedInventorySuffix(orderPath, filePath);
+  if (needQcSuffix) return needQcSuffix;
+
+  if (getNestedQcFolderFromParts(parts)) {
+    return extractInventoryRelativePath(rel, "qc");
+  }
+  if (isNeedQcFolder(root)) {
+    return extractInventoryRelativePath(rel, "need_qc");
+  }
+  if (isNeedCorrectionFolder(root)) {
+    return extractInventoryRelativePath(rel, "need_correction");
+  }
+  if (isReadyToDeliverFolder(root)) {
+    return extractInventoryRelativePath(rel, "ready_to_deliver");
+  }
+
+  return null;
+}
+
 export function inventoryPathsMatch(
   itemInventoryPath: string,
   locatedRelativePath: string,
   locatedKind: FileLocKind
 ): boolean {
-  const normalizedItem = normalizeInventoryPath(itemInventoryPath);
-  const normalizedLoc = normalizeInventoryPath(locatedRelativePath);
-  if (normalizedLoc === normalizedItem) return true;
-  if (locatedKind === "designer") {
-    return getDesignerInventorySuffix(normalizedLoc) === normalizedItem;
-  }
-  return false;
+  const locatedInventoryPath = extractInventoryRelativePath(locatedRelativePath, locatedKind);
+  if (!locatedInventoryPath) return false;
+  return inventoryPathRefersToSameFile(itemInventoryPath, locatedInventoryPath);
 }
 
 export type FindWorkflowItemOptions = {
@@ -173,12 +405,18 @@ export async function findWorkflowItemForFile(
   for (const pathKey of ["filePath", "fromPath"] as const) {
     const locatedPath = options?.[pathKey];
     if (options?.orderPath && locatedPath) {
-      const invPath = resolveInventoryPathFromFileLocation(options.orderPath, locatedPath);
+      const invPath = resolveItemInventoryPathFromLocatedFile(options.orderPath, locatedPath);
       if (invPath) {
         const byInv = await prisma.workflowItem.findUnique({
           where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath: invPath } },
         });
         if (byInv) return byInv;
+
+        const items = await prisma.workflowItem.findMany({ where: { orderId } });
+        const match = items.find((item) =>
+          inventoryPathRefersToSameFile(getEffectiveInventoryPath(item), invPath)
+        );
+        if (match) return match;
       }
     }
   }
@@ -205,6 +443,19 @@ export async function findWorkflowItemForFile(
     const statuses = Array.isArray(options.status) ? options.status : [options.status];
     const match = items.find((i) => statuses.includes(i.status));
     if (match) return match;
+  }
+
+  if (items.length > 1 && options?.orderPath) {
+    for (const pathKey of ["filePath", "fromPath"] as const) {
+      const locatedPath = options[pathKey];
+      if (!locatedPath) continue;
+      const invPath = resolveItemInventoryPathFromLocatedFile(options.orderPath, locatedPath);
+      if (!invPath) continue;
+      const match = items.find((item) =>
+        inventoryPathRefersToSameFile(getEffectiveInventoryPath(item), invPath)
+      );
+      if (match) return match;
+    }
   }
 
   return items[0] ?? null;
@@ -283,6 +534,29 @@ export function findBestLocationForItem(
   if (basenameMatches.length === 0) return null;
 
   const effectiveInventoryPath = getEffectiveInventoryPath(item);
+
+  const pipelineBelonging = basenameMatches.filter((loc) =>
+    pipelineLocationBelongsToItem(item, loc)
+  );
+  if (pipelineBelonging.length > 0) {
+    const pipelineInventoryMatches = pipelineBelonging.filter((loc) =>
+      inventoryPathsMatch(effectiveInventoryPath, loc.relativePath, loc.kind)
+    );
+    if (pipelineInventoryMatches.length > 0) {
+      return pickBestLocationForItem(item, pipelineInventoryMatches);
+    }
+    if (pipelineBelonging.length === 1) {
+      return pickBestLocationForItem(item, pipelineBelonging);
+    }
+  }
+
+  const inventoryMatches = basenameMatches.filter((loc) =>
+    inventoryPathsMatch(effectiveInventoryPath, loc.relativePath, loc.kind)
+  );
+  if (inventoryMatches.length > 0) {
+    return pickBestLocationForItem(item, inventoryMatches);
+  }
+
   const itemCandidates = basenameMatches.filter(
     (loc) =>
       inventoryPathsMatch(effectiveInventoryPath, loc.relativePath, loc.kind) ||
@@ -294,7 +568,36 @@ export function findBestLocationForItem(
   }
 
   if (basenameMatches.length === 1) {
+    const sole = basenameMatches[0]!;
+    if (
+      item.status === "not_started" &&
+      sole.kind !== "root" &&
+      sole.kind !== "inventory"
+    ) {
+      return null;
+    }
     return pickBestLocationForItem(item, basenameMatches);
+  }
+
+  if (item.designerName) {
+    const designerMatches = basenameMatches.filter(
+      (loc) =>
+        loc.kind === "designer" &&
+        loc.rootFolder &&
+        designerKeysMatch(item.designerName!, loc.rootFolder)
+    );
+    if (designerMatches.length === 1) {
+      return pickBestLocationForItem(item, designerMatches);
+    }
+  }
+
+  if (item.qcName) {
+    const qcMatches = basenameMatches.filter(
+      (loc) => loc.kind === "qc" && loc.rootFolder && qcKeysMatch(item.qcName!, loc.rootFolder)
+    );
+    if (qcMatches.length === 1) {
+      return pickBestLocationForItem(item, qcMatches);
+    }
   }
 
   return null;

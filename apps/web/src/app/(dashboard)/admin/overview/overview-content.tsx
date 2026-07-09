@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   Clock,
@@ -24,12 +25,6 @@ import {
 import { AdminFilterBar } from "@/components/admin/admin-filter-bar";
 import { AdminKpiCard } from "@/components/admin/admin-kpi-card";
 import { AdminChartCard } from "@/components/admin/admin-chart-card";
-import { ThroughputLineChart } from "@/components/charts/throughput-line-chart";
-import { StatusDonutChart } from "@/components/charts/status-donut-chart";
-import {
-  ClientVolumeBarChart,
-  EmployeeLeaderboardChart,
-} from "@/components/charts/employee-leaderboard-chart";
 import { formatMinutes } from "@/lib/utils";
 import type { AdminOverview } from "@/lib/admin-analytics";
 
@@ -42,6 +37,42 @@ type OverviewResponse = {
   filters: { workDate: string; shiftId: string };
   error?: string;
 };
+
+function ChartLoading() {
+  return <div className="h-[240px] rounded-md bg-muted/15 animate-pulse" aria-hidden />;
+}
+
+const ThroughputLineChart = dynamic(
+  () =>
+    import("@/components/charts/throughput-line-chart").then(
+      (mod) => mod.ThroughputLineChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const StatusDonutChart = dynamic(
+  () =>
+    import("@/components/charts/status-donut-chart").then(
+      (mod) => mod.StatusDonutChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const EmployeeLeaderboardChart = dynamic(
+  () =>
+    import("@/components/charts/employee-leaderboard-chart").then(
+      (mod) => mod.EmployeeLeaderboardChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const ClientVolumeBarChart = dynamic(
+  () =>
+    import("@/components/charts/employee-leaderboard-chart").then(
+      (mod) => mod.ClientVolumeBarChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
 
 function formatWindowLabel(start: string, end: string): string {
   const fmt = (iso: string) =>

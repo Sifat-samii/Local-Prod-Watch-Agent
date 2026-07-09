@@ -4,7 +4,7 @@ import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
-import { shiftCodeFromHour } from "@/lib/weekly-shift-roster-import";
+import { shiftCodeFromHour } from "@/lib/shift-clock";
 import { WEEKLY_SHIFT_BY_EMPLOYEE_ID } from "@/lib/weekly-shift-roster";
 
 export type TeamAssignmentEmployee = {
@@ -17,10 +17,23 @@ export type TeamAssignmentEmployee = {
   weeklyShiftStartsAt: string | null;
   weeklyShiftEndsAt: string | null;
   weeklyShiftRealtime: boolean;
+  activeFileCount: number;
 };
 
 const SHIFT_CODES = ["A", "B", "C"] as const;
 type ShiftCode = (typeof SHIFT_CODES)[number];
+
+function formatAssignmentLabel(assignmentName: string): string {
+  return assignmentName.replace(/_\d+.*$/, "").replace(/_/g, " ").trim() || assignmentName;
+}
+
+function displayAssignmentLabel(
+  assignmentName: string,
+  options: TeamAssignmentEmployee[]
+): string {
+  return options.find((employee) => employee.assignmentName === assignmentName)?.name
+    ?? formatAssignmentLabel(assignmentName);
+}
 
 function employeeShiftLabel(employee: TeamAssignmentEmployee): string {
   return employee.weeklyShiftLabel ?? WEEKLY_SHIFT_BY_EMPLOYEE_ID[employee.employeeId] ?? "";
@@ -96,14 +109,14 @@ export function TeamAssignmentPanel({
     () =>
       filterByShiftCode(designerOptions, shiftFilter)
         .filter((employee) => assignmentOptionMatches(employee, search))
-        .sort((a, b) => a.assignmentName.localeCompare(b.assignmentName)),
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [designerOptions, shiftFilter, search]
   );
   const scopedQcs = useMemo(
     () =>
       filterByShiftCode(qcOptions, shiftFilter)
         .filter((employee) => assignmentOptionMatches(employee, search))
-        .sort((a, b) => a.assignmentName.localeCompare(b.assignmentName)),
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [qcOptions, shiftFilter, search]
   );
 
@@ -158,11 +171,13 @@ export function TeamAssignmentPanel({
         <AssignedStrip
           title="Designers"
           names={designers}
+          lookupOptions={designerOptions}
           onRemove={(name) => onDesignersChange(designers.filter((x) => x !== name))}
         />
         <AssignedStrip
           title="QC"
           names={qcs}
+          lookupOptions={qcOptions}
           onRemove={(name) => onQcsChange(qcs.filter((x) => x !== name))}
         />
       </div>
@@ -176,7 +191,7 @@ export function TeamAssignmentPanel({
               type="button"
               onClick={() => handleShiftChange(code)}
               className={cn(
-                "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
+                "inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
                 shiftFilter === code
                   ? "border-primary/40 bg-primary/10 text-primary"
                   : "border-border/60 bg-background text-muted-foreground hover:text-foreground"
@@ -184,22 +199,22 @@ export function TeamAssignmentPanel({
             >
               Shift {code}
               {code === currentShiftCode && (
-                <span className="font-normal text-[10px] opacity-80">(Current shift)</span>
+                <span className="font-normal text-[11px] opacity-80">(Current shift)</span>
               )}
             </button>
           ))}
         </div>
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search name or ID…"
-            className="input-base h-8 py-1 pl-8 text-xs"
+            className="input-base h-9 py-1 pl-9 text-sm"
           />
         </div>
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {scopedDesigners.length} designers · {scopedQcs.length} QC on Shift {shiftFilter}
         </p>
       </div>
@@ -230,7 +245,7 @@ export function TeamAssignmentPanel({
 
       {/* Footer */}
       <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/5 px-3 py-2">
-        <span className="text-[11px] text-muted-foreground">
+        <span className="text-xs text-muted-foreground">
           {selectedCount === 0 ? "Select to assign" : `${selectedCount} selected`}
         </span>
         <Button type="button" size="sm" disabled={selectedCount === 0} onClick={handleAssignSelected}>
@@ -245,7 +260,7 @@ function CountBadge({ count }: { count: number }) {
   return (
     <span
       className={cn(
-        "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full border px-1.5 text-[10px] font-semibold tabular-nums leading-none",
+        "inline-flex h-5 min-w-5 items-center justify-center rounded-full border px-1.5 text-[11px] font-semibold tabular-nums leading-none",
         count > 0
           ? "border-primary/20 bg-primary/10 text-primary"
           : "border-border/80 bg-white text-foreground/55 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]"
@@ -259,28 +274,34 @@ function CountBadge({ count }: { count: number }) {
 function AssignedStrip({
   title,
   names,
+  lookupOptions,
   onRemove,
 }: {
   title: string;
   names: string[];
+  lookupOptions: TeamAssignmentEmployee[];
   onRemove: (name: string) => void;
 }) {
   return (
     <div className="min-w-0">
       <div className="mb-1 flex items-center gap-1.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <span className="text-xs font-semibold uppercase tracking-wide text-foreground">
           {title}
         </span>
         <CountBadge count={names.length} />
       </div>
       {names.length > 0 ? (
-        <div className="tap-assigned-scroll flex max-h-14 flex-wrap gap-1 overflow-y-auto">
+        <div className="tap-assigned-scroll flex max-h-16 flex-wrap gap-1 overflow-y-auto">
           {names.map((name) => (
-            <AssignmentChip key={name} name={name} onRemove={() => onRemove(name)} />
+            <AssignmentChip
+              key={name}
+              name={displayAssignmentLabel(name, lookupOptions)}
+              onRemove={() => onRemove(name)}
+            />
           ))}
         </div>
       ) : (
-        <p className="text-[10px] text-muted-foreground">None assigned</p>
+        <p className="text-xs text-muted-foreground">None assigned</p>
       )}
     </div>
   );
@@ -304,14 +325,14 @@ function PickerColumn({
   return (
     <div className="flex min-h-0 flex-col">
       <div className="flex items-center justify-between px-2.5 py-1.5">
-        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <span className="text-xs font-semibold uppercase tracking-wide text-foreground">
           {title}
         </span>
         <CountBadge count={employees.length} />
       </div>
-      <div className="tap-list-scroll min-h-[8rem] max-h-[11rem] overflow-y-auto px-1.5 pb-1.5">
+      <div className="tap-list-scroll min-h-[9rem] max-h-[12rem] overflow-y-auto px-1.5 pb-1.5">
         {employees.length === 0 ? (
-          <p className="px-1 py-4 text-center text-[11px] text-muted-foreground">{emptyMessage}</p>
+          <p className="px-1 py-4 text-center text-xs text-muted-foreground">{emptyMessage}</p>
         ) : (
           <div className="space-y-0.5">
             {employees.map((employee) => (
@@ -346,7 +367,7 @@ function EmployeePickerRow({
   return (
     <label
       className={cn(
-        "flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 transition-colors",
+        "flex cursor-pointer items-center gap-2.5 rounded-md border px-2.5 py-2 transition-colors",
         checked
           ? "border-primary/30 bg-primary/5"
           : "border-transparent hover:bg-muted/40",
@@ -355,28 +376,36 @@ function EmployeePickerRow({
     >
       <input
         type="checkbox"
-        className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-border text-primary focus:ring-primary"
+        className="h-4 w-4 shrink-0 rounded border-border text-primary focus:ring-primary"
         checked={checked}
         onChange={(e) => onToggle(employee, e.target.checked)}
       />
       <span className="min-w-0 flex-1 leading-tight">
         <span className="flex items-center gap-1.5">
-          <span className="truncate text-xs font-medium text-foreground">{employee.assignmentName}</span>
+          <span className="truncate text-sm font-medium text-foreground">{employee.name}</span>
           {alreadyAssigned && (
-            <span className="shrink-0 rounded border border-emerald-200/80 bg-emerald-50 px-1 py-px text-[9px] font-medium text-emerald-700">
+            <span className="shrink-0 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
               ✓
             </span>
           )}
           {employee.weeklyShiftRealtime && (
-            <span className="shrink-0 rounded bg-emerald-100 px-1 py-px text-[9px] font-medium text-emerald-700">
+            <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
               Live
             </span>
           )}
         </span>
-        <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
           {employee.employeeId} · {employee.designation}
           {until ? ` · until ${until}` : ""}
         </span>
+      </span>
+      <span
+        className={cn(
+          "shrink-0 text-right text-xs font-medium tabular-nums whitespace-nowrap",
+          employee.activeFileCount > 0 ? "text-primary" : "text-muted-foreground"
+        )}
+      >
+        {employee.activeFileCount} active files
       </span>
     </label>
   );
@@ -384,7 +413,7 @@ function EmployeePickerRow({
 
 function AssignmentChip({ name, onRemove }: { name: string; onRemove: () => void }) {
   return (
-    <span className="inline-flex max-w-full items-center gap-1 rounded border border-primary/15 bg-primary-muted px-1.5 py-0.5 text-[10px] font-medium text-primary">
+    <span className="inline-flex max-w-full items-center gap-1 rounded border border-primary/15 bg-primary-muted px-2 py-0.5 text-xs font-medium text-primary">
       <span className="truncate">{name}</span>
       <button
         type="button"

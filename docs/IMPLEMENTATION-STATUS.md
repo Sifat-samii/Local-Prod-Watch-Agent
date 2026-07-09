@@ -1,6 +1,6 @@
 # Implementation Status
 
-Last updated: 2026-07-06.
+Last updated: 2026-07-08.
 
 ## Stack
 
@@ -43,7 +43,11 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | QC In Progress state | Done | `_Need_QC/_CH_<Name>_<ID>_QC` entry -> `qc_in_progress`; clears `qc_revert` |
 | Need Correction state | Done | Only current `qc_in_progress` files can become `need_correction` |
 | QC Completed state | Done | `_QC_Done` full filename match; UI label **QC Completed** |
-| Final QC overlay | Done | Reconciliation sets `hasFinalQc: true` from saved `_Final Done/<main order>/<category>` path |
+| Final QC overlay | Done | Reconciliation sets `hasFinalQc: true` from saved `_Final Done/<main order>/<category>` path, only when the file sits in the correct client subfolder |
+| QC2 Final Delivery panel | Done | `/shift-incharge/qc2` and `/admin/qc2`; per-category Preview (dry run) + Arrange to Final Done; delivery folder tree; pending-arrange badge |
+| QC2 arrange engine | Done | `qc2-arrange.ts` moves `_QC_Done` files into `_Final Done` preserving client subfolders; idempotent, cross-volume safe, preflight-gated, logged to `Qc2ArrangeRun` |
+| QC2 category `final_qc` status | Done | Category `Order.status` becomes `final_qc` once every item has `hasFinalQc`; main order becomes `final_qc` when all categories are arranged |
+| QC2 delivery rename | Done | `qc2-rename.ts` renames delivered files in `_Final Done` in place; updates `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName`, keeps `baseName` so reconcile never clears Final QC; logged to `Qc2RenameLog` |
 | Ready to Upload | Done | Manual **main-order** action after all categories reach Final QC; orphan orders without `mainOrderId` can still use category-level PATCH |
 | QC progress rules | Done | Progress 0–100% based on QC Completed only; Final QC does not increase progress beyond 100% |
 | Main order progress | Done | Weighted average of category QC progress |
@@ -56,12 +60,13 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Real employees | Partial | DB-backed at runtime and importable from employee CSV; no Admin management UI yet |
 | Client/category target times | Done | Seeded from CSV; production/QC/average per category; CRUD via Clients page |
 | Clients page | Done | `/admin/clients` and `/shift-incharge/clients` — registry, category timings, linked orders |
-| Time tracking / variance | Done | Batch production + QC1 + QC2 vs client targets; `/admin/time-tracking` |
-| Shift dashboard | Done | Category-order centric; **From last shift** tab with prior-shift vs handoff scenarios; grouped KPIs |
+| Shift dashboard | Done | `/shift-incharge/shift-dashboard` and `/admin/shift-dashboard`; Orders + Employees tabs; resizable KPI cards (file status / orders / employees); roster drawer with Shift A/B/C cards and CSV upload; **From last shift** handoff view; pace labels **Active** / Slow / Idle |
+| Time tracking / variance | Done | Batch production + QC1 + QC2 vs client targets; three tabs (Order files, Production timing, QC timing); combined main-order tables when all categories selected; category header shows status + designer/QC counts; avg QC time KPI; `/admin/time-tracking` adds client rollup |
+| Dashboard shell / nav | Done | Shift Dashboard first in nav; post-login default for shift_incharge is Shift Dashboard; frosted header with backdrop blur |
 | Overtime tracking | Done | File-attributed OT after scheduled end; sessions `active` → `ended` → `approved`; hooks on need_qc/completed |
 | Overtime payroll export | Missing | Phase 3 — approved sessions CSV only |
 | Weekly shift roster | Partial | Week 28_2026 imports into `WeeklyShiftAssignment`; static helper remains as fallback |
-| Hourly performance | Done | 8 rolling 5-minute buckets comparing edit time to target/order average |
+| Realtime employee pace | Done | Shift Dashboard pace is derived from live workflow state updated by the watch agent; hourly bucket refresh is disabled |
 | Watch-agent tests | Missing | No dedicated test suite |
 | UI rendering tests | Missing | No Playwright/React tests |
 | Main order backfill | Missing | Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered |
@@ -82,7 +87,7 @@ completed
 critical_error
 ```
 
-Legacy `final_qc` may still exist on old rows; reconcile/read paths treat it as QC Completed + Final QC.
+`WorkflowItem.status` stays `completed` for delivered files; the Final QC overlay is `hasFinalQc: true`. `final_qc` is an active status at the **category `Order`** and **`MainOrder`** level (set by QC2 arrangement), not a `WorkflowItem` status. Legacy `final_qc` on old `WorkflowItem` rows is still read as QC Completed + Final QC.
 
 Secondary/flag-like values shown in UI include:
 
@@ -108,9 +113,11 @@ ready_to_upload
 ## Data Notes
 
 - `MainOrder` groups category orders from one main client folder; `Order.mainOrderId` and `Order.orderCategoryName` link categories.
-- `WorkflowItem.hasFinalQc`, `finalQcAt`, and `finalQcFileName` track the Final QC overlay without replacing `status: completed`.
-- `Order.finalDonePath` stores the per-category `_Final Done/<main order>/<category>` path used during reconciliation.
-- `MainOrder.finalDoneRootPath` stores the shared `_Final Done` root entered at registration.
+- `WorkflowItem.hasFinalQc`, `finalQcAt`, `finalQcFileName`, and `finalQcRelativePath` track the Final QC overlay (delivered file name + path in `_Final Done`) without replacing `status: completed`. `deliveryFileName` mirrors the current delivery file name after a QC2 rename.
+- `Order.finalDonePath` stores the per-category `_Final Done/<main order>/<category>` path used during reconciliation and QC2 arrangement.
+- `Order.finalQcArrangedAt` / `finalQcArrangedById` record when a category's QC2 arrangement ran; `Order.deliveryFolderMapJson` snapshots the category's delivery subfolder prefixes at registration.
+- `MainOrder.finalDoneRootPath` stores the shared `_Final Done` root entered at registration; `MainOrder.deliveryTreeJson` / `deliveryTreeCapturedAt` snapshot the client's original main-folder tree at registration.
+- `Qc2ArrangeRun` logs each arrange execution (moved/skipped/failed counts + JSON detail); `Qc2RenameLog` logs each delivery rename (from/to path + file name).
 - Ready to Upload approval is stored on `MainOrder.readyToUploadAt` / `readyToUploadById` for main orders.
 - `inProgressAt` is set when a file enters a designer folder and work begins.
 - `inQcAt` remains as a legacy/internal timestamp; active QC status uses `qcInProgressAt`.
@@ -121,6 +128,11 @@ ready_to_upload
 - There is still no Prisma migration baseline; current schema changes have been applied with `db push`.
 
 ## Refactor Review
+
+Recent refactors:
+
+- Post-login route targets centralized in `apps/web/src/lib/dashboard-routes.ts`.
+- Removed unused `action-btn-stat` CSS and dead `PathWithCopy.inline` prop.
 
 Current refactor opportunities:
 
@@ -138,4 +150,4 @@ pnpm lint
 pnpm build
 ```
 
-Current test count: 109 tests across core, security, and workflow integration suites.
+Current test count: 189 tests across core, security, workflow integration, API idempotency, and QC2 (delivery/arrange/rename) suites.

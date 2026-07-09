@@ -164,7 +164,7 @@ export function PriorityToggle({
       onClick={() => onChange(!checked)}
       className={cn(
         "inline-flex items-center rounded-lg border font-medium transition-colors",
-        compact ? "gap-2 px-2 py-1 text-xs" : "gap-3 px-3 py-2 text-sm",
+        compact ? "h-9 gap-2 px-2.5 text-xs" : "gap-3 px-3 py-2 text-sm",
         checked
           ? "border-warning/40 bg-warning-muted text-warning"
           : "border-border/60 bg-card text-muted-foreground hover:border-border hover:text-foreground",

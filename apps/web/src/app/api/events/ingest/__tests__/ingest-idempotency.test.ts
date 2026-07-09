@@ -35,7 +35,7 @@ describe("ingest idempotency", () => {
     const eventId = `dup-${Date.now()}`;
     createdEventIds.push(eventId);
     await prisma.processedAgentEvent.create({
-      data: { eventId, eventType: "file_created", orderId: "nonexistent-order" },
+      data: { eventId, eventType: "file_created", orderId: null },
     });
 
     const res = await POST(

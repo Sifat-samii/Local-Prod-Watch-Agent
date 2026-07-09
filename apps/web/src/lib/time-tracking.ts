@@ -8,6 +8,7 @@ export type TimeTrackingItemInput = {
   qcName: string | null;
   editDurationSeconds: number | null;
   qcDurationSeconds: number | null;
+  qcInProgressAt?: Date | null;
   needQcAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
@@ -62,6 +63,9 @@ export type CategoryTimeReport = {
   folderName: string;
   imageCategory: string | null;
   totalImageCount: number;
+  status: string;
+  assignedDesigners: string[];
+  assignedQcCount: number;
   target: ClientTargetMinutes | null;
   qc2MinutesPerFile: number | null;
   qc2WindowStart: string | null;
@@ -74,6 +78,7 @@ export type CategoryTimeReport = {
     filesWithTotal: number;
     averageActualMinutes: number | null;
     averageProductionMinutes: number | null;
+    averageQcMinutes: number | null;
     averageTargetMinutes: number | null;
     averageGapMinutes: number | null;
     slowFileCount: number;
@@ -102,12 +107,35 @@ export function qc1BatchKey(qcName: string | null, completedAt: Date | null): st
   return `${qcName.trim()}::${completedAt.toISOString()}`;
 }
 
+export function resolveEffectiveQc1DurationSeconds(
+  item: Pick<TimeTrackingItemInput, "qcDurationSeconds" | "qcInProgressAt" | "completedAt">
+): number | null {
+  if (item.qcDurationSeconds != null) return item.qcDurationSeconds;
+  if (!item.qcInProgressAt || !item.completedAt) return null;
+  return Math.max(
+    0,
+    Math.floor((item.completedAt.getTime() - item.qcInProgressAt.getTime()) / 1000)
+  );
+}
+
 function secondsToMinutes(seconds: number): number {
   return seconds / 60;
 }
 
 function roundMinutes(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function averageQcStageMinutes(files: FileTimeBreakdown[]): number | null {
+  const filesWithQc = files.filter((file) => file.allocatedQc1Minutes != null);
+  if (filesWithQc.length === 0) return null;
+
+  return roundMinutes(
+    filesWithQc.reduce(
+      (sum, file) => sum + (file.allocatedQc1Minutes ?? 0) + (file.allocatedQc2Minutes ?? 0),
+      0
+    ) / filesWithQc.length
+  );
 }
 
 function averageSeconds(durations: number[]): number {
@@ -256,6 +284,9 @@ export function buildCategoryTimeReport(input: {
   folderName: string;
   imageCategory: string | null;
   totalImageCount: number;
+  status?: string;
+  assignedDesigners?: string[];
+  assignedQcCount?: number;
   target: ClientTargetMinutes | null;
   items: TimeTrackingItemInput[];
   qc2MinutesPerFile: number | null;
@@ -271,7 +302,7 @@ export function buildCategoryTimeReport(input: {
   const qc1Batches = computeBatchAverageMinutes(
     input.items,
     (item) => qc1BatchKey(item.qcName, item.completedAt),
-    (item) => item.qcDurationSeconds
+    resolveEffectiveQc1DurationSeconds
   );
 
   const files: FileTimeBreakdown[] = input.items.map((item) => {
@@ -279,11 +310,14 @@ export function buildCategoryTimeReport(input: {
     const qcKey = qc1BatchKey(item.qcName, item.completedAt);
     const prodBatch = prodKey ? productionBatches.get(prodKey) : undefined;
     const qcBatch = qcKey ? qc1Batches.get(qcKey) : undefined;
+    const effectiveQc1DurationSeconds = resolveEffectiveQc1DurationSeconds(item);
 
     const rawProductionMinutes =
       item.editDurationSeconds != null ? roundMinutes(secondsToMinutes(item.editDurationSeconds)) : null;
     const rawQc1Minutes =
-      item.qcDurationSeconds != null ? roundMinutes(secondsToMinutes(item.qcDurationSeconds)) : null;
+      effectiveQc1DurationSeconds != null
+        ? roundMinutes(secondsToMinutes(effectiveQc1DurationSeconds))
+        : null;
 
     const allocatedProductionMinutes = prodBatch?.averageMinutes ?? rawProductionMinutes;
     const allocatedQc1Minutes = qcBatch?.averageMinutes ?? rawQc1Minutes;
@@ -358,6 +392,7 @@ export function buildCategoryTimeReport(input: {
             filesWithProduction.length
         )
       : null;
+  const averageQcMinutes = averageQcStageMinutes(files);
   const averageTargetMinutes = input.target?.targetMinutesPerImage ?? null;
   const averageGapMinutes =
     averageActualMinutes != null && averageTargetMinutes != null
@@ -369,6 +404,9 @@ export function buildCategoryTimeReport(input: {
     folderName: input.folderName,
     imageCategory: input.imageCategory,
     totalImageCount: input.totalImageCount,
+    status: input.status ?? "not_started",
+    assignedDesigners: input.assignedDesigners ?? [],
+    assignedQcCount: input.assignedQcCount ?? 0,
     target: input.target,
     qc2MinutesPerFile: input.qc2MinutesPerFile,
     qc2WindowStart: input.qc2WindowStart?.toISOString() ?? null,
@@ -389,6 +427,7 @@ export function buildCategoryTimeReport(input: {
       filesWithTotal: filesWithTotal.length,
       averageActualMinutes,
       averageProductionMinutes,
+      averageQcMinutes,
       averageTargetMinutes,
       averageGapMinutes,
       slowFileCount: files.filter((file) => (file.gapTotalMinutes ?? 0) > 0.01).length,
@@ -407,6 +446,9 @@ export function buildMainOrderTimeReport(input: {
     imageCategory: string | null;
     totalImageCount: number;
     avgEditMinutes: number;
+    status?: string;
+    assignedDesigners?: string[];
+    assignedQcCount?: number;
     target: ClientTargetMinutes | null;
     items: TimeTrackingItemInput[];
   }>;
@@ -429,6 +471,9 @@ export function buildMainOrderTimeReport(input: {
       folderName: category.folderName,
       imageCategory: category.imageCategory,
       totalImageCount: category.totalImageCount,
+      status: category.status,
+      assignedDesigners: category.assignedDesigners,
+      assignedQcCount: category.assignedQcCount,
       target: category.target,
       items: category.items,
       qc2MinutesPerFile: qc2.minutesPerFile,
@@ -467,6 +512,7 @@ export function buildMainOrderTimeReport(input: {
                 filesWithProduction.length
             )
           : null,
+      averageQcMinutes: averageQcStageMinutes(allFiles),
       averageTargetMinutes:
         categories.find((category) => category.target)?.target?.targetMinutesPerImage ?? null,
       averageGapMinutes: null,

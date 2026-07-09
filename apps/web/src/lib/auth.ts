@@ -3,13 +3,18 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { prisma } from "./db";
 import type { UserRole, SessionUser } from "./session-types";
-import { employeeIdFromAssignmentLabel, getLoginRoleForDesignation } from "./employee-directory";
+import {
+  employeeIdFromAssignmentLabel,
+  findSeedEmployeeById,
+  getLoginRoleForDesignation,
+} from "./employee-directory";
 
 export type { SessionUser };
 
 const SESSION_COOKIE = "pt_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
 const SESSION_MAX_AGE_MS = SESSION_MAX_AGE * 1000;
+const SEEDED_LOGIN_PASSWORD = "password";
 
 type SessionPayload = SessionUser & {
   exp: number;
@@ -86,7 +91,9 @@ export async function loginUserByEmployeeId(employeeId: string, password: string
   const normalizedEmployeeId = employeeId.trim();
   if (!normalizedEmployeeId) return null;
 
-  const employee = await prisma.employee.findUnique({ where: { employeeId: normalizedEmployeeId } });
+  const dbEmployee = await prisma.employee.findUnique({ where: { employeeId: normalizedEmployeeId } });
+  const seedEmployee = findSeedEmployeeById(normalizedEmployeeId);
+  const employee = dbEmployee ?? seedEmployee;
   if (!employee) return null;
 
   const role = getLoginRoleForDesignation(employee.designation);
@@ -101,10 +108,44 @@ export async function loginUserByEmployeeId(employeeId: string, password: string
         (users) =>
           users.find((candidate) => employeeIdFromAssignmentLabel(candidate.username) === normalizedEmployeeId) ?? null
       ));
-  if (!user || user.role !== role) return null;
+  if (!user) {
+    if (dbEmployee || !seedEmployee || password !== SEEDED_LOGIN_PASSWORD) return null;
+
+    await prisma.employee.upsert({
+      where: { employeeId: seedEmployee.employeeId },
+      create: seedEmployee,
+      update: {
+        name: seedEmployee.name,
+        designation: seedEmployee.designation,
+      },
+    });
+
+    const createdUser = await prisma.user.create({
+      data: {
+        username: expectedUsername,
+        passwordHash: await bcrypt.hash(SEEDED_LOGIN_PASSWORD, 10),
+        role,
+      },
+    });
+
+    return { id: createdUser.id, username: createdUser.username, role: createdUser.role as UserRole };
+  }
+
+  if (user.role !== role) return null;
 
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) return null;
+
+  if (!dbEmployee && seedEmployee) {
+    await prisma.employee.upsert({
+      where: { employeeId: seedEmployee.employeeId },
+      create: seedEmployee,
+      update: {
+        name: seedEmployee.name,
+        designation: seedEmployee.designation,
+      },
+    });
+  }
 
   return { id: user.id, username: user.username, role: user.role as UserRole };
 }

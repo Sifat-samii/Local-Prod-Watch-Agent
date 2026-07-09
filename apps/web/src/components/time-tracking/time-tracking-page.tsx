@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, Clock, Layers, Search } from "lucide-react";
+import { ChevronRight, ClipboardCheck, Clock, FileStack, Layers, Search, Timer } from "lucide-react";
 import {
   Card,
   CardHeader,
@@ -11,6 +11,7 @@ import {
   LoadingState,
   PageHeader,
   StatusBadge,
+  useRealtime,
 } from "@/components/ui";
 import { cn, formatMinutes } from "@/lib/utils";
 
@@ -61,6 +62,9 @@ interface CategoryReport {
   orderId: string;
   folderName: string;
   imageCategory: string | null;
+  status: string;
+  assignedDesigners: string[];
+  assignedQcCount: number;
   target: {
     productionMinutesPerImage: number;
     qcMinutesPerImage: number;
@@ -73,6 +77,7 @@ interface CategoryReport {
   summary: {
     averageActualMinutes: number | null;
     averageProductionMinutes: number | null;
+    averageQcMinutes: number | null;
     averageTargetMinutes: number | null;
     averageGapMinutes: number | null;
     slowFileCount: number;
@@ -89,6 +94,18 @@ interface MainOrderReport {
   categories: CategoryReport[];
   summary: CategoryReport["summary"];
 }
+
+type DetailTab = "order_files" | "production_timing" | "qc_timing";
+
+const DETAIL_TABS: Array<{
+  id: DetailTab;
+  label: string;
+  icon: typeof FileStack;
+}> = [
+  { id: "order_files", label: "Order files", icon: FileStack },
+  { id: "production_timing", label: "Production timing", icon: Timer },
+  { id: "qc_timing", label: "QC timing", icon: ClipboardCheck },
+];
 
 function StatCard({ label, value, sub, accent }: { label: string; value: string; sub?: string; accent?: "danger" | "success" }) {
   return (
@@ -113,14 +130,34 @@ function gapLabel(minutes: number | null) {
   return `${sign}${minutes.toFixed(2)} min`;
 }
 
-function BatchTable({ title, batches }: { title: string; batches: BatchSummary[] }) {
+type FileTimeRow = FileTimeBreakdown & { categoryLabel?: string };
+
+function combineCategoryFiles(categories: CategoryReport[]): FileTimeRow[] {
+  return categories.flatMap((category) =>
+    category.files.map((file) => ({
+      ...file,
+      categoryLabel: category.imageCategory ?? category.folderName,
+    }))
+  );
+}
+
+function combineCategoryBatches(
+  categories: CategoryReport[],
+  pick: (category: CategoryReport) => BatchSummary[]
+): BatchSummary[] {
+  return categories
+    .flatMap((category) => pick(category))
+    .sort((a, b) => (b.gapMinutes ?? -Infinity) - (a.gapMinutes ?? -Infinity));
+}
+
+function BatchTable({ title, batches }: { title?: string; batches: BatchSummary[] }) {
   if (batches.length === 0) return null;
   return (
     <div>
-      <h4 className="text-sm font-semibold text-foreground mb-2">{title}</h4>
-      <div className="overflow-x-auto rounded-lg border border-border/60">
+      {title ? <h4 className="text-sm font-semibold text-foreground mb-2">{title}</h4> : null}
+      <div className="overflow-auto max-h-[13rem] rounded-lg border border-border/60">
         <table className="table-base text-xs">
-          <thead>
+          <thead className="sticky top-0 z-10 bg-card shadow-[0_1px_0_0_var(--border)]">
             <tr>
               <th>Assignee</th>
               <th>Batch</th>
@@ -151,6 +188,283 @@ function BatchTable({ title, batches }: { title: string; batches: BatchSummary[]
       </div>
     </div>
   );
+}
+
+function CategorySectionHeader({ category }: { category: CategoryReport }) {
+  const fileCount = category.files.length;
+  const targetLine = category.target
+    ? ` · Target ${formatMinutes(category.target.targetMinutesPerImage)} (prod ${formatMinutes(category.target.productionMinutesPerImage)} + QC ${formatMinutes(category.target.qcMinutesPerImage)})`
+    : "";
+
+  return (
+    <div>
+      <h3 className="text-sm font-semibold text-foreground">{category.folderName}</h3>
+      <p className="text-xs text-muted-foreground mt-1">
+        Category: {category.imageCategory ?? "—"}
+        {targetLine}
+        {` · ${fileCount} file${fileCount === 1 ? "" : "s"}`}
+      </p>
+    </div>
+  );
+}
+
+function OrderMetaRow({
+  status,
+  designerCount,
+  qcCount,
+}: {
+  status: string;
+  designerCount: number;
+  qcCount: number;
+}) {
+  return (
+    <div className="mt-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+        <span className="tabular-nums">Designers: {designerCount}</span>
+        <span className="tabular-nums">QC: {qcCount}</span>
+      </div>
+      <StatusBadge status={status} />
+    </div>
+  );
+}
+
+function CategoryOrderMeta({ category }: { category: CategoryReport }) {
+  return (
+    <OrderMetaRow
+      status={category.status}
+      designerCount={category.assignedDesigners.length}
+      qcCount={category.assignedQcCount}
+    />
+  );
+}
+
+function MainOrderMeta({
+  status,
+  categories,
+}: {
+  status: string;
+  categories: CategoryReport[];
+}) {
+  const designerCount = new Set(categories.flatMap((category) => category.assignedDesigners)).size;
+  const qcCount = categories.reduce((sum, category) => sum + category.assignedQcCount, 0);
+
+  return <OrderMetaRow status={status} designerCount={designerCount} qcCount={qcCount} />;
+}
+
+function FileTimeTable({
+  files,
+  showCategory = false,
+}: {
+  files: FileTimeRow[];
+  showCategory?: boolean;
+}) {
+  if (files.length === 0) {
+    return <EmptyState message="No file timing data for this selection." />;
+  }
+
+  return (
+    <div className="overflow-auto max-h-[28rem] rounded-lg border border-border/60">
+      <table className="table-base text-xs">
+        <thead className="sticky top-0 bg-card z-10 shadow-[0_1px_0_0_var(--border)]">
+          <tr>
+            {showCategory ? <th>Category</th> : null}
+            <th>File</th>
+            <th>Designer</th>
+            <th>Prod</th>
+            <th>QC1</th>
+            <th>QC2</th>
+            <th>Total</th>
+            <th>Target</th>
+            <th>Gap</th>
+          </tr>
+        </thead>
+        <tbody>
+          {files.map((file) => (
+            <tr key={file.workflowItemId}>
+              {showCategory ? (
+                <td className="max-w-[120px] truncate" title={file.categoryLabel}>
+                  {file.categoryLabel ?? "—"}
+                </td>
+              ) : null}
+              <td className="font-mono max-w-[220px] truncate" title={file.rawFileName}>
+                {file.rawFileName}
+              </td>
+              <td className="max-w-[140px] truncate">{file.designerName ?? "—"}</td>
+              <td className="tabular-nums">
+                {file.allocatedProductionMinutes != null
+                  ? `${formatMinutes(file.allocatedProductionMinutes)}${file.productionBatchSize > 1 ? ` (×${file.productionBatchSize})` : ""}`
+                  : "—"}
+              </td>
+              <td className="tabular-nums">
+                {file.allocatedQc1Minutes != null
+                  ? `${formatMinutes(file.allocatedQc1Minutes)}${file.qc1BatchSize > 1 ? ` (×${file.qc1BatchSize})` : ""}`
+                  : "—"}
+              </td>
+              <td className="tabular-nums">
+                {file.allocatedQc2Minutes != null ? formatMinutes(file.allocatedQc2Minutes) : "—"}
+              </td>
+              <td className="tabular-nums font-medium">
+                {file.totalActualMinutes != null ? formatMinutes(file.totalActualMinutes) : "—"}
+              </td>
+              <td className="tabular-nums">
+                {file.targetTotalMinutes != null ? formatMinutes(file.targetTotalMinutes) : "—"}
+              </td>
+              <td
+                className={cn(
+                  "tabular-nums font-medium",
+                  (file.gapTotalMinutes ?? 0) > 0.01
+                    ? "text-danger"
+                    : (file.gapTotalMinutes ?? 0) < -0.01
+                      ? "text-success"
+                      : ""
+                )}
+              >
+                {gapLabel(file.gapTotalMinutes)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DetailTabBar({
+  activeTab,
+  onTabChange,
+}: {
+  activeTab: DetailTab;
+  onTabChange: (tab: DetailTab) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2 border-b border-border/50 pb-3">
+      {DETAIL_TABS.map(({ id, label, icon: Icon }) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => onTabChange(id)}
+          className={cn(
+            "inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors",
+            activeTab === id
+              ? "bg-primary-muted text-primary border-primary/30"
+              : "border-border/60 text-muted-foreground hover:text-foreground hover:bg-card"
+          )}
+        >
+          <Icon className="w-4 h-4 shrink-0" />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CombinedCategoryDetail({
+  categories,
+  detailTab,
+}: {
+  categories: CategoryReport[];
+  detailTab: DetailTab;
+}) {
+  const fileCount = categories.reduce((sum, category) => sum + category.files.length, 0);
+  const productionBatches = combineCategoryBatches(categories, (category) => category.productionBatches);
+  const qcBatches = combineCategoryBatches(categories, (category) => category.qc1Batches);
+
+  return (
+    <div className="space-y-4 border-t border-border/50 pt-4">
+      <p className="text-xs text-muted-foreground">
+        Combined across {categories.length} category orders · {fileCount} files
+      </p>
+
+      {detailTab === "order_files" ? (
+        <FileTimeTable files={combineCategoryFiles(categories)} showCategory />
+      ) : null}
+
+      {detailTab === "production_timing" ? (
+        productionBatches.length === 0 ? (
+          <EmptyState message="No production batch timing for this main order." />
+        ) : (
+          <BatchTable batches={productionBatches} />
+        )
+      ) : null}
+
+      {detailTab === "qc_timing" ? (
+        qcBatches.length === 0 ? (
+          <EmptyState message="No QC batch timing for this main order." />
+        ) : (
+          <BatchTable batches={qcBatches} />
+        )
+      ) : null}
+    </div>
+  );
+}
+
+function CategoryOrderFilesPanel({ category }: { category: CategoryReport }) {
+  return (
+    <div className="space-y-4 border-t border-border/50 pt-4">
+      <CategorySectionHeader category={category} />
+      <FileTimeTable files={category.files} />
+    </div>
+  );
+}
+
+function CategoryProductionTimingPanel({ category }: { category: CategoryReport }) {
+  const productionTarget = category.target?.productionMinutesPerImage ?? null;
+
+  return (
+    <div className="space-y-4 border-t border-border/50 pt-4">
+      <CategorySectionHeader category={category} />
+      {productionTarget != null ? (
+        <p className="text-xs text-muted-foreground">
+          Production target: {formatMinutes(productionTarget)} per file
+        </p>
+      ) : null}
+      {category.productionBatches.length === 0 ? (
+        <EmptyState message="No production batch timing for this category." />
+      ) : (
+        <BatchTable batches={category.productionBatches} />
+      )}
+    </div>
+  );
+}
+
+function CategoryQcTimingPanel({ category }: { category: CategoryReport }) {
+  const qcTarget = category.target?.qcMinutesPerImage ?? null;
+
+  return (
+    <div className="space-y-4 border-t border-border/50 pt-4">
+      <CategorySectionHeader category={category} />
+      {qcTarget != null || category.qc2MinutesPerFile != null ? (
+        <p className="text-xs text-muted-foreground">
+          {qcTarget != null ? `QC1 target: ${formatMinutes(qcTarget)} per file` : null}
+          {qcTarget != null && category.qc2MinutesPerFile != null ? " · " : null}
+          {category.qc2MinutesPerFile != null
+            ? `QC2 target: ${formatMinutes(category.qc2MinutesPerFile)} per file`
+            : null}
+        </p>
+      ) : null}
+      {category.qc1Batches.length === 0 ? (
+        <EmptyState message="No QC batch timing for this category." />
+      ) : (
+        <BatchTable batches={category.qc1Batches} />
+      )}
+    </div>
+  );
+}
+
+function CategoryDetail({
+  category,
+  detailTab,
+}: {
+  category: CategoryReport;
+  detailTab: DetailTab;
+}) {
+  if (detailTab === "production_timing") {
+    return <CategoryProductionTimingPanel category={category} />;
+  }
+  if (detailTab === "qc_timing") {
+    return <CategoryQcTimingPanel category={category} />;
+  }
+  return <CategoryOrderFilesPanel category={category} />;
 }
 
 function FilterButton({
@@ -184,83 +498,6 @@ function FilterButton({
   );
 }
 
-function CategoryDetail({ category }: { category: CategoryReport }) {
-  return (
-    <div className="space-y-4 border-t border-border/50 pt-4">
-      <div>
-        <h3 className="text-sm font-semibold text-foreground">{category.folderName}</h3>
-        <p className="text-xs text-muted-foreground mt-1">
-          Category: {category.imageCategory ?? "—"}
-          {category.target
-            ? ` · Target ${formatMinutes(category.target.targetMinutesPerImage)} (prod ${formatMinutes(category.target.productionMinutesPerImage)} + QC ${formatMinutes(category.target.qcMinutesPerImage)})`
-            : ""}
-        </p>
-      </div>
-
-      <BatchTable title="Production batches" batches={category.productionBatches} />
-      <BatchTable title="QC1 batches" batches={category.qc1Batches} />
-
-      <div className="overflow-x-auto max-h-80 rounded-lg border border-border/60">
-        <table className="table-base text-xs">
-          <thead className="sticky top-0 bg-card z-10">
-            <tr>
-              <th>File</th>
-              <th>Designer</th>
-              <th>Prod</th>
-              <th>QC1</th>
-              <th>QC2</th>
-              <th>Total</th>
-              <th>Target</th>
-              <th>Gap</th>
-            </tr>
-          </thead>
-          <tbody>
-            {category.files.map((file) => (
-              <tr key={file.workflowItemId}>
-                <td className="font-mono max-w-[140px] truncate" title={file.rawFileName}>
-                  {file.rawFileName}
-                </td>
-                <td className="max-w-[100px] truncate">{file.designerName ?? "—"}</td>
-                <td className="tabular-nums">
-                  {file.allocatedProductionMinutes != null
-                    ? `${formatMinutes(file.allocatedProductionMinutes)}${file.productionBatchSize > 1 ? ` (×${file.productionBatchSize})` : ""}`
-                    : "—"}
-                </td>
-                <td className="tabular-nums">
-                  {file.allocatedQc1Minutes != null
-                    ? `${formatMinutes(file.allocatedQc1Minutes)}${file.qc1BatchSize > 1 ? ` (×${file.qc1BatchSize})` : ""}`
-                    : "—"}
-                </td>
-                <td className="tabular-nums">
-                  {file.allocatedQc2Minutes != null ? formatMinutes(file.allocatedQc2Minutes) : "—"}
-                </td>
-                <td className="tabular-nums font-medium">
-                  {file.totalActualMinutes != null ? formatMinutes(file.totalActualMinutes) : "—"}
-                </td>
-                <td className="tabular-nums">
-                  {file.targetTotalMinutes != null ? formatMinutes(file.targetTotalMinutes) : "—"}
-                </td>
-                <td
-                  className={cn(
-                    "tabular-nums font-medium",
-                    (file.gapTotalMinutes ?? 0) > 0.01
-                      ? "text-danger"
-                      : (file.gapTotalMinutes ?? 0) < -0.01
-                        ? "text-success"
-                        : ""
-                  )}
-                >
-                  {gapLabel(file.gapTotalMinutes)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
 export function TimeTrackingPage({ showClientRollup = false }: { showClientRollup?: boolean }) {
   const [mainOrders, setMainOrders] = useState<MainOrderOption[]>([]);
   const [clientRollup, setClientRollup] = useState<
@@ -269,12 +506,13 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
   const [search, setSearch] = useState("");
   const [selectedMainOrderId, setSelectedMainOrderId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTab>("order_files");
   const [report, setReport] = useState<MainOrderReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [reportLoading, setReportLoading] = useState(false);
 
-  const loadMainOrders = useCallback(async () => {
-    setLoading(true);
+  const loadMainOrders = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     const requests = [fetch("/api/analytics/time-tracking?list=mainOrders")];
     if (showClientRollup) {
       requests.push(fetch("/api/analytics/time-tracking?rollup=clients"));
@@ -286,7 +524,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
       const rollupData = await rollupRes.json();
       setClientRollup(rollupData.clients ?? []);
     }
-    setLoading(false);
+    if (!silent) setLoading(false);
   }, [showClientRollup]);
 
   const loadReport = useCallback(async (mainOrderId: string, silent = false) => {
@@ -305,6 +543,13 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
     if (selectedMainOrderId) void loadReport(selectedMainOrderId);
     else setReport(null);
   }, [selectedMainOrderId, loadReport]);
+
+  const refreshLive = useCallback(async () => {
+    await loadMainOrders(true);
+    if (selectedMainOrderId) await loadReport(selectedMainOrderId, true);
+  }, [loadMainOrders, loadReport, selectedMainOrderId]);
+
+  useRealtime(refreshLive);
 
   const filteredMainOrders = mainOrders.filter((order) => {
     const q = search.trim().toLowerCase();
@@ -349,6 +594,13 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
   function selectMainOrder(mainOrderId: string) {
     setSelectedMainOrderId(mainOrderId);
     setSelectedOrderId(null);
+    setDetailTab("order_files");
+  }
+
+  function selectCategoryOrder(mainOrderId: string, categoryOrderId: string) {
+    setSelectedMainOrderId(mainOrderId);
+    setSelectedOrderId(categoryOrderId);
+    setDetailTab("order_files");
   }
 
   return (
@@ -402,8 +654,8 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
         </Card>
       ) : null}
 
-      <div className="grid w-full min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(280px,0.9fr)_minmax(0,1.1fr)]">
-        <Card className="min-w-0 flex flex-col gap-4">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(220px,0.48fr)_minmax(0,1.52fr)]">
+        <Card className="min-w-0 flex flex-col gap-3 p-4">
           <CardHeader className="!mb-0">
             <CardTitle>Filters</CardTitle>
           </CardHeader>
@@ -429,7 +681,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                   <Layers className="w-3.5 h-3.5" />
                   Main orders
                 </div>
-                <div className="max-h-[220px] overflow-y-auto space-y-2 pr-1">
+                <div className="max-h-[200px] overflow-y-auto space-y-2 pr-1">
                   {filteredMainOrders.map((order) => {
                     const isSelected = selectedMainOrderId === order.id;
                     return (
@@ -465,10 +717,13 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                   ) : categoryOptions.length === 0 ? (
                     <EmptyState message="No category orders in this main order." />
                   ) : (
-                    <div className="max-h-[260px] overflow-y-auto space-y-2 pr-1">
+                    <div className="max-h-[240px] overflow-y-auto space-y-2 pr-1">
                       <FilterButton
                         active={!selectedOrderId}
-                        onClick={() => setSelectedOrderId(null)}
+                        onClick={() => {
+                          setSelectedOrderId(null);
+                          setDetailTab("order_files");
+                        }}
                         title="All category orders"
                         subtitle={`${categoryOptions.length} orders · main order summary`}
                         indent
@@ -479,10 +734,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                           <FilterButton
                             key={category.id}
                             active={selectedOrderId === category.id}
-                            onClick={() => {
-                              setSelectedMainOrderId(selectedMainOrder.id);
-                              setSelectedOrderId(category.id);
-                            }}
+                            onClick={() => selectCategoryOrder(selectedMainOrder.id, category.id)}
                             title={label}
                             subtitle={category.imageCategory ?? category.folderName}
                             indent
@@ -497,7 +749,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
           )}
         </Card>
 
-        <Card className="min-w-0">
+        <Card className="min-w-0 p-4 sm:p-5">
           {!selectedMainOrderId ? (
             <EmptyState message="Select a main order to view production and QC timing variance." />
           ) : reportLoading && !report ? (
@@ -508,24 +760,14 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
             <div className="space-y-5">
               <CardHeader className="!mb-0">
                 <CardTitle>{displayTitle}</CardTitle>
-                <p className="text-xs text-muted-foreground mt-1">
-                  {selectedOrderId ? (
-                    <>
-                      Category order · {visibleCategories[0]?.imageCategory ?? "—"}
-                      {visibleCategories[0]?.files.length != null && ` · ${visibleCategories[0].files.length} files`}
-                    </>
-                  ) : (
-                    <>
-                      {report.clientName ?? "No client"} · {report.totalImageCount} images
-                      {report.readyToUploadAt
-                        ? ` · Ready to upload ${new Date(report.readyToUploadAt).toLocaleString()}`
-                        : " · Final QC pending Ready to Upload"}
-                    </>
-                  )}
-                </p>
+                {selectedOrderId && visibleCategories[0] ? (
+                  <CategoryOrderMeta category={visibleCategories[0]} />
+                ) : selectedMainOrder ? (
+                  <MainOrderMeta status={selectedMainOrder.status} categories={report.categories} />
+                ) : null}
               </CardHeader>
 
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
                 <StatCard
                   label="Avg edit time"
                   sub="Designer through Final QC"
@@ -563,14 +805,27 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                       : "—"
                   }
                 />
+                <StatCard
+                  label="Avg QC time"
+                  sub="QC1 through Final QC"
+                  value={
+                    displaySummary.averageQcMinutes != null
+                      ? formatMinutes(displaySummary.averageQcMinutes)
+                      : "—"
+                  }
+                />
               </div>
+
+              <DetailTabBar activeTab={detailTab} onTabChange={setDetailTab} />
 
               {visibleCategories.length === 0 ? (
                 <EmptyState message="No category data for this filter." />
-              ) : (
+              ) : selectedOrderId ? (
                 visibleCategories.map((category) => (
-                  <CategoryDetail key={category.orderId} category={category} />
+                  <CategoryDetail key={category.orderId} category={category} detailTab={detailTab} />
                 ))
+              ) : (
+                <CombinedCategoryDetail categories={visibleCategories} detailTab={detailTab} />
               )}
             </div>
           )}

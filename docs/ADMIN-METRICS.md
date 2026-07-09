@@ -73,7 +73,7 @@ Derived from `evaluateEditingPaceStatus` in `performance.ts`:
 | `idle` | No active files |
 | `active` | On pace vs target |
 | `slow` | Behind target pace |
-| `pro_active` | Ahead of target pace |
+| `pro_active` | Ahead of target pace (UI label: **Active** when shown on Shift Dashboard) |
 
 ## API contracts
 

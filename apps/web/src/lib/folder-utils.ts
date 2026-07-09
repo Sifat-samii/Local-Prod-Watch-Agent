@@ -146,6 +146,16 @@ export function isPipelineRootFolder(folderName: string): boolean {
   return classifyRootFolder(folderName) !== "unknown";
 }
 
+export function shouldIncludeInClientDeliveryTree(folderName: string): boolean {
+  const key = normalizeFolderKey(folderName);
+  return !CONTENT_IGNORE_FOLDER_NAMES.has(key) && !isPipelineRootFolder(folderName);
+}
+
+export function isClientInventoryRelativePath(relativePath: string): boolean {
+  const parts = relativePath.split(/[/\\]/).filter(Boolean);
+  return parts.length > 0 && parts.every(shouldIncludeInClientDeliveryTree);
+}
+
 export function isValidAssignmentFormat(name: string): boolean {
   return !!parseDesignerFolder(name);
 }

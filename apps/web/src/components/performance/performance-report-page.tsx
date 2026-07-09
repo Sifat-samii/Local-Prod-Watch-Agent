@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
 import {
   AlertTriangle,
   BarChart3,
@@ -23,11 +24,22 @@ import {
 import { AdminFilterBar } from "@/components/admin/admin-filter-bar";
 import { AdminChartCard } from "@/components/admin/admin-chart-card";
 import { AdminExportButton } from "@/components/admin/admin-export-button";
-import { ThroughputLineChart } from "@/components/charts/throughput-line-chart";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 import { cn, formatDuration, formatMinutes } from "@/lib/utils";
 
 type ReportTab = "overview" | "employees" | "issues";
+
+function ChartLoading() {
+  return <div className="h-[240px] rounded-md bg-muted/15 animate-pulse" aria-hidden />;
+}
+
+const ThroughputLineChart = dynamic(
+  () =>
+    import("@/components/charts/throughput-line-chart").then(
+      (mod) => mod.ThroughputLineChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
 
 interface ShiftOption {
   id: string;

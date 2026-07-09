@@ -1,6 +1,6 @@
 # Phase 1 Step 2: Database & CSV Foundation
 
-Last updated: 2026-07-05
+Last updated: 2026-07-07.
 
 ## Goal
 
@@ -23,7 +23,7 @@ Employee master data still has a static fallback in `apps/web/src/lib/employee-d
 | Data area | Current DB model | How data arrives | Used today by |
 |---|---|---|---|
 | Employees | `Employee` | Imported from `production-department-employees.csv` or seeded from static fallback data; Week 28 shift import creates roster-only missing employees with `designation: "Unknown"`. | `/api/employees`, `/api/analytics/employees`, order assignment resolution, admin employee performance, employee-ID login lookup. |
-| Shift definitions | `Shift` | Seeded as Morning, Evening, Night in `seed.ts`. | `analytics.ts`, state-event shift attribution, hourly performance. |
+| Shift definitions | `Shift` | Seeded as Morning, Evening, Night in `seed.ts`. | `analytics.ts`, state-event shift attribution, realtime pace and reports. |
 | Weekly shift roster | `WeeklyShiftAssignment` | Imported by one-off Week 28 CSV importer. | `/api/employees` exposes current/upcoming `weeklyShiftLabel`; Orders selector displays it and falls back to static helper. |
 | Client/category target times | `ClientCategoryTargetTime` | Seeded from `client-category-target-times.csv`. | `/api/client-target-times`, order registration, workflow item `targetEditMinutes`, `missing_target_time` flags. |
 | Order metadata | `Order` | Created through `/api/orders`. | Dashboards, workflow engine, reconciliation, analytics. |

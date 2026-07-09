@@ -31,6 +31,7 @@ import { AdminOrderCharts } from "@/components/admin/admin-order-charts";
 import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { formatCategoryStatusLabel } from "@/lib/order-progress";
+import { hasEffectiveWrongFolderStatus } from "@/lib/wrong-folder-recovery";
 import { cn, formatMinutes } from "@/lib/utils";
 
 type StatusCounts = Record<string, number>;
@@ -167,7 +168,7 @@ const STATUS_FILTER_OPTIONS = [
   { value: "not_started", label: "Not started" },
   { value: "in_progress", label: "In progress" },
   { value: "qc_done", label: "QC done" },
-  { value: "final_qc", label: "Final QC" },
+  { value: "final_qc", label: "QC Completed + Final QC" },
   { value: "ready_to_upload", label: "Ready to upload" },
 ];
 
@@ -431,10 +432,13 @@ export function OrderOverview({
   }
 
   async function markReadyToUpload(mainOrderId: string) {
-    if (mainOrderId.startsWith("orphan-")) return;
+    const isOrphan = mainOrderId.startsWith("orphan-");
+    const endpoint = isOrphan
+      ? `/api/orders/${mainOrderId.slice("orphan-".length)}`
+      : `/api/main-orders/${mainOrderId}`;
     setActing(true);
     try {
-      const result = await clientFetchJson(`/api/main-orders/${mainOrderId}`, {
+      const result = await clientFetchJson(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "ready_to_upload" }),
@@ -660,8 +664,7 @@ function MainOrderDetailPanel({
   onReadyToUpload: () => void;
   onSelectCategory: (id: string) => void;
 }) {
-  const canUpload =
-    !main.isOrphan && main.display.allFinalQcComplete && main.status !== "ready_to_upload";
+  const canUpload = main.display.allFinalQcComplete && main.status !== "ready_to_upload";
 
   return (
     <div className="space-y-5">
@@ -1057,7 +1060,7 @@ function CategoryDetailPanel({
                 <td className="max-w-[100px] truncate">{file.qcName ?? "—"}</td>
                 <td>
                   <div className="flex flex-wrap gap-0.5">
-                    {file.hasWrongFolderStatus && <StatusBadge status="wrong_folder" />}
+                    {hasEffectiveWrongFolderStatus(file) && <StatusBadge status="wrong_folder" />}
                     {file.flags.map((f, i) => (
                       <StatusBadge key={i} status={f.flagType} />
                     ))}

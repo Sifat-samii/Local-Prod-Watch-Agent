@@ -45,6 +45,7 @@ export type CategoryDisplayStatus = {
   qcComplete: boolean;
   finalQcComplete: boolean;
   hasFinalQc: boolean;
+  productionClosed?: boolean;
 };
 
 export function computeCategoryDisplayStatus(
@@ -56,6 +57,7 @@ export function computeCategoryDisplayStatus(
   const qcComplete = isCategoryQcComplete(items, totalImageCount);
   const finalQcComplete = isCategoryFinalQcComplete(items, totalImageCount);
   const hasFinalQc = categoryHasAnyFinalQc(items);
+  const productionClosed = isCategoryProductionClosed(items, totalImageCount, orderStatus);
 
   let primary = orderStatus;
   const badges: string[] = [];
@@ -70,7 +72,24 @@ export function computeCategoryDisplayStatus(
     primary = orderStatus;
   }
 
-  return { primary, badges, qcProgress, qcComplete, finalQcComplete, hasFinalQc };
+  return { primary, badges, qcProgress, qcComplete, finalQcComplete, hasFinalQc, productionClosed };
+}
+
+export function isCategoryProductionClosed(
+  items: WorkflowItemProgressInput[],
+  totalImageCount: number,
+  orderStatus?: string
+): boolean {
+  return (
+    orderStatus === "qc_done" ||
+    orderStatus === "completed" ||
+    orderStatus === "ready_to_upload" ||
+    isCategoryQcComplete(items, totalImageCount)
+  );
+}
+
+export function isMainOrderClosed(status: string): boolean {
+  return status === "ready_to_upload";
 }
 
 export function computeMainOrderQcProgress(
@@ -115,7 +134,7 @@ export function computeMainOrderDisplayStatus(
 
   if (readyToUpload) {
     primary = "ready_to_upload";
-    badges.push("Ready To Upload");
+    badges.push("Closed", "Ready To Upload");
   } else if (allFinalQcComplete) {
     primary = "final_qc";
     badges.push("Final QC");

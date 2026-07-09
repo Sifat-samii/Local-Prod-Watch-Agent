@@ -9,6 +9,7 @@ import {
   type EmployeeRecord,
 } from "@/lib/employee-directory";
 import { getEmployeeShiftAssignmentLabels } from "@/lib/weekly-shift-assignments";
+import { getActiveFileCountsByEmployeeId } from "@/lib/employee-active-files";
 
 function parseRole(value: string | null): AssignmentRole | null {
   if (value === "designer" || value === "qc") return value;
@@ -28,6 +29,9 @@ export async function GET(req: NextRequest) {
       prisma,
       employees.map((employee) => employee.employeeId)
     );
+    const activeFileCounts = role
+      ? await getActiveFileCountsByEmployeeId(role)
+      : new Map<string, number>();
 
     const filtered = employees
       .filter((employee) => !role || canAssignEmployeeAs(employee, role))
@@ -44,6 +48,7 @@ export async function GET(req: NextRequest) {
           weeklyShiftStartsAt: shift?.startsAt ?? null,
           weeklyShiftEndsAt: shift?.endsAt ?? null,
           weeklyShiftRealtime: shift?.realtime ?? false,
+          activeFileCount: role ? activeFileCounts.get(employee.employeeId) ?? 0 : 0,
         };
       });
 

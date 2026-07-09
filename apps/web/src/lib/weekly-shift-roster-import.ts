@@ -171,60 +171,62 @@ export async function importWeeklyShiftRoster(
     throw new Error("No employees found in shift roster CSV");
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.weeklyShiftAssignment.deleteMany({ where: { weekLabel } });
+  const existingEmployees = await prisma.employee.findMany({
+    where: { employeeId: { in: roster.map((employee) => employee.employeeId) } },
+    select: { employeeId: true },
+  });
+  const existingIds = new Set(existingEmployees.map((employee) => employee.employeeId));
+  const missingEmployees = roster.filter((employee) => !existingIds.has(employee.employeeId));
 
-    for (const employee of roster) {
-      const existingEmployee = await tx.employee.findUnique({
-        where: { employeeId: employee.employeeId },
-        select: { id: true },
-      });
-      if (!existingEmployee) {
-        await tx.employee.create({
-          data: {
-            employeeId: employee.employeeId,
-            name: employee.employeeName,
-            designation: "Unknown",
-          },
-        });
-      }
+  if (missingEmployees.length > 0) {
+    await prisma.employee.createMany({
+      data: missingEmployees.map((employee) => ({
+        employeeId: employee.employeeId,
+        name: employee.employeeName,
+        designation: "Unknown",
+      })),
+      skipDuplicates: true,
+    });
+  }
 
-      const shift = SHIFT_DEFS[employee.shiftCode];
-      for (const day of meta.weekDates) {
-        const endDate = addDaysIso(day, shift.endDayOffset);
-        await tx.weeklyShiftAssignment.create({
-          data: {
-            weekLabel,
-            weekStart: meta.weekStart,
-            weekEnd: meta.weekEnd,
-            shiftCode: employee.shiftCode,
-            shiftName: shift.name,
-            shiftStartAt: dateTimeRoster(day, shift.start),
-            shiftEndAt: dateTimeRoster(endDate, shift.end),
-            employeeId: employee.employeeId,
-            employeeName: employee.employeeName,
-            sourceNote: employee.sourceNote,
-          },
-        });
-      }
-    }
-
-    await ensureShiftRosterConfig(tx);
-    const config = await tx.shiftRosterConfig.findUnique({ where: { id: CONFIG_ID } });
-    const update: { activeWeekLabel?: string; nextWeekLabel?: string | null } = {};
-
-    if (options.role === "active") {
-      update.activeWeekLabel = weekLabel;
-      if (config?.nextWeekLabel === weekLabel) update.nextWeekLabel = null;
-    } else {
-      update.nextWeekLabel = weekLabel;
-    }
-
-    await tx.shiftRosterConfig.update({
-      where: { id: CONFIG_ID },
-      data: update,
+  const assignmentRows = roster.flatMap((employee) => {
+    const shift = SHIFT_DEFS[employee.shiftCode];
+    return meta.weekDates.map((day) => {
+      const endDate = addDaysIso(day, shift.endDayOffset);
+      return {
+        weekLabel,
+        weekStart: meta.weekStart,
+        weekEnd: meta.weekEnd,
+        shiftCode: employee.shiftCode,
+        shiftName: shift.name,
+        shiftStartAt: dateTimeRoster(day, shift.start),
+        shiftEndAt: dateTimeRoster(endDate, shift.end),
+        employeeId: employee.employeeId,
+        employeeName: employee.employeeName,
+        sourceNote: employee.sourceNote,
+      };
     });
   });
+
+  await ensureShiftRosterConfig(prisma);
+  const config = await prisma.shiftRosterConfig.findUnique({ where: { id: CONFIG_ID } });
+  const configUpdate: { activeWeekLabel?: string; nextWeekLabel?: string | null } = {};
+
+  if (options.role === "active") {
+    configUpdate.activeWeekLabel = weekLabel;
+    if (config?.nextWeekLabel === weekLabel) configUpdate.nextWeekLabel = null;
+  } else {
+    configUpdate.nextWeekLabel = weekLabel;
+  }
+
+  await prisma.$transaction([
+    prisma.weeklyShiftAssignment.deleteMany({ where: { weekLabel } }),
+    prisma.weeklyShiftAssignment.createMany({ data: assignmentRows }),
+    prisma.shiftRosterConfig.update({
+      where: { id: CONFIG_ID },
+      data: configUpdate,
+    }),
+  ]);
 
   return {
     weekLabel,
@@ -247,6 +249,29 @@ export type RosterWeekSummary = {
   currentShiftCode: ShiftCode;
   currentShiftName: string;
 };
+
+type RosterOnDutyRow = {
+  employeeId: string;
+  employeeName?: string;
+  shiftCode: string;
+  shiftStartAt: Date;
+  shiftEndAt: Date;
+};
+
+/** Count roster assignments active at `now` (handles overnight Shift C after midnight). */
+export function countRosterOnDuty(rows: RosterOnDutyRow[], now: Date): number {
+  const currentShiftCode = shiftCodeFromHour(now.getHours());
+  const seen = new Set<string>();
+  let count = 0;
+  for (const row of rows) {
+    if (row.shiftCode !== currentShiftCode) continue;
+    if (now < row.shiftStartAt || now >= row.shiftEndAt) continue;
+    if (seen.has(row.employeeId)) continue;
+    seen.add(row.employeeId);
+    count++;
+  }
+  return count;
+}
 
 export async function summarizeRosterWeek(
   prisma: PrismaClient,
@@ -279,14 +304,7 @@ export async function summarizeRosterWeek(
   }
 
   const currentShiftCode = shiftCodeFromHour(now.getHours());
-  const workDate = formatWorkDate(now);
-  const onDutyToday = rows.filter(
-    (row) =>
-      row.shiftCode === currentShiftCode &&
-      formatWorkDate(row.shiftStartAt) === workDate &&
-      now >= row.shiftStartAt &&
-      now < row.shiftEndAt
-  ).length;
+  const onDutyToday = countRosterOnDuty(rows, now);
 
   const shiftName = SHIFT_DEFS[currentShiftCode].name;
   const first = rows[0]!;
