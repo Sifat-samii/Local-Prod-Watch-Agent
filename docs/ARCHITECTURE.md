@@ -45,7 +45,7 @@ flowchart LR
 | QC2 Final Delivery | `/shift-incharge/qc2`, `/admin/qc2` | Per-category Preview/Arrange into `_Final Done`, delivery folder tree with inline rename, pending-arrange badge, last-run info |
 | Time Tracking | `/shift-incharge/time-tracking`, `/admin/time-tracking` | Three-tab variance report (Order files, Production timing, QC timing); admin view adds client rollup |
 | Clients | `/shift-incharge/clients`, `/admin/clients` | Client registry, category timings, linked orders |
-| Performance Report | `/shift-incharge/hourly`, `/admin/performance` | Rolling 5-minute employee performance buckets |
+| Performance Report | `/shift-incharge/hourly`, `/admin/performance` | Shift-scoped employee throughput, timing, pace, and quality from workflow state |
 | Admin Overview | `/admin/overview` | Executive KPIs, charts, attention queue; default post-login page for admin |
 | Admin Employees | `/admin/employees` | Employee performance |
 | Admin Shifts | `/admin/shifts` | Shift overview |
@@ -85,8 +85,8 @@ Designer folder entry writes `in_progress`. `in_qc` is a legacy concept only; ac
 | `employee-directory.ts` | Employee assignment eligibility and formatting |
 | `weekly-shift-assignments.ts` | Looks up current/upcoming DB-backed weekly shift labels for employee selectors |
 | `weekly-shift-roster.ts` | Static fallback helper for weekly shift labels in employee selectors |
-| `performance.ts` | Per-file pace and rolling report bucket calculations |
-| `analytics.ts` | Shift and hourly analytics queries |
+| `performance.ts` | Live pace and shift-window helpers |
+| `analytics.ts` | Shift and employee analytics queries |
 | `realtime.ts` | SSE publish helper |
 
 ## Database Notes
@@ -107,7 +107,7 @@ Important tables:
 | `FileFlag` | Persistent flags such as `newly_added`, `wrong_folder`, `missing_target_time` |
 | `FileRevertLog` | Designer and QC revert records |
 | `CorrectionLog` | Correction cycle records |
-| `HourlyPerformance` | Rolling employee performance report rows |
+| `HourlyPerformance` | Legacy dormant table; hourly bucket refresh is disabled |
 | `Qc2ArrangeRun` | One row per QC2 arrange execution (mode, status, moved/skipped/failed counts, JSON detail) |
 | `Qc2RenameLog` | One row per QC2 delivery rename (from/to relative path and file name) |
 | `AgentWatch` | Active folders watched by the agent |
@@ -161,7 +161,7 @@ Current master-data sources:
 | `GET/PATCH /api/clients/[id]` | Client detail, metadata update |
 | `POST /api/clients/[id]/categories` | Add category timing for a client |
 | `GET /api/analytics/time-tracking` | Main-order or category time variance report |
-| `GET /api/performance/hourly` | Performance report data |
+| `GET/PATCH /api/performance/hourly` | Legacy hourly tracker endpoint; returns 410 while realtime pace is active |
 | `GET /api/sse` | Realtime UI stream |
 
 ## Realtime

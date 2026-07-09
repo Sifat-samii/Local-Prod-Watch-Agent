@@ -1,25 +1,5 @@
 import type { HourlyStatus } from "@production-tracker/shared-types";
 
-export interface HourlyFileDetail {
-  fileName: string;
-  baseName: string;
-  orderId: string;
-  orderName?: string;
-  avgMinutes: number;
-  inProgressMinutes: number;
-  bucketMinutes?: number;
-  overByMinutes?: number;
-  startedAt?: string;
-  endedAt?: string | null;
-  currentStatus?: string;
-  paceStatus?: HourlyStatus;
-  arrow: "up" | "down" | "neutral";
-  active?: boolean;
-}
-
-export const DEV_REPORT_BUCKET_MINUTES = 5;
-export const DEV_REPORT_BUCKET_COUNT = 8;
-
 export function evaluateEditingPaceStatus(
   totalAvg: number,
   totalInProgress: number
@@ -28,15 +8,6 @@ export function evaluateEditingPaceStatus(
   if (totalInProgress > totalAvg) return "slow";
   if (totalInProgress <= totalAvg * 0.8) return "pro_active";
   return "active";
-}
-
-export function perFileArrow(
-  avgMinutes: number,
-  inProgressMinutes: number
-): "up" | "down" | "neutral" {
-  if (inProgressMinutes < avgMinutes - 0.5) return "up";
-  if (inProgressMinutes > avgMinutes + 0.5) return "down";
-  return "neutral";
 }
 
 export function getShiftHourBuckets(
@@ -89,37 +60,8 @@ export function getShiftHourBuckets(
   return buckets;
 }
 
-export function getRecentReportBuckets(
-  date: Date,
-  bucketMinutes = DEV_REPORT_BUCKET_MINUTES,
-  count = DEV_REPORT_BUCKET_COUNT
-): { start: Date; end: Date; label: string }[] {
-  const current = new Date(date);
-  current.setSeconds(0, 0);
-  const minute = current.getMinutes();
-  current.setMinutes(Math.floor(minute / bucketMinutes) * bucketMinutes);
-
-  const buckets: { start: Date; end: Date; label: string }[] = [];
-  for (let i = count - 1; i >= 0; i--) {
-    const start = new Date(current);
-    start.setMinutes(current.getMinutes() - i * bucketMinutes);
-    const end = new Date(start);
-    end.setMinutes(start.getMinutes() + bucketMinutes);
-    buckets.push({
-      start,
-      end,
-      label: `${timeLabel(start)}-${timeLabel(end)}`,
-    });
-  }
-  return buckets;
-}
-
 function pad(n: number): string {
   return n.toString().padStart(2, "0");
-}
-
-function timeLabel(date: Date): string {
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export interface ShiftInfo {

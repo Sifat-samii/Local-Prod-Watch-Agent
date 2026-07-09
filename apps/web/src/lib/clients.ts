@@ -12,6 +12,28 @@ export function clientNameMatches(clientNameKey: string, clientName: string | nu
   return normalizeTargetKey(clientName) === clientNameKey;
 }
 
+type ClientOrderStatsInput = {
+  clientName: string | null;
+  status: string;
+  registeredAt: Date;
+};
+
+export function computeClientOrderStats(
+  nameKey: string,
+  orders: ClientOrderStatsInput[]
+) {
+  const matched = orders.filter((o) => clientNameMatches(nameKey, o.clientName));
+  const totalOrders = matched.length;
+  const activeOrders = matched.filter((o) => isActiveOrderStatus(o.status)).length;
+  const completedOrders = matched.filter((o) => COMPLETED_ORDER_STATUSES.has(o.status)).length;
+  const lastOrderDate =
+    matched.length > 0
+      ? matched.reduce((max, o) => (o.registeredAt > max ? o.registeredAt : max), matched[0]!.registeredAt)
+      : null;
+
+  return { totalOrders, activeOrders, completedOrders, lastOrderDate };
+}
+
 export async function ensureClientForName(prisma: PrismaClient, name: string) {
   const trimmed = name.trim();
   const nameKey = normalizeTargetKey(trimmed);
@@ -70,16 +92,7 @@ export async function getClientOrderStats(prisma: PrismaClient, nameKey: string)
     select: { clientName: true, status: true, registeredAt: true },
   });
 
-  const matched = orders.filter((o) => clientNameMatches(nameKey, o.clientName));
-  const totalOrders = matched.length;
-  const activeOrders = matched.filter((o) => isActiveOrderStatus(o.status)).length;
-  const completedOrders = matched.filter((o) => COMPLETED_ORDER_STATUSES.has(o.status)).length;
-  const lastOrderDate =
-    matched.length > 0
-      ? matched.reduce((max, o) => (o.registeredAt > max ? o.registeredAt : max), matched[0]!.registeredAt)
-      : null;
-
-  return { totalOrders, activeOrders, completedOrders, lastOrderDate };
+  return computeClientOrderStats(nameKey, orders);
 }
 
 export async function getGlobalClientSummary(prisma: PrismaClient) {

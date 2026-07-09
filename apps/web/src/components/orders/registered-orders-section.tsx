@@ -116,9 +116,7 @@ function MainOrderPanel({
     return (a.orderCategoryName ?? a.folderName).localeCompare(b.orderCategoryName ?? b.folderName);
   });
   const canUpload =
-    !mainOrder.id.startsWith("orphan-") &&
-    mainOrder.display.allFinalQcComplete &&
-    mainOrder.status !== "ready_to_upload";
+    mainOrder.display.allFinalQcComplete && mainOrder.status !== "ready_to_upload";
 
   return (
     <div className="border border-border/70 rounded-xl overflow-hidden bg-background/30">
@@ -352,7 +350,7 @@ export function RegisteredOrdersSection({ refreshKey = 0 }: { refreshKey?: numbe
   const [qcOptions, setQcOptions] = useState<TeamAssignmentEmployee[]>([]);
 
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders");
+    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders?shape=main-orders");
     if (result.ok) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
@@ -441,8 +439,11 @@ export function RegisteredOrdersSection({ refreshKey = 0 }: { refreshKey?: numbe
   }
 
   async function markMainReadyToUpload(mainOrderId: string) {
-    if (mainOrderId.startsWith("orphan-")) return;
-    const result = await clientFetchJson(`/api/main-orders/${mainOrderId}`, {
+    const isOrphan = mainOrderId.startsWith("orphan-");
+    const endpoint = isOrphan
+      ? `/api/orders/${mainOrderId.slice("orphan-".length)}`
+      : `/api/main-orders/${mainOrderId}`;
+    const result = await clientFetchJson(endpoint, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "ready_to_upload" }),

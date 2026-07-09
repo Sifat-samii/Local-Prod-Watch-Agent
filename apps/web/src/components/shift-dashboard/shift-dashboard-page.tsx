@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -18,12 +18,12 @@ import {
   CardTitle,
   EmptyState,
   ErrorState,
-  LoadingState,
   ProgressBar,
   StatusBadge,
   useRealtime,
 } from "@/components/ui";
 import { cn, formatDuration } from "@/lib/utils";
+import { clientFetchJson } from "@/lib/client-fetch";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 import {
   resolveEmployeeWorkState,
@@ -164,6 +164,8 @@ interface ShiftDashboardData {
       carryoverOrders: number;
       registeredThisShift: number;
       mixedHandoffOrders: number;
+      closedCategoryOrders: number;
+      closedMainOrders: number;
     };
     employees: {
       totalThisShift: number;
@@ -444,6 +446,86 @@ function KpiMetricsWideCell({ children }: { children: React.ReactNode }) {
   return <div className="flex-1 min-w-[10.5rem] basis-0">{children}</div>;
 }
 
+function SkeletonBlock({ className }: { className?: string }) {
+  return <div className={cn("rounded-md bg-muted/15", className)} />;
+}
+
+function ShiftDashboardSkeleton() {
+  return (
+    <div className="space-y-5" aria-busy="true">
+      <div className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-2xl font-semibold leading-tight tracking-tight text-foreground flex items-center gap-2">
+              <Users className="w-5 h-5 shrink-0" />
+              Shift Dashboard
+            </h1>
+            <p className="text-muted text-sm mt-1 max-w-2xl leading-snug">
+              Loading current shift metrics, roster, and active work...
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 self-center">
+            <SkeletonBlock className="h-11 w-40" />
+            <SkeletonBlock className="h-11 w-44" />
+          </div>
+        </div>
+
+        <div className="space-y-2 sm:space-y-3" aria-hidden="true">
+          <KpiMetricsRow wrap>
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <KpiMetricsCell key={idx}>
+                <SkeletonBlock className="h-[88px]" />
+              </KpiMetricsCell>
+            ))}
+          </KpiMetricsRow>
+          <KpiMetricsRow wrap>
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <KpiMetricsWideCell key={idx}>
+                <SkeletonBlock className="h-24" />
+              </KpiMetricsWideCell>
+            ))}
+          </KpiMetricsRow>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2" aria-hidden="true">
+        {FILTER_OPTIONS.map((opt) => (
+          <SkeletonBlock key={opt.value} className="h-8 w-24" />
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6" aria-hidden="true">
+        <Card className="xl:col-span-2">
+          <CardHeader className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              <SkeletonBlock className="h-8 w-28" />
+              <SkeletonBlock className="h-8 w-36" />
+            </div>
+          </CardHeader>
+          <div className="p-4 pt-0 space-y-3">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <SkeletonBlock key={idx} className="h-10 w-full" />
+            ))}
+          </div>
+        </Card>
+        <div className="space-y-4">
+          {Array.from({ length: 3 }).map((_, idx) => (
+            <Card key={idx}>
+              <CardHeader>
+                <SkeletonBlock className="h-5 w-32" />
+              </CardHeader>
+              <div className="p-4 pt-0 space-y-2">
+                <SkeletonBlock className="h-8 w-full" />
+                <SkeletonBlock className="h-8 w-5/6" />
+              </div>
+            </Card>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function formatWeekRange(startIso: string, endIso: string) {
   const start = new Date(startIso);
   const end = new Date(endIso);
@@ -659,6 +741,8 @@ function MetricsPanel({
   onRosterUpdated,
   metricsTab,
   onMetricsTabChange,
+  employees,
+  nowMs,
 }: {
   isCarryoverView: boolean;
   kpi: ShiftDashboardData["kpiGroups"];
@@ -668,13 +752,23 @@ function MetricsPanel({
   onRosterUpdated: () => void;
   metricsTab: MetricsTab;
   onMetricsTabChange: (tab: MetricsTab) => void;
+  employees: ShiftEmployeeRow[];
+  nowMs: number;
 }) {
+  const employeeKpi = useMemo(
+    () => ({
+      ...kpi.employees,
+      ...summarizeWorkStatesFromRows(employees, nowMs),
+    }),
+    [employees, kpi.employees, nowMs]
+  );
+
   return (
     <div className="space-y-5">
       {!isCarryoverView && (
         <RosterPanel
           roster={roster}
-          kpi={kpi.employees}
+          kpi={employeeKpi}
           shiftDescription={shiftDescription}
           onRosterUpdated={onRosterUpdated}
         />
@@ -728,13 +822,13 @@ function MetricsPanel({
               <KpiMetricsCell>
                 <KpiCard
                   label="Designers"
-                  value={kpi.employees.designersThisShift}
+                  value={employeeKpi.designersThisShift}
                   accent="text-primary"
                   sub="On roster"
                 />
               </KpiMetricsCell>
               <KpiMetricsCell>
-                <KpiCard label="QC" value={kpi.employees.qcThisShift} sub="On roster" />
+                <KpiCard label="QC" value={employeeKpi.qcThisShift} sub="On roster" />
               </KpiMetricsCell>
               <KpiMetricsCell>
                 <KpiCard
@@ -773,9 +867,9 @@ function MetricsPanel({
                   unassignedLabel="Unassigned"
                   idleLabel="Idle"
                   workingLabel="Working"
-                  unassignedValue={kpi.employees.designerUnassigned}
-                  idleValue={kpi.employees.designerIdle}
-                  workingValue={kpi.employees.designerWorking}
+                  unassignedValue={employeeKpi.designerUnassigned}
+                  idleValue={employeeKpi.designerIdle}
+                  workingValue={employeeKpi.designerWorking}
                 />
               </KpiMetricsWideCell>
               <KpiMetricsWideCell>
@@ -794,9 +888,9 @@ function MetricsPanel({
                   unassignedLabel="Unassigned"
                   idleLabel="Idle"
                   workingLabel="Working"
-                  unassignedValue={kpi.employees.qcUnassigned}
-                  idleValue={kpi.employees.qcIdle}
-                  workingValue={kpi.employees.qcWorking}
+                  unassignedValue={employeeKpi.qcUnassigned}
+                  idleValue={employeeKpi.qcIdle}
+                  workingValue={employeeKpi.qcWorking}
                 />
               </KpiMetricsWideCell>
             </KpiMetricsRow>
@@ -823,6 +917,20 @@ function MetricsPanel({
                 </KpiMetricsCell>
                 <KpiMetricsCell>
                   <KpiCard label="Registered this shift" value={kpi.orders.registeredThisShift} />
+                </KpiMetricsCell>
+                <KpiMetricsCell>
+                  <KpiCard
+                    label="Closed category orders"
+                    value={kpi.orders.closedCategoryOrders}
+                    accent={kpi.orders.closedCategoryOrders > 0 ? "text-emerald-700" : undefined}
+                  />
+                </KpiMetricsCell>
+                <KpiMetricsCell>
+                  <KpiCard
+                    label="Closed main orders"
+                    value={kpi.orders.closedMainOrders}
+                    accent={kpi.orders.closedMainOrders > 0 ? "text-slate-600" : undefined}
+                  />
                 </KpiMetricsCell>
               </>
             ) : (
@@ -937,6 +1045,31 @@ function displayEmployeeWorkState(row: ShiftEmployeeRow, nowMs: number): ShiftEm
     row.assignedOrderCount,
     new Date(nowMs)
   );
+}
+
+function summarizeWorkStatesFromRows(
+  rows: ShiftEmployeeRow[],
+  nowMs: number
+): Pick<
+  ShiftDashboardData["kpiGroups"]["employees"],
+  | "designerWorking"
+  | "designerIdle"
+  | "designerUnassigned"
+  | "qcWorking"
+  | "qcIdle"
+  | "qcUnassigned"
+> {
+  const designers = rows.filter((row) => row.role === "designer");
+  const qcs = rows.filter((row) => row.role === "qc");
+  const stateOf = (row: ShiftEmployeeRow) => displayEmployeeWorkState(row, nowMs);
+  return {
+    designerWorking: designers.filter((row) => stateOf(row) === "working").length,
+    designerIdle: designers.filter((row) => stateOf(row) === "idle").length,
+    designerUnassigned: designers.filter((row) => stateOf(row) === "unassigned").length,
+    qcWorking: qcs.filter((row) => stateOf(row) === "working").length,
+    qcIdle: qcs.filter((row) => stateOf(row) === "idle").length,
+    qcUnassigned: qcs.filter((row) => stateOf(row) === "unassigned").length,
+  };
 }
 
 function EmployeePaceBadge({ pace }: { pace: ShiftEmployeeRow["paceStatus"] }) {
@@ -1277,26 +1410,47 @@ export function ShiftDashboardPage() {
   const [acting, setActing] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const initialLoadRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const activeRequestRef = useRef<AbortController | null>(null);
+  const requestIdRef = useRef(0);
 
   const load = useCallback(
     async (silent = false) => {
       const isInitial = initialLoadRef.current && !silent;
+      if (silent && (initialLoadRef.current || inFlightRef.current)) return;
+      if (!silent && inFlightRef.current) activeRequestRef.current?.abort();
+
+      const controller = new AbortController();
+      const requestId = requestIdRef.current + 1;
+      requestIdRef.current = requestId;
+      activeRequestRef.current = controller;
+      inFlightRef.current = true;
+
       if (isInitial) setLoading(true);
 
       try {
-        const res = await fetch(`/api/shift-dashboard?filter=${filter}`);
-        if (!res.ok) {
-          if (!silent) setError("Failed to load shift dashboard");
+        const result = await clientFetchJson<ShiftDashboardData>(
+          `/api/shift-dashboard?filter=${filter}`,
+          { signal: controller.signal }
+        );
+        if (controller.signal.aborted || requestId !== requestIdRef.current) return;
+        if (!result.ok) {
+          if (!silent) setError(result.error);
           return;
         }
-        setData(await res.json());
+        setData(result.data);
         setError("");
       } catch {
+        if (controller.signal.aborted || requestId !== requestIdRef.current) return;
         if (!silent) setError("Failed to load shift dashboard");
       } finally {
-        if (isInitial) {
-          setLoading(false);
-          initialLoadRef.current = false;
+        if (requestId === requestIdRef.current) {
+          inFlightRef.current = false;
+          activeRequestRef.current = null;
+          if (isInitial) {
+            setLoading(false);
+            initialLoadRef.current = false;
+          }
         }
       }
     },
@@ -1307,7 +1461,12 @@ export function ShiftDashboardPage() {
     void load();
   }, [load]);
 
-  useRealtime(useCallback(() => load(true), [load]), { timeRefreshMs: 30_000 });
+  useEffect(() => {
+    return () => activeRequestRef.current?.abort();
+  }, []);
+
+  // The dashboard payload is intentionally broad; SSE handles status changes, polling is only a fallback.
+  useRealtime(useCallback(() => load(true), [load]), { pollMs: 15_000 });
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
@@ -1340,7 +1499,7 @@ export function ShiftDashboardPage() {
     }
   }
 
-  if (loading) return <LoadingState />;
+  if (loading) return <ShiftDashboardSkeleton />;
   if (error) return <ErrorState message={error} />;
   if (!data) return <EmptyState message="No shift data" />;
 
@@ -1361,7 +1520,7 @@ export function ShiftDashboardPage() {
     .join(" · ");
 
   return (
-    <div className="space-y-5 animate-fade-in">
+    <div className="space-y-5">
       {isCarryoverView && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-2 text-sm text-amber-900">
           Orders registered before this shift ({prevLabel}). Each card shows who is continuing from
@@ -1378,6 +1537,8 @@ export function ShiftDashboardPage() {
         onRosterUpdated={() => void load(true)}
         metricsTab={metricsTab}
         onMetricsTabChange={handleMetricsTabChange}
+        employees={data.employees ?? []}
+        nowMs={nowMs}
       />
 
       <div className="flex flex-wrap gap-2">

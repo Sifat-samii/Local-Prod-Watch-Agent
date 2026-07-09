@@ -9,6 +9,7 @@ import { reconcileFinalDoneFromDisk } from "@/lib/order-reconcile";
 import { arrangeOrderToFinalDone } from "@/lib/qc2-arrange";
 import { renameFinalDoneFiles } from "@/lib/qc2-rename";
 import { getDeliveryDir } from "@/lib/qc2-delivery";
+import { deleteTestOrderById } from "@/lib/__tests__/test-db-cleanup";
 
 describe("qc2 rename integration", () => {
   let shiftId: string;
@@ -23,15 +24,7 @@ describe("qc2 rename integration", () => {
 
   afterEach(async () => {
     for (const orderId of cleanupOrders.splice(0)) {
-      await prisma.qc2RenameLog.deleteMany({ where: { orderId } });
-      await prisma.qc2ArrangeRun.deleteMany({ where: { orderId } });
-      await prisma.fileInstance.deleteMany({ where: { workflowItem: { orderId } } });
-      await prisma.fileEvent.deleteMany({ where: { orderId } });
-      await prisma.fileFlag.deleteMany({ where: { orderId } });
-      await prisma.workflowItem.deleteMany({ where: { orderId } });
-      await prisma.orderAssignedDesigner.deleteMany({ where: { orderId } });
-      await prisma.orderAssignedQc.deleteMany({ where: { orderId } });
-      await prisma.order.delete({ where: { id: orderId } }).catch(() => {});
+      await deleteTestOrderById(orderId);
     }
     for (const dir of cleanupDirs.splice(0)) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});

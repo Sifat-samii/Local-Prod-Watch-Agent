@@ -4,6 +4,7 @@ import { prisma } from "@/lib/db";
 import { canMainOrderReadyToUpload, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 import { computeCategoryDisplayStatus } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
+import { recordAuditEvent } from "@/lib/audit-event";
 
 export async function PATCH(
   req: NextRequest,
@@ -46,6 +47,17 @@ export async function PATCH(
         readyToUploadAt: new Date(),
         readyToUploadById: session.id,
       },
+    });
+
+    await recordAuditEvent({
+      eventType: "main_order.ready_to_upload_marked",
+      entityType: "MainOrder",
+      entityId: id,
+      mainOrderId: id,
+      actorUserId: session.id,
+      source: "api.main-orders",
+      previousStatus: mainOrder.status,
+      newStatus: updated.status,
     });
 
     publishEvent("order_updated", { mainOrderId: id, status: "ready_to_upload" });

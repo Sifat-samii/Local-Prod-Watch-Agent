@@ -66,7 +66,7 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Overtime tracking | Done | File-attributed OT after scheduled end; sessions `active` → `ended` → `approved`; hooks on need_qc/completed |
 | Overtime payroll export | Missing | Phase 3 — approved sessions CSV only |
 | Weekly shift roster | Partial | Week 28_2026 imports into `WeeklyShiftAssignment`; static helper remains as fallback |
-| Hourly performance | Done | 8 rolling 5-minute buckets comparing edit time to target/order average |
+| Realtime employee pace | Done | Shift Dashboard pace is derived from live workflow state updated by the watch agent; hourly bucket refresh is disabled |
 | Watch-agent tests | Missing | No dedicated test suite |
 | UI rendering tests | Missing | No Playwright/React tests |
 | Main order backfill | Missing | Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered |

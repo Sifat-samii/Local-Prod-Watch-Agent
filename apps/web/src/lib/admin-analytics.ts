@@ -4,6 +4,7 @@ import { isWithinWindow } from "./shift-window";
 import {
   buildPerformanceReport,
   itemTouchesWindow,
+  workflowItemTouchesWindowWhere,
   type EmployeePerformanceRow,
   type PerformanceReport,
 } from "./performance-report";
@@ -192,14 +193,7 @@ export async function buildAdminOverview(
       take: 30,
     }),
     prisma.workflowItem.findMany({
-      where: {
-        OR: [
-          { inProgressAt: { not: null } },
-          { needQcAt: { not: null } },
-          { qcInProgressAt: { not: null } },
-          { completedAt: { not: null } },
-        ],
-      },
+      where: workflowItemTouchesWindowWhere(window),
       select: {
         status: true,
         hasFinalQc: true,

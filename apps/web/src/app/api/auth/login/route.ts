@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { loginUserByEmployeeId, setSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { getLoginRoleForDesignation, isDesignerDesignation } from "@/lib/employee-directory";
+import {
+  findSeedEmployeeById,
+  getLoginRoleForDesignation,
+  isDesignerDesignation,
+} from "@/lib/employee-directory";
 import {
   checkLoginRateLimit,
   loginRateLimitKey,
@@ -39,7 +43,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const employee = await prisma.employee.findUnique({ where: { employeeId } });
+  const employee = (await prisma.employee.findUnique({ where: { employeeId } })) ?? findSeedEmployeeById(employeeId);
   if (!employee) {
     const failedLimit = recordFailedLogin(rateLimitKey);
     return NextResponse.json(

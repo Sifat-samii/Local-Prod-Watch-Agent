@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import { AlertCircle, Inbox } from "lucide-react";
+import { AlertCircle, Inbox, Lock } from "lucide-react";
 import { REALTIME_EVENT_TYPES } from "@/lib/realtime";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 import { cn } from "@/lib/utils";
@@ -28,7 +28,7 @@ const REALTIME_EVENT_SET = new Set<string>(REALTIME_EVENT_TYPES);
 const INSTANT_REFRESH_DEBOUNCE_MS = 150;
 const DEFERRED_REFRESH_DEBOUNCE_MS = 450;
 const SSE_RECONNECT_MS = 1500;
-const DEFAULT_REALTIME_POLL_MS = 3000;
+const DEFAULT_REALTIME_POLL_MS = 15000;
 
 function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: number) {
   const onRefreshRef = useRef(onRefresh);
@@ -121,8 +121,14 @@ function useSseRefresh(
       }, pollMs);
     }
 
+    const onVisibilityChange = () => {
+      if (!document.hidden) schedulePoll();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
       closed = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pollTimer) clearInterval(pollTimer);
       es?.close();
@@ -131,7 +137,7 @@ function useSseRefresh(
 }
 
 export type UseRealtimeOptions = {
-  /** Safety-net poll interval when tab is visible. Default 3000ms; set 0 to disable. */
+  /** Safety-net poll interval when tab is visible. SSE still handles instant updates. */
   pollMs?: number;
   /** Extra refresh for clock-driven metrics (OT, roster on-duty, idle grace). Default 0. */
   timeRefreshMs?: number;
@@ -188,6 +194,7 @@ const STATUS_STYLES: Record<string, string> = {
   qc_completed: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
   qc_completed_final_qc: "bg-indigo-50/80 text-indigo-700 border-indigo-200/60",
   ready_to_upload: "bg-lime-50/80 text-lime-700 border-lime-200/60",
+  order_closed: "bg-slate-100/90 text-slate-600 border-slate-200/70",
   unknown_folder: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
   unassigned_worker: "bg-purple-50/80 text-purple-700 border-purple-200/60",
   invalid_assignment_format: "bg-pink-50/80 text-pink-700 border-pink-200/60",
@@ -203,7 +210,6 @@ const STATUS_STYLES: Record<string, string> = {
   file_added_to_root: "bg-teal-50/80 text-teal-700 border-teal-200/60",
   newly_added: "bg-blue-50/80 text-blue-700 border-blue-200/60",
   duplicate_file_name: "bg-orange-50/80 text-orange-800 border-orange-200/60",
-  wrong_folder: "bg-red-50/80 text-red-700 border-red-200/60",
   correction: "bg-red-50/80 text-red-700 border-red-200/60",
   qc_revert: "bg-amber-50/80 text-amber-800 border-amber-200/60",
   reverted_from_need_qc: "bg-amber-50/80 text-amber-800 border-amber-200/60",
@@ -214,7 +220,25 @@ const STATUS_STYLES: Record<string, string> = {
   file_reverted: "bg-orange-50/80 text-orange-700 border-orange-200/60",
 };
 
-export function StatusBadge({ status }: { status: string }) {
+function statusBadgeLabel(status: string): string {
+  if (status === "completed") return "QC Completed";
+  if (status === "priority") return "Priority";
+  if (status === "qc_completed_final_qc" || status === "QC Completed + Final QC") {
+    return "QC Completed + Final QC";
+  }
+  if (status === "order_closed") return "Closed";
+  if (status === "ready_to_upload") return "Ready to Upload";
+  if (status === "duplicate_file_name") return "Identical file name";
+  return status.replace(/_/g, " ");
+}
+
+export function StatusBadge({
+  status,
+  size = "sm",
+}: {
+  status: string;
+  size?: "sm" | "md";
+}) {
   const normalized = status.toLowerCase();
   const style =
     STATUS_STYLES[status] ??
@@ -222,21 +246,45 @@ export function StatusBadge({ status }: { status: string }) {
     (normalized.startsWith("correction x ")
       ? STATUS_STYLES.correction
       : "bg-muted/20 text-muted border-muted/30");
-  const label =
-    status === "completed"
-      ? "QC Completed"
-      : status === "priority"
-        ? "Priority"
-        : status === "qc_completed_final_qc" || status === "QC Completed + Final QC"
-          ? "QC Completed + Final QC"
-          : status === "duplicate_file_name"
-            ? "Identical file name"
-          : status.replace(/_/g, " ");
+  const sizeClass =
+    size === "md"
+      ? "px-2.5 py-1 text-xs font-semibold leading-tight"
+      : "px-2 py-0.5 text-[11px] font-medium leading-none";
   return (
     <span
-      className={`pt-status-badge inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-150 ${style}`}
+      className={cn(
+        "pt-status-badge inline-flex items-center rounded-full border transition-colors duration-150",
+        sizeClass,
+        style
+      )}
     >
-      {label}
+      {statusBadgeLabel(status)}
+    </span>
+  );
+}
+
+/** Prominent closed indicator for finished main orders. */
+export function ClosedOrderBadge({ className }: { className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-md border border-slate-300/80 bg-gradient-to-r from-slate-100 to-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm ring-1 ring-slate-200/60",
+        className
+      )}
+    >
+      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-slate-300/50">
+        <Lock className="h-2.5 w-2.5 text-slate-600" aria-hidden />
+      </span>
+      Closed
+    </span>
+  );
+}
+
+export function MainOrderClosedBadges({ className }: { className?: string }) {
+  return (
+    <span className={cn("inline-flex flex-wrap items-center gap-2", className)}>
+      <ClosedOrderBadge />
+      <StatusBadge status="ready_to_upload" size="md" />
     </span>
   );
 }

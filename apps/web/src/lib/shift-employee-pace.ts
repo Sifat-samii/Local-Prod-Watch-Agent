@@ -8,10 +8,13 @@ type WorkflowItemForPace = {
   status: string;
   designerName: string | null;
   qcName: string | null;
+  inProgressAt: Date | null;
   qcInProgressAt: Date | null;
+  targetEditMinutes?: number | null;
 };
 
 type CategoryOrderForPace = {
+  avgEditMinutes: number | null;
   qcMinutesPerImage: number | null;
   workflowItems: WorkflowItemForPace[];
 };
@@ -25,17 +28,30 @@ function employeeKeyFromLabel(label: string): string {
   return employeeIdFromAssignmentLabel(label) ?? `unregistered:${label}`;
 }
 
-export function buildLatestDesignerPaceByLabel(
-  performances: Array<{ designerName: string; status: string; hourStart: Date }>
+export function buildLiveDesignerPaceByLabel(
+  categoryOrders: CategoryOrderForPace[],
+  now: Date
 ): Map<string, string> {
-  const latest = new Map<string, { status: string; hourStart: Date }>();
-  for (const row of performances) {
-    const cur = latest.get(row.designerName);
-    if (!cur || row.hourStart > cur.hourStart) {
-      latest.set(row.designerName, { status: row.status, hourStart: row.hourStart });
+  const byDesigner = new Map<string, { totalTarget: number; totalActual: number }>();
+
+  for (const order of categoryOrders) {
+    for (const item of order.workflowItems) {
+      if (item.status !== "in_progress" || !item.designerName || !item.inProgressAt) continue;
+      const targetMinutes = item.targetEditMinutes ?? order.avgEditMinutes ?? 0;
+      if (targetMinutes <= 0) continue;
+      const actualMinutes = Math.max(0, (now.getTime() - item.inProgressAt.getTime()) / 60000);
+      const cur = byDesigner.get(item.designerName) ?? { totalTarget: 0, totalActual: 0 };
+      cur.totalTarget += targetMinutes;
+      cur.totalActual += actualMinutes;
+      byDesigner.set(item.designerName, cur);
     }
   }
-  return new Map([...latest.entries()].map(([label, value]) => [label, value.status]));
+
+  const paceByLabel = new Map<string, string>();
+  for (const [designerName, totals] of byDesigner.entries()) {
+    paceByLabel.set(designerName, evaluateEditingPaceStatus(totals.totalTarget, totals.totalActual));
+  }
+  return paceByLabel;
 }
 
 export function buildQcPaceByLabel(
@@ -119,13 +135,12 @@ export function resolveShiftEmployeePaceStatus(
 export function attachShiftEmployeePaceStatuses(
   rows: ShiftEmployeeRow[],
   input: {
-    performances: Array<{ designerName: string; status: string; hourStart: Date }>;
     categoryOrders: CategoryOrderForPace[];
     assignments: AssignmentInputForPace[];
     now: Date;
   }
 ): ShiftEmployeeRow[] {
-  const designerPaceByLabel = buildLatestDesignerPaceByLabel(input.performances);
+  const designerPaceByLabel = buildLiveDesignerPaceByLabel(input.categoryOrders, input.now);
   const qcPaceByLabel = buildQcPaceByLabel(input.categoryOrders, input.now);
   const labelsByEmployeeKey = buildAssignmentLabelsByEmployeeKey(input.assignments);
 

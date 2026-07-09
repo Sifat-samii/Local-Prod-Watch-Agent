@@ -162,6 +162,10 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Abul Kalam", employeeId: "1474", designation: "Jr. Graphic Designer" },
 ];
 
+const SEEDED_EMPLOYEES_BY_ID = new Map(
+  [...EMPLOYEE_SEED_DATA, ...LOGIN_ADMIN_EMPLOYEES].map((employee) => [employee.employeeId, employee])
+);
+
 const DESIGNER_DESIGNATIONS = new Set([
   "jr graphic designer",
   "jr graphics designer",
@@ -271,6 +275,10 @@ export function getLoginRoleForDesignation(designation: string): EmployeeLoginRo
 
 export function canEmployeeLogin(employee: EmployeeRecord): boolean {
   return getLoginRoleForDesignation(employee.designation) !== null;
+}
+
+export function findSeedEmployeeById(employeeId: string): EmployeeRecord | null {
+  return SEEDED_EMPLOYEES_BY_ID.get(employeeId.trim()) ?? null;
 }
 
 export function canAssignEmployeeAs(employee: EmployeeRecord, role: AssignmentRole): boolean {

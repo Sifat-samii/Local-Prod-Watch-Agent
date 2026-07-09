@@ -178,7 +178,7 @@ export async function registerOrderInventory(orderId: string, orderPath: string)
  * (directories only, excluding `_` system folders) for QC2 delivery reference.
  * Best-effort and only captured once per main order.
  */
-async function captureMainOrderDeliveryTree(mainOrderId: string): Promise<void> {
+export async function captureMainOrderDeliveryTree(mainOrderId: string): Promise<void> {
   const main = await prisma.mainOrder.findUnique({
     where: { id: mainOrderId },
     select: { mainFolderPath: true, deliveryTreeJson: true },

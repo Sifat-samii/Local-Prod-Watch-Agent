@@ -8,6 +8,7 @@ export type TimeTrackingItemInput = {
   qcName: string | null;
   editDurationSeconds: number | null;
   qcDurationSeconds: number | null;
+  qcInProgressAt?: Date | null;
   needQcAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
@@ -104,6 +105,17 @@ export function productionBatchKey(designerName: string | null, needQcAt: Date |
 export function qc1BatchKey(qcName: string | null, completedAt: Date | null): string | null {
   if (!qcName?.trim() || !completedAt) return null;
   return `${qcName.trim()}::${completedAt.toISOString()}`;
+}
+
+export function resolveEffectiveQc1DurationSeconds(
+  item: Pick<TimeTrackingItemInput, "qcDurationSeconds" | "qcInProgressAt" | "completedAt">
+): number | null {
+  if (item.qcDurationSeconds != null) return item.qcDurationSeconds;
+  if (!item.qcInProgressAt || !item.completedAt) return null;
+  return Math.max(
+    0,
+    Math.floor((item.completedAt.getTime() - item.qcInProgressAt.getTime()) / 1000)
+  );
 }
 
 function secondsToMinutes(seconds: number): number {
@@ -290,7 +302,7 @@ export function buildCategoryTimeReport(input: {
   const qc1Batches = computeBatchAverageMinutes(
     input.items,
     (item) => qc1BatchKey(item.qcName, item.completedAt),
-    (item) => item.qcDurationSeconds
+    resolveEffectiveQc1DurationSeconds
   );
 
   const files: FileTimeBreakdown[] = input.items.map((item) => {
@@ -298,11 +310,14 @@ export function buildCategoryTimeReport(input: {
     const qcKey = qc1BatchKey(item.qcName, item.completedAt);
     const prodBatch = prodKey ? productionBatches.get(prodKey) : undefined;
     const qcBatch = qcKey ? qc1Batches.get(qcKey) : undefined;
+    const effectiveQc1DurationSeconds = resolveEffectiveQc1DurationSeconds(item);
 
     const rawProductionMinutes =
       item.editDurationSeconds != null ? roundMinutes(secondsToMinutes(item.editDurationSeconds)) : null;
     const rawQc1Minutes =
-      item.qcDurationSeconds != null ? roundMinutes(secondsToMinutes(item.qcDurationSeconds)) : null;
+      effectiveQc1DurationSeconds != null
+        ? roundMinutes(secondsToMinutes(effectiveQc1DurationSeconds))
+        : null;
 
     const allocatedProductionMinutes = prodBatch?.averageMinutes ?? rawProductionMinutes;
     const allocatedQc1Minutes = qcBatch?.averageMinutes ?? rawQc1Minutes;

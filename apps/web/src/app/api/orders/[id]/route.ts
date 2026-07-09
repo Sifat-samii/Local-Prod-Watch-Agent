@@ -5,6 +5,7 @@ import { getOrderStats } from "@/lib/analytics";
 import { deleteOrderById } from "@/lib/delete-order";
 import { isCategoryFinalQcComplete } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
+import { recordAuditEvent } from "@/lib/audit-event";
 
 export async function GET(
   _req: NextRequest,
@@ -72,6 +73,20 @@ export async function PATCH(
         data: { isPriority: Boolean(body.isPriority) },
       });
 
+      await recordAuditEvent({
+        eventType: "order.priority_updated",
+        entityType: "Order",
+        entityId: id,
+        orderId: id,
+        mainOrderId: order.mainOrderId,
+        actorUserId: session.id,
+        source: "api.orders",
+        metadata: {
+          previousPriority: order.isPriority,
+          newPriority: updated.isPriority,
+        },
+      });
+
       publishEvent("order_updated", { orderId: id, isPriority: updated.isPriority });
       return NextResponse.json({ ok: true, order: updated });
     }
@@ -108,6 +123,17 @@ export async function PATCH(
         readyToUploadAt: new Date(),
         readyToUploadById: session.id,
       },
+    });
+
+    await recordAuditEvent({
+      eventType: "order.ready_to_upload_marked",
+      entityType: "Order",
+      entityId: id,
+      orderId: id,
+      actorUserId: session.id,
+      source: "api.orders",
+      previousStatus: order.status,
+      newStatus: updated.status,
     });
 
     publishEvent("order_updated", { orderId: id, status: "ready_to_upload" });

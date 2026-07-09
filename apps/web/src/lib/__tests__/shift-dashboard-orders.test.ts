@@ -3,6 +3,7 @@ import {
   computeCategoryOrderMilestones,
   computeMainOrderMilestones,
   groupCategoryOrdersIntoMainOrders,
+  type CategoryOrderRowLike,
 } from "@/lib/shift-dashboard-orders";
 import { computeCategoryDisplayStatus } from "@/lib/order-progress";
 
@@ -58,7 +59,7 @@ describe("shift-dashboard-orders", () => {
       items: [],
     });
 
-    const rows = [
+    const rows: CategoryOrderRowLike[] = [
       {
         orderId: "cat-1",
         folderName: "Client - Retouch",

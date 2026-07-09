@@ -432,10 +432,13 @@ export function OrderOverview({
   }
 
   async function markReadyToUpload(mainOrderId: string) {
-    if (mainOrderId.startsWith("orphan-")) return;
+    const isOrphan = mainOrderId.startsWith("orphan-");
+    const endpoint = isOrphan
+      ? `/api/orders/${mainOrderId.slice("orphan-".length)}`
+      : `/api/main-orders/${mainOrderId}`;
     setActing(true);
     try {
-      const result = await clientFetchJson(`/api/main-orders/${mainOrderId}`, {
+      const result = await clientFetchJson(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "ready_to_upload" }),
@@ -661,8 +664,7 @@ function MainOrderDetailPanel({
   onReadyToUpload: () => void;
   onSelectCategory: (id: string) => void;
 }) {
-  const canUpload =
-    !main.isOrphan && main.display.allFinalQcComplete && main.status !== "ready_to_upload";
+  const canUpload = main.display.allFinalQcComplete && main.status !== "ready_to_upload";
 
   return (
     <div className="space-y-5">

@@ -301,30 +301,53 @@ export async function buildShiftEmployeeRows(input: {
   windowEnd: Date;
   filter: ShiftEmployeeFilter;
   now: Date;
+  correctionEndsByWorkflowItemId?: Map<string, Date>;
 }): Promise<ShiftEmployeeRow[]> {
-  const { assignments, scopeOrderIds, windowStart, windowEnd, filter, now } = input;
+  const {
+    assignments,
+    scopeOrderIds,
+    windowStart,
+    windowEnd,
+    filter,
+    now,
+    correctionEndsByWorkflowItemId,
+  } = input;
 
   const scopedAssignments = assignments.filter((a) => scopeOrderIds.has(a.orderId));
   const workflowItemIds = scopedAssignments.flatMap((a) => a.items.map((i) => i.id));
 
   const correctionLogs =
-    workflowItemIds.length > 0
-      ? await prisma.correctionLog.findMany({
+    correctionEndsByWorkflowItemId || workflowItemIds.length === 0
+      ? []
+      : await prisma.correctionLog.findMany({
           where: {
             workflowItemId: { in: workflowItemIds },
             occurredAt: { gte: windowStart, lt: windowEnd },
           },
           select: { workflowItemId: true, occurredAt: true },
           orderBy: { occurredAt: "asc" },
-        })
-      : [];
+        });
 
-  const correctionEnds = new Map<string, Date>();
-  for (const log of correctionLogs) {
-    if (log.workflowItemId) {
-      correctionEnds.set(log.workflowItemId, log.occurredAt);
+  const correctionEnds =
+    correctionEndsByWorkflowItemId ??
+    new Map<string, Date>();
+
+  if (!correctionEndsByWorkflowItemId) {
+    for (const log of correctionLogs) {
+      if (log.workflowItemId) {
+        correctionEnds.set(log.workflowItemId, log.occurredAt);
+      }
     }
   }
+
+  const scopedCorrectionEnds =
+    correctionEndsByWorkflowItemId && workflowItemIds.length > 0
+      ? new Map(
+          workflowItemIds
+            .map((id) => [id, correctionEndsByWorkflowItemId.get(id)] as const)
+            .filter((entry): entry is readonly [string, Date] => entry[1] instanceof Date)
+        )
+      : correctionEnds;
 
   const map = new Map<string, EmployeeAccumulator>();
 
@@ -352,7 +375,7 @@ export async function buildShiftEmployeeRows(input: {
         if (acc.role === "designer") {
           addDesignerIntervals(acc, item, label, windowStart, windowEnd, now);
         } else {
-          addQcIntervals(acc, item, label, windowStart, windowEnd, now, correctionEnds);
+          addQcIntervals(acc, item, label, windowStart, windowEnd, now, scopedCorrectionEnds);
         }
       }
     }

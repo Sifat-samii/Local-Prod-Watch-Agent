@@ -5,6 +5,7 @@ import { getBaseName, isImageFile, isQcDoneFolder } from "./folder-utils";
 import { reconcileFinalDoneFromDisk } from "./order-reconcile";
 import { recalculateOrderStatus } from "./workflow-reset";
 import { publishEvent } from "./realtime";
+import { recordAuditEvent } from "./audit-event";
 import {
   buildArrangePreflight,
   planDeliveryMoves,
@@ -307,6 +308,28 @@ export async function arrangeOrderToFinalDone(
   const refreshed = await prisma.order.findUnique({
     where: { id: orderId },
     select: { status: true },
+  });
+
+  await recordAuditEvent({
+    eventType: "qc2.arrange_executed",
+    entityType: "Order",
+    entityId: orderId,
+    orderId,
+    mainOrderId: ctx.order.mainOrderId,
+    actorUserId: options.triggeredById ?? null,
+    source: "qc2.arrange",
+    previousStatus: ctx.order.status,
+    newStatus: refreshed?.status ?? ctx.order.status,
+    correlationId: run.id,
+    metadata: {
+      runId: run.id,
+      mode: "execute",
+      status: runStatus,
+      moved,
+      skipped,
+      failed,
+      files,
+    },
   });
 
   publishEvent("qc2_arranged", {

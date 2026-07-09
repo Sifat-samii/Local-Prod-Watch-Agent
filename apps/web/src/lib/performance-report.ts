@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getShifts, getCurrentShift } from "./analytics";
 import {
@@ -208,6 +209,34 @@ export function itemTouchesWindow(
   return false;
 }
 
+export function workflowItemTouchesWindowWhere(
+  window: Pick<ShiftWindow, "windowStart" | "windowEnd">
+): Prisma.WorkflowItemWhereInput {
+  const { windowStart, windowEnd } = window;
+
+  return {
+    OR: [
+      { inProgressAt: { gte: windowStart, lt: windowEnd } },
+      { needQcAt: { gte: windowStart, lt: windowEnd } },
+      { qcInProgressAt: { gte: windowStart, lt: windowEnd } },
+      { completedAt: { gte: windowStart, lt: windowEnd } },
+      { finalQcAt: { gte: windowStart, lt: windowEnd } },
+      {
+        AND: [
+          { inProgressAt: { lt: windowEnd } },
+          { OR: [{ needQcAt: null }, { needQcAt: { gt: windowStart } }] },
+        ],
+      },
+      {
+        AND: [
+          { qcInProgressAt: { lt: windowEnd } },
+          { OR: [{ completedAt: null }, { completedAt: { gt: windowStart } }] },
+        ],
+      },
+    ],
+  };
+}
+
 export function buildHourlySeries(
   items: Array<
     Pick<WorkflowItemRow, "inProgressAt" | "needQcAt" | "completedAt">
@@ -394,14 +423,7 @@ export async function buildPerformanceReport(options?: {
         })
       : Promise.resolve([]),
     prisma.workflowItem.findMany({
-      where: {
-        OR: [
-          { inProgressAt: { not: null } },
-          { needQcAt: { not: null } },
-          { qcInProgressAt: { not: null } },
-          { completedAt: { not: null } },
-        ],
-      },
+      where: workflowItemTouchesWindowWhere(window),
       select: {
         id: true,
         baseName: true,

@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model User {
@@ -13,6 +14,16 @@ model User {
   passwordHash String
   role         String
   createdAt    DateTime @default(now())
+
+  mainOrdersRegistered     MainOrder[]       @relation("MainOrderRegisteredBy")
+  mainOrdersReadyToUpload  MainOrder[]       @relation("MainOrderReadyToUploadBy")
+  ordersRegistered         Order[]           @relation("OrderRegisteredBy")
+  ordersReadyToUpload      Order[]           @relation("OrderReadyToUploadBy")
+  ordersFinalQcArranged    Order[]           @relation("OrderFinalQcArrangedBy")
+  overtimeSessionsApproved OvertimeSession[] @relation("OvertimeSessionApprovedBy")
+  qc2ArrangeRunsTriggered  Qc2ArrangeRun[]   @relation("Qc2ArrangeRunTriggeredBy")
+  qc2RenameLogsTriggered   Qc2RenameLog[]    @relation("Qc2RenameLogTriggeredBy")
+  auditEvents              AuditEvent[]      @relation("AuditEventActorUser")
 }
 
 model Employee {
@@ -23,16 +34,25 @@ model Employee {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  weeklyShiftAssignments WeeklyShiftAssignment[]
+  overtimeSessions       OvertimeSession[]
+  auditEvents            AuditEvent[]            @relation("AuditEventActorEmployee")
+
   @@index([name])
   @@index([designation])
 }
 
 model Shift {
-  id        String   @id @default(cuid())
-  name      String
+  id        String  @id @default(cuid())
+  name      String  @unique
   startHour Int
   endHour   Int
   orders    Order[]
+
+  assignedDesigners OrderAssignedDesigner[]
+  assignedQcs       OrderAssignedQc[]
+  fileEvents        FileEvent[]
+  hourlyPerformance HourlyPerformance[]
 }
 
 model WeeklyShiftAssignment {
@@ -45,6 +65,7 @@ model WeeklyShiftAssignment {
   shiftStartAt DateTime
   shiftEndAt   DateTime
   employeeId   String
+  employee     Employee @relation(fields: [employeeId], references: [employeeId], onDelete: Restrict)
   employeeName String
   sourceNote   String?
   createdAt    DateTime @default(now())
@@ -66,63 +87,88 @@ model ShiftRosterConfig {
 }
 
 model MainOrder {
-  id                 String   @id @default(cuid())
-  mainFolderName     String
-  mainFolderPath     String   @unique
-  clientName         String?
-  finalDoneRootPath  String?
-  status             String   @default("not_started")
-  registeredAt       DateTime @default(now())
-  registeredById     String?
-  readyToUploadAt    DateTime?
-  readyToUploadById  String?
+  id                     String    @id @default(cuid())
+  mainFolderName         String
+  mainFolderPath         String    @unique
+  clientName             String?
+  finalDoneRootPath      String?
+  status                 String    @default("not_started")
+  registeredAt           DateTime  @default(now())
+  registeredById         String?
+  registeredBy           User?     @relation("MainOrderRegisteredBy", fields: [registeredById], references: [id], onDelete: SetNull)
+  readyToUploadAt        DateTime?
+  readyToUploadById      String?
+  readyToUploadBy        User?     @relation("MainOrderReadyToUploadBy", fields: [readyToUploadById], references: [id], onDelete: SetNull)
   deliveryTreeJson       String?
   deliveryTreeCapturedAt DateTime?
 
-  categoryOrders Order[]
+  categoryOrders     Order[]
+  overtimeActivities OvertimeActivity[]
+  qc2ArrangeRuns     Qc2ArrangeRun[]
+  qc2RenameLogs      Qc2RenameLog[]
+  auditEvents        AuditEvent[]
 
+  @@index([status])
+  @@index([registeredAt])
+  @@index([status, registeredAt])
   @@index([clientName])
 }
 
 model Order {
-  id               String   @id @default(cuid())
-  folderName       String
-  folderPath       String   @unique
-  clientName       String?
-  imageCategory    String?
-  orderCategoryName String?
-  isPriority       Boolean  @default(false)
-  status           String   @default("not_started")
-  avgEditMinutes   Float
+  id                        String     @id @default(cuid())
+  folderName                String
+  folderPath                String     @unique
+  clientName                String?
+  imageCategory             String?
+  orderCategoryName         String?
+  isPriority                Boolean    @default(false)
+  status                    String     @default("not_started")
+  avgEditMinutes            Float
   productionMinutesPerImage Float?
   qcMinutesPerImage         Float?
-  totalImageCount  Int      @default(0)
-  registeredAt     DateTime @default(now())
-  registeredById   String?
-  shiftId          String?
-  shift            Shift?   @relation(fields: [shiftId], references: [id])
-  mainOrderId      String?
-  mainOrder        MainOrder? @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
-  readyToDeliverAt DateTime?
-  finalDonePath    String?
-  readyToUploadAt  DateTime?
-  readyToUploadById String?
-  finalQcArrangedAt     DateTime?
-  finalQcArrangedById   String?
-  deliveryFolderMapJson String?
+  totalImageCount           Int        @default(0)
+  registeredAt              DateTime   @default(now())
+  registeredById            String?
+  registeredBy              User?      @relation("OrderRegisteredBy", fields: [registeredById], references: [id], onDelete: SetNull)
+  shiftId                   String?
+  shift                     Shift?     @relation(fields: [shiftId], references: [id])
+  mainOrderId               String?
+  mainOrder                 MainOrder? @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
+  readyToDeliverAt          DateTime?
+  finalDonePath             String?
+  readyToUploadAt           DateTime?
+  readyToUploadById         String?
+  readyToUploadBy           User?      @relation("OrderReadyToUploadBy", fields: [readyToUploadById], references: [id], onDelete: SetNull)
+  finalQcArrangedAt         DateTime?
+  finalQcArrangedById       String?
+  finalQcArrangedBy         User?      @relation("OrderFinalQcArrangedBy", fields: [finalQcArrangedById], references: [id], onDelete: SetNull)
+  deliveryFolderMapJson     String?
 
-  assignedDesigners   OrderAssignedDesigner[]
-  assignedQcs         OrderAssignedQc[]
-  discoveredDesigners OrderDiscoveredDesigner[]
-  workflowItems       WorkflowItem[]
-  workflowFolders     WorkflowFolder[]
-  fileEvents          FileEvent[]
-  fileFlags           FileFlag[]
-  fileRevertLogs      FileRevertLog[]
-  correctionLogs      CorrectionLog[]
-  hourlyPerformance   HourlyPerformance[]
-  qc2ArrangeRuns      Qc2ArrangeRun[]
-  qc2RenameLogs       Qc2RenameLog[]
+  assignedDesigners    OrderAssignedDesigner[]
+  assignedQcs          OrderAssignedQc[]
+  discoveredDesigners  OrderDiscoveredDesigner[]
+  workflowItems        WorkflowItem[]
+  workflowFolders      WorkflowFolder[]
+  fileEvents           FileEvent[]
+  fileFlags            FileFlag[]
+  fileRevertLogs       FileRevertLog[]
+  correctionLogs       CorrectionLog[]
+  hourlyPerformance    HourlyPerformance[]
+  qc2ArrangeRuns       Qc2ArrangeRun[]
+  qc2RenameLogs        Qc2RenameLog[]
+  agentWatch           AgentWatch?
+  processedAgentEvents ProcessedAgentEvent[]
+  overtimeActivities   OvertimeActivity[]
+  auditEvents          AuditEvent[]
+
+  @@index([mainOrderId])
+  @@index([mainOrderId, registeredAt])
+  @@index([shiftId])
+  @@index([shiftId, registeredAt])
+  @@index([status])
+  @@index([status, registeredAt])
+  @@index([registeredAt])
+  @@index([isPriority, status])
 }
 
 model Client {
@@ -145,17 +191,17 @@ model Client {
 
 model ClientCategoryTargetTime {
   id                        String   @id @default(cuid())
-  clientId                    String?
-  client                      Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
-  clientName                  String   @map("client_name")
-  imageCategory               String   @map("image_category")
-  clientNameKey               String   @map("client_name_key")
-  imageCategoryKey            String   @map("image_category_key")
-  targetMinutesPerImage       Float    @map("target_minutes_per_image")
+  clientId                  String?
+  client                    Client?  @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  clientName                String   @map("client_name")
+  imageCategory             String   @map("image_category")
+  clientNameKey             String   @map("client_name_key")
+  imageCategoryKey          String   @map("image_category_key")
+  targetMinutesPerImage     Float    @map("target_minutes_per_image")
   productionMinutesPerImage Float?   @map("production_minutes_per_image")
-  qcMinutesPerImage           Float?   @map("qc_minutes_per_image")
-  createdAt                   DateTime @default(now()) @map("created_at")
-  updatedAt                   DateTime @updatedAt @map("updated_at")
+  qcMinutesPerImage         Float?   @map("qc_minutes_per_image")
+  createdAt                 DateTime @default(now()) @map("created_at")
+  updatedAt                 DateTime @updatedAt @map("updated_at")
 
   @@unique([clientNameKey, imageCategoryKey])
   @@index([clientName])
@@ -169,9 +215,11 @@ model OrderAssignedDesigner {
   orderId      String
   order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   shiftId      String
+  shift        Shift    @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   designerName String
   assignedAt   DateTime @default(now())
 
+  @@unique([orderId, designerName])
   @@index([orderId])
 }
 
@@ -180,9 +228,11 @@ model OrderAssignedQc {
   orderId    String
   order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   shiftId    String
+  shift      Shift    @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   qcName     String
   assignedAt DateTime @default(now())
 
+  @@unique([orderId, qcName])
   @@index([orderId])
 }
 
@@ -197,54 +247,64 @@ model OrderDiscoveredDesigner {
 }
 
 model WorkflowItem {
-  id                   String    @id @default(cuid())
-  orderId              String
-  order                Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  baseName             String
-  inventoryRelativePath String @default("")
-  rawFileName          String
-  rawRelativePath      String
-  extension            String
-  imageCategory        String?
-  targetEditMinutes    Float?
-  status               String    @default("not_started")
-  designerName         String?
-  qcName               String?
-  claimedAt            DateTime?
-  inProgressAt         DateTime?
-  needQcAt             DateTime?
-  inQcAt               DateTime?
-  qcInProgressAt       DateTime?
+  id                     String    @id @default(cuid())
+  orderId                String
+  order                  Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  baseName               String
+  inventoryRelativePath  String    @default("")
+  rawFileName            String
+  rawRelativePath        String
+  extension              String
+  imageCategory          String?
+  targetEditMinutes      Float?
+  status                 String    @default("not_started")
+  designerName           String?
+  qcName                 String?
+  claimedAt              DateTime?
+  inProgressAt           DateTime?
+  needQcAt               DateTime?
+  inQcAt                 DateTime?
+  qcInProgressAt         DateTime?
   correctionInProgressAt DateTime?
-  completedAt          DateTime?
-  editDurationSeconds  Int?
-  qcDurationSeconds    Int?
-  durationInferred     Boolean   @default(false)
-  needQcFileName       String?
-  completedFileName    String?
-  hasFinalQc           Boolean   @default(false)
-  finalQcAt            DateTime?
-  finalQcFileName      String?
-  finalQcRelativePath  String?
-  deliveryFileName     String?
-  isReverted           Boolean   @default(false)
-  hasWrongFolderStatus Boolean   @default(false)
-  wrongFolderDetails   String?
-  wrongFolderAt        DateTime?
-  localWorkPath        String?
-  openedByProcess      String?
-  workstationName      String?
-  windowsUsername      String?
+  completedAt            DateTime?
+  editDurationSeconds    Int?
+  qcDurationSeconds      Int?
+  durationInferred       Boolean   @default(false)
+  needQcFileName         String?
+  completedFileName      String?
+  hasFinalQc             Boolean   @default(false)
+  finalQcAt              DateTime?
+  finalQcFileName        String?
+  finalQcRelativePath    String?
+  deliveryFileName       String?
+  isReverted             Boolean   @default(false)
+  hasWrongFolderStatus   Boolean   @default(false)
+  wrongFolderDetails     String?
+  wrongFolderAt          DateTime?
+  localWorkPath          String?
+  openedByProcess        String?
+  workstationName        String?
+  windowsUsername        String?
 
-  fileInstances FileInstance[]
-  fileEvents    FileEvent[]
-  fileFlags     FileFlag[]
-  revertLogs    FileRevertLog[]
-  correctionLogs CorrectionLog[]
+  fileInstances      FileInstance[]
+  fileEvents         FileEvent[]
+  fileFlags          FileFlag[]
+  revertLogs         FileRevertLog[]
+  correctionLogs     CorrectionLog[]
+  overtimeActivities OvertimeActivity[]
+  qc2RenameLogs      Qc2RenameLog[]
+  auditEvents        AuditEvent[]
 
   @@unique([orderId, inventoryRelativePath])
   @@index([orderId, baseName])
   @@index([orderId, status])
+  @@index([status])
+  @@index([status, designerName])
+  @@index([status, qcName])
+  @@index([inProgressAt])
+  @@index([needQcAt])
+  @@index([qcInProgressAt])
+  @@index([completedAt])
 }
 
 model FileInstance {
@@ -260,17 +320,18 @@ model FileInstance {
   detectedAt     DateTime     @default(now())
 
   @@index([workflowItemId])
+  @@index([workflowItemId, folderType])
 }
 
 model WorkflowFolder {
-  id        String   @id @default(cuid())
-  orderId   String
-  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  folderName String
-  folderType String
+  id           String   @id @default(cuid())
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  folderName   String
+  folderType   String
   employeeName String?
   relativePath String
-  createdAt DateTime @default(now())
+  createdAt    DateTime @default(now())
 
   @@unique([orderId, relativePath])
 }
@@ -282,6 +343,7 @@ model FileEvent {
   workflowItemId String?
   workflowItem   WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
   shiftId        String
+  shift          Shift         @relation(fields: [shiftId], references: [id], onDelete: Restrict)
   eventType      String
   filePath       String
   fileName       String
@@ -292,6 +354,9 @@ model FileEvent {
 
   @@index([orderId, occurredAt])
   @@index([shiftId, occurredAt])
+  @@index([workflowItemId])
+  @@index([occurredAt])
+  @@index([eventType, occurredAt])
 }
 
 model FileFlag {
@@ -306,75 +371,88 @@ model FileFlag {
   createdAt      DateTime      @default(now())
 
   @@index([orderId])
+  @@index([orderId, flagType])
+  @@index([workflowItemId])
+  @@index([flagType, createdAt])
+  @@index([createdAt])
 }
 
 model FileRevertLog {
-  id                 String        @id @default(cuid())
-  orderId            String
-  order              Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  workflowItemId     String?
-  workflowItem       WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
-  fileName           String
-  baseName           String
-  revertedByDesigner String?
-  previousStatus     String
-  revertType         String        @default("designer")
-  filePath           String
-  fromPath           String?
-  occurredAt         DateTime      @default(now())
-  reclaimedBy        String?
-  reclaimedAt        DateTime?
+  id                    String        @id @default(cuid())
+  orderId               String
+  order                 Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workflowItemId        String?
+  workflowItem          WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  fileName              String
+  baseName              String
+  revertedByDesigner    String?
+  previousStatus        String
+  revertType            String        @default("designer")
+  filePath              String
+  fromPath              String?
+  occurredAt            DateTime      @default(now())
+  reclaimedBy           String?
+  reclaimedAt           DateTime?
   revertDurationSeconds Int?
-  reviewed           Boolean       @default(false)
-  reviewedAt         DateTime?
+  reviewed              Boolean       @default(false)
+  reviewedAt            DateTime?
 
   @@index([orderId, occurredAt])
+  @@index([workflowItemId])
+  @@index([workflowItemId, revertType])
+  @@index([revertType, occurredAt])
   @@index([reviewed])
+  @@index([reviewed, occurredAt])
 }
 
 model CorrectionLog {
-  id             String        @id @default(cuid())
-  orderId        String
-  order          Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  workflowItemId String?
-  workflowItem   WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
-  fileName       String
-  baseName       String
-  correctionNumber Int
-  designerName   String?
-  qcName         String?
-  filePath       String
-  occurredAt     DateTime      @default(now())
-  reclaimedByDesigner String?
-  reclaimedAt    DateTime?
+  id                        String        @id @default(cuid())
+  orderId                   String
+  order                     Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  workflowItemId            String?
+  workflowItem              WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  fileName                  String
+  baseName                  String
+  correctionNumber          Int
+  designerName              String?
+  qcName                    String?
+  filePath                  String
+  occurredAt                DateTime      @default(now())
+  reclaimedByDesigner       String?
+  reclaimedAt               DateTime?
   correctionDurationSeconds Int?
 
+  @@unique([workflowItemId, correctionNumber])
   @@index([orderId, occurredAt])
+  @@index([workflowItemId, occurredAt])
 }
 
 model HourlyPerformance {
-  id                  String   @id @default(cuid())
-  orderId             String?
-  order               Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  shiftId             String
-  designerName        String
-  hourStart           DateTime
-  filesCompleted      Int      @default(0)
-  totalAvgMinutes     Float    @default(0)
-  totalInProgressMin  Float    @default(0)
-  status              String
-  complexEditExcused  Boolean  @default(false)
-  fileDetails         String?
-  errorCount          Int      @default(0)
-  computedAt          DateTime @default(now())
+  id                 String   @id @default(cuid())
+  orderId            String?
+  order              Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  shiftId            String
+  shift              Shift    @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  designerName       String
+  hourStart          DateTime
+  filesCompleted     Int      @default(0)
+  totalAvgMinutes    Float    @default(0)
+  totalInProgressMin Float    @default(0)
+  status             String
+  complexEditExcused Boolean  @default(false)
+  fileDetails        String?
+  errorCount         Int      @default(0)
+  computedAt         DateTime @default(now())
 
   @@unique([shiftId, designerName, hourStart])
+  @@index([orderId])
   @@index([shiftId, hourStart])
 }
 
 model OvertimeSession {
-  id                     String   @id @default(cuid())
+  id                     String    @id @default(cuid())
   employeeId             String
+  employee               Employee  @relation(fields: [employeeId], references: [employeeId], onDelete: Restrict)
   employeeName           String
   workDate               String
   scheduledShiftId       String?
@@ -382,21 +460,23 @@ model OvertimeSession {
   scheduledEndAt         DateTime
   overtimeStartedAt      DateTime
   overtimeEndedAt        DateTime?
-  status                 String   @default("active")
-  startMode              String   @default("auto")
-  totalProductionSeconds Int      @default(0)
-  totalQcSeconds         Int      @default(0)
-  totalOvertimeSeconds   Int      @default(0)
+  status                 String    @default("active")
+  startMode              String    @default("auto")
+  totalProductionSeconds Int       @default(0)
+  totalQcSeconds         Int       @default(0)
+  totalOvertimeSeconds   Int       @default(0)
   approvedById           String?
+  approvedBy             User?     @relation("OvertimeSessionApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
   approvedAt             DateTime?
   notes                  String?
-  createdAt              DateTime @default(now())
-  updatedAt              DateTime @updatedAt
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
 
   activities OvertimeActivity[]
 
   @@index([employeeId, workDate])
   @@index([status])
+  @@index([workDate, status])
   @@index([workDate])
   @@map("overtime_sessions")
 }
@@ -406,8 +486,11 @@ model OvertimeActivity {
   overtimeSessionId String
   overtimeSession   OvertimeSession @relation(fields: [overtimeSessionId], references: [id], onDelete: Cascade)
   workflowItemId    String?
+  workflowItem      WorkflowItem?   @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
   orderId           String
+  order             Order           @relation(fields: [orderId], references: [id], onDelete: Restrict)
   mainOrderId       String?
+  mainOrder         MainOrder?      @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
   activityType      String
   startedAt         DateTime
   endedAt           DateTime?
@@ -416,74 +499,125 @@ model OvertimeActivity {
   orderFolderName   String?
   isLive            Boolean         @default(false)
 
+  @@unique([overtimeSessionId, workflowItemId, activityType, isLive])
   @@index([overtimeSessionId])
   @@index([orderId])
   @@map("overtime_activities")
 }
 
 model Qc2ArrangeRun {
-  id            String    @id @default(cuid())
+  id            String     @id @default(cuid())
   orderId       String
-  order         Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order         Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
   mainOrderId   String?
+  mainOrder     MainOrder? @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
   triggeredById String?
+  triggeredBy   User?      @relation("Qc2ArrangeRunTriggeredBy", fields: [triggeredById], references: [id], onDelete: SetNull)
   mode          String
   status        String
-  movedCount    Int       @default(0)
-  skippedCount  Int       @default(0)
-  failedCount   Int       @default(0)
+  movedCount    Int        @default(0)
+  skippedCount  Int        @default(0)
+  failedCount   Int        @default(0)
   detailsJson   String?
-  startedAt     DateTime  @default(now())
+  startedAt     DateTime   @default(now())
   completedAt   DateTime?
 
   @@index([orderId, startedAt])
+  @@index([mainOrderId, startedAt])
 }
 
 model Qc2RenameLog {
-  id               String   @id @default(cuid())
+  id               String        @id @default(cuid())
   orderId          String
-  order            Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order            Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   mainOrderId      String?
+  mainOrder        MainOrder?    @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
   workflowItemId   String?
+  workflowItem     WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
   triggeredById    String?
+  triggeredBy      User?         @relation("Qc2RenameLogTriggeredBy", fields: [triggeredById], references: [id], onDelete: SetNull)
   fromRelativePath String
   toRelativePath   String
   fromFileName     String
   toFileName       String
-  createdAt        DateTime @default(now())
+  createdAt        DateTime      @default(now())
 
   @@index([orderId, createdAt])
+  @@index([mainOrderId, createdAt])
+  @@index([workflowItemId])
 }
 
 model AgentWatch {
-  id        String   @id @default(cuid())
-  orderId   String   @unique
+  id         String   @id @default(cuid())
+  orderId    String   @unique
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   folderPath String
-  active    Boolean  @default(true)
-  updatedAt DateTime @updatedAt
+  active     Boolean  @default(true)
+  updatedAt  DateTime @updatedAt
+
+  @@index([active])
 }
 
 model ProcessedAgentEvent {
   eventId     String   @id
   eventType   String
   orderId     String?
+  order       Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
   processedAt DateTime @default(now())
 
+  @@index([orderId])
   @@index([processedAt])
 }
 
 model AgentHeartbeat {
-  agentId                String   @id
+  agentId                String    @id
   hostname               String?
   version                String?
   profile                String?
   startedAt              DateTime?
-  watchedOrderCount      Int      @default(0)
-  queueDepth             Int      @default(0)
-  deadLetterCount        Int      @default(0)
+  watchedOrderCount      Int       @default(0)
+  queueDepth             Int       @default(0)
+  deadLetterCount        Int       @default(0)
   lastSuccessfulIngestAt DateTime?
   lastError              String?
-  updatedAt              DateTime @updatedAt
+  updatedAt              DateTime  @updatedAt
 
   @@index([updatedAt])
+}
+
+model AuditEvent {
+  id              String        @id @default(cuid())
+  eventType       String
+  entityType      String
+  entityId        String
+  orderId         String?
+  order           Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  mainOrderId     String?
+  mainOrder       MainOrder?    @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
+  workflowItemId  String?
+  workflowItem    WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  actorUserId     String?
+  actorUser       User?         @relation("AuditEventActorUser", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorEmployeeId String?
+  actorEmployee   Employee?     @relation("AuditEventActorEmployee", fields: [actorEmployeeId], references: [employeeId], onDelete: SetNull)
+  actorName       String?
+  source          String
+  previousStatus  String?
+  newStatus       String?
+  fromPath        String?
+  toPath          String?
+  fileName        String?
+  correlationId   String?
+  metadata        String?
+  occurredAt      DateTime      @default(now())
+  createdAt       DateTime      @default(now())
+
+  @@index([occurredAt])
+  @@index([eventType, occurredAt])
+  @@index([orderId, occurredAt])
+  @@index([mainOrderId, occurredAt])
+  @@index([workflowItemId, occurredAt])
+  @@index([actorUserId, occurredAt])
+  @@index([actorEmployeeId, occurredAt])
+  @@index([correlationId])
 }

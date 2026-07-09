@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import {
-  getClientOrderStats,
-  getGlobalClientSummary,
+  computeClientOrderStats,
+  isActiveOrderStatus,
   validateCreateClientInput,
 } from "@/lib/clients";
 import { publishEvent } from "@/lib/realtime";
@@ -21,6 +21,10 @@ export async function GET(req: NextRequest) {
         },
       },
     });
+    const orders = await prisma.order.findMany({
+      where: { clientName: { not: null } },
+      select: { clientName: true, status: true, registeredAt: true },
+    });
 
     const filtered = search
       ? clients.filter(
@@ -31,22 +35,22 @@ export async function GET(req: NextRequest) {
         )
       : clients;
 
-    const rows = await Promise.all(
-      filtered.map(async (client) => {
-        const stats = await getClientOrderStats(prisma, client.nameKey);
-        return {
-          id: client.id,
-          name: client.name,
-          code: client.code,
-          status: client.status,
-          categoriesCount: client.categoryTargetTimes.length,
-          ...stats,
-          createdAt: client.createdAt.toISOString(),
-        };
-      })
-    );
+    const rows = filtered.map((client) => ({
+      id: client.id,
+      name: client.name,
+      code: client.code,
+      status: client.status,
+      categoriesCount: client.categoryTargetTimes.length,
+      ...computeClientOrderStats(client.nameKey, orders),
+      createdAt: client.createdAt.toISOString(),
+    }));
 
-    const summary = await getGlobalClientSummary(prisma);
+    const summary = {
+      totalClients: clients.length,
+      totalCategories: clients.reduce((sum, client) => sum + client.categoryTargetTimes.length, 0),
+      totalOrdersLinked: orders.length,
+      activeOrders: orders.filter((o) => isActiveOrderStatus(o.status)).length,
+    };
 
     return NextResponse.json({ clients: rows, summary });
   } catch (e) {

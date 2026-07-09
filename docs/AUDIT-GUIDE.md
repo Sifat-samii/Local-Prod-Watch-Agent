@@ -21,6 +21,24 @@ pnpm build
 
 Expected result: tests pass (189 tests), lint passes, build succeeds.
 
+## Performance Checks
+
+Use production mode for LCP checks; `next dev` compile time can hide the real bottleneck.
+
+```bash
+pnpm build
+pnpm --filter @production-tracker/web start
+```
+
+For bundle analysis, set `ANALYZE=true` before building the web app. In PowerShell:
+
+```powershell
+$env:ANALYZE="true"; pnpm --filter @production-tracker/web build
+```
+
+Record the LCP element and dashboard API timing for `/shift-incharge/shift-dashboard`.
+See [Performance Notes](PERFORMANCE.md) for the latest shift-dashboard findings.
+
 ## Manual Smoke Test
 
 1. Start web: `pnpm dev`.
@@ -115,7 +133,7 @@ Expected result: tests pass (189 tests), lint passes, build succeeds.
 4. Are QC folders created/accepted inside `_Need_QC`?
 5. Does `_QC_Done` require a matching QC file?
 6. Does target time come from client/category master data?
-7. Does hourly performance compare against the correct target/order average?
+7. Does realtime employee pace compare active production/QC work against the correct target/order average?
 8. Does Live Workflow refresh after each transition?
 9. Does the Orders page show nested main-order panels with category cards and main-level Ready to Upload?
 10. Are CSV-backed target times seeded and visible from `/api/client-target-times`?

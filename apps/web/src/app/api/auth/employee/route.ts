@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { getLoginRoleForDesignation, isDesignerDesignation } from "@/lib/employee-directory";
+import {
+  findSeedEmployeeById,
+  getLoginRoleForDesignation,
+  isDesignerDesignation,
+} from "@/lib/employee-directory";
 
 export async function GET(req: NextRequest) {
   const employeeId = req.nextUrl.searchParams.get("employeeId")?.trim();
@@ -8,14 +12,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ employee: null });
   }
 
-  const employee = await prisma.employee.findUnique({
-    where: { employeeId },
-    select: {
-      employeeId: true,
-      name: true,
-      designation: true,
-    },
-  });
+  const employee =
+    (await prisma.employee.findUnique({
+      where: { employeeId },
+      select: {
+        employeeId: true,
+        name: true,
+        designation: true,
+      },
+    })) ?? findSeedEmployeeById(employeeId);
 
   if (!employee) {
     return NextResponse.json({ employee: null });

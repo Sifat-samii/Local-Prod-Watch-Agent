@@ -8,6 +8,10 @@ import { recalculateOrderStatus } from "@/lib/workflow-reset";
 import { reconcileFinalDoneFromDisk } from "@/lib/order-reconcile";
 import { arrangeOrderToFinalDone, getQc2Preflight } from "@/lib/qc2-arrange";
 import { getDeliveryDir } from "@/lib/qc2-delivery";
+import {
+  deleteTestMainOrderById,
+  deleteTestOrderById,
+} from "@/lib/__tests__/test-db-cleanup";
 
 describe("qc2 arrange integration", () => {
   let shiftId: string;
@@ -23,17 +27,10 @@ describe("qc2 arrange integration", () => {
 
   afterEach(async () => {
     for (const orderId of cleanupOrders.splice(0)) {
-      await prisma.qc2ArrangeRun.deleteMany({ where: { orderId } });
-      await prisma.fileInstance.deleteMany({ where: { workflowItem: { orderId } } });
-      await prisma.fileEvent.deleteMany({ where: { orderId } });
-      await prisma.fileFlag.deleteMany({ where: { orderId } });
-      await prisma.workflowItem.deleteMany({ where: { orderId } });
-      await prisma.orderAssignedDesigner.deleteMany({ where: { orderId } });
-      await prisma.orderAssignedQc.deleteMany({ where: { orderId } });
-      await prisma.order.delete({ where: { id: orderId } }).catch(() => {});
+      await deleteTestOrderById(orderId);
     }
     for (const mainId of cleanupMains.splice(0)) {
-      await prisma.mainOrder.delete({ where: { id: mainId } }).catch(() => {});
+      await deleteTestMainOrderById(mainId);
     }
     for (const dir of cleanupDirs.splice(0)) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -123,6 +120,17 @@ describe("qc2 arrange integration", () => {
     const updatedOrder = await prisma.order.findUnique({ where: { id: order.id } });
     expect(updatedOrder?.status).toBe("final_qc");
     expect(updatedOrder?.finalQcArrangedAt).toBeTruthy();
+
+    const audit = await prisma.auditEvent.findFirst({
+      where: {
+        orderId: order.id,
+        eventType: "qc2.arrange_executed",
+        correlationId: result.runId,
+      },
+    });
+    expect(audit).toBeTruthy();
+    expect(audit?.newStatus).toBe("final_qc");
+    expect(JSON.parse(audit?.metadata ?? "{}").moved).toBe(1);
   });
 
   it("preserves the client subfolder when arranging nested files", async () => {

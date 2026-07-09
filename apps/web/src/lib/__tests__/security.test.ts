@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decodeSession, encodeSession } from "@/lib/auth";
 import {
   checkLoginRateLimit,
@@ -93,28 +93,22 @@ describe("login rate limiting", () => {
 });
 
 describe("production env guard", () => {
-  const originalNodeEnv = process.env.NODE_ENV;
-  const originalSessionSecret = process.env.SESSION_SECRET;
-  const originalAgentKey = process.env.AGENT_API_KEY;
-
   afterEach(() => {
-    process.env.NODE_ENV = originalNodeEnv;
-    process.env.SESSION_SECRET = originalSessionSecret;
-    process.env.AGENT_API_KEY = originalAgentKey;
+    vi.unstubAllEnvs();
   });
 
   it("allows development defaults", () => {
-    process.env.NODE_ENV = "development";
-    process.env.SESSION_SECRET = "change-me-in-production";
-    process.env.AGENT_API_KEY = "dev-agent-key";
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("SESSION_SECRET", "change-me-in-production");
+    vi.stubEnv("AGENT_API_KEY", "dev-agent-key");
     expect(getProductionSecretIssues()).toEqual([]);
     expect(() => assertProductionSecrets()).not.toThrow();
   });
 
   it("rejects insecure production secrets", () => {
-    process.env.NODE_ENV = "production";
-    process.env.SESSION_SECRET = "change-me-in-production";
-    process.env.AGENT_API_KEY = "dev-agent-key";
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SESSION_SECRET", "change-me-in-production");
+    vi.stubEnv("AGENT_API_KEY", "dev-agent-key");
     expect(getProductionSecretIssues().length).toBeGreaterThan(0);
     expect(() => assertProductionSecrets()).toThrow(/SESSION_SECRET/);
   });

@@ -6,9 +6,11 @@ import { prisma } from "@/lib/db";
 import {
   registerOrderInventory,
   validateAssignmentFormats,
+  captureMainOrderDeliveryTree,
 } from "@/lib/state-engine";
 import { registerWatch } from "@/lib/event-router";
 import { publishEvent } from "@/lib/realtime";
+import { recordAuditEvent } from "@/lib/audit-event";
 import { NoShiftConfiguredError, requireCurrentShiftId } from "@/lib/shift-resolve";
 import { designerKeysMatch, isValidAssignmentFormat, isValidQcAssignmentFormat, qcKeysMatch } from "@/lib/folder-utils";
 import {
@@ -17,6 +19,7 @@ import {
   ensureQcFolders,
   ensureSystemOrderFolders,
 } from "@/lib/designer-folders";
+import { resolveCategoryRelativePath } from "@/lib/qc2-paths";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 
@@ -50,9 +53,6 @@ const workflowItemSelect = {
   designerName: true,
   qcName: true,
   isReverted: true,
-  hasWrongFolderStatus: true,
-  wrongFolderDetails: true,
-  wrongFolderAt: true,
   // Timestamps for "age in status" calculation on the Live Workflow page
   claimedAt: true,
   inProgressAt: true,
@@ -67,18 +67,63 @@ const workflowItemSelect = {
       flagType: true,
       details: true,
       fileName: true,
+      createdAt: true,
     },
-    orderBy: { createdAt: "asc" as const },
   },
   revertLogs: {
     select: {
       revertedByDesigner: true,
       occurredAt: true,
     },
-    orderBy: { occurredAt: "desc" as const },
-    take: 1,
   },
 };
+
+type WorkflowItemQueryRow = {
+  fileFlags?: Array<{
+    id: string;
+    flagType: string;
+    details: string;
+    fileName: string | null;
+    createdAt: Date;
+  }>;
+  revertLogs?: Array<{
+    revertedByDesigner: string | null;
+    occurredAt: Date;
+  }>;
+};
+
+/** Prisma panics on nested orderBy/take at scale; sort in JS instead. */
+function normalizeWorkflowItemRelations<T extends WorkflowItemQueryRow>(item: T): T {
+  return {
+    ...item,
+    fileFlags: item.fileFlags
+      ? [...item.fileFlags].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      : item.fileFlags,
+    revertLogs: item.revertLogs
+      ? [...item.revertLogs]
+          .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
+          .slice(0, 1)
+      : item.revertLogs,
+  };
+}
+
+function normalizeCategoryOrderRelations<T extends { workflowItems: WorkflowItemQueryRow[] }>(
+  order: T
+): T {
+  return {
+    ...order,
+    workflowItems: order.workflowItems.map(normalizeWorkflowItemRelations),
+  };
+}
+
+function normalizeMainOrderRelations<
+  T extends { categoryOrders: Array<{ workflowItems: WorkflowItemQueryRow[] }> },
+>(main: T): T {
+  return {
+    ...main,
+    categoryOrders: main.categoryOrders.map(normalizeCategoryOrderRelations),
+  };
+}
 
 const categoryOrderInclude = {
   shift: { select: { id: true, name: true } },
@@ -151,6 +196,8 @@ export async function GET(req: NextRequest) {
   try {
     await requireSession(["shift_incharge", "admin"]);
     const status = req.nextUrl.searchParams.get("status");
+    const shape = req.nextUrl.searchParams.get("shape");
+    const mainOrdersOnly = shape === "main-orders";
 
     const mainOrdersRaw = await prisma.mainOrder.findMany({
       where: status ? { status } : undefined,
@@ -164,7 +211,9 @@ export async function GET(req: NextRequest) {
       orderBy: { registeredAt: "desc" },
     });
 
-    const mainOrders = mainOrdersRaw.map((m) => enrichMainOrder(m));
+    const mainOrders = mainOrdersRaw.map((m) =>
+      enrichMainOrder(normalizeMainOrderRelations(m))
+    );
 
     const orphanOrders = await prisma.order.findMany({
       where: {
@@ -175,8 +224,9 @@ export async function GET(req: NextRequest) {
       orderBy: { registeredAt: "desc" },
     });
 
-    const orphanMainOrders = orphanOrders.map((order) =>
-      enrichMainOrder({
+    const orphanMainOrders = orphanOrders.map((order) => {
+      const normalized = normalizeCategoryOrderRelations(order);
+      return enrichMainOrder({
         id: `orphan-${order.id}`,
         mainFolderName: order.folderName.split(" - ")[0] ?? order.folderName,
         mainFolderPath: order.folderPath,
@@ -184,19 +234,23 @@ export async function GET(req: NextRequest) {
         finalDoneRootPath: null,
         status: order.status,
         readyToUploadAt: order.readyToUploadAt,
-        categoryOrders: [order],
-      })
-    );
-
-    const orders = await prisma.order.findMany({
-      where: status ? { status } : undefined,
-      include: categoryOrderInclude,
-      orderBy: { registeredAt: "desc" },
+        categoryOrders: [normalized],
+      });
     });
+
+    const orders = mainOrdersOnly
+      ? undefined
+      : (
+          await prisma.order.findMany({
+            where: status ? { status } : undefined,
+            include: categoryOrderInclude,
+            orderBy: { registeredAt: "desc" },
+          })
+        ).map(normalizeCategoryOrderRelations);
 
     return NextResponse.json({
       mainOrders: [...mainOrders, ...orphanMainOrders],
-      orders,
+      ...(orders ? { orders } : {}),
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";
@@ -273,23 +327,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Folder path does not exist" }, { status: 400 });
     }
 
-    let finalDoneOrderPath: string | null = null;
-    if (finalDoneRootPath) {
-      try {
-        await fs.access(finalDoneRootPath);
-      } catch {
-        return NextResponse.json({ error: "_Final Done path does not exist" }, { status: 400 });
-      }
-      finalDoneOrderPath = await ensureFinalDoneCategoryFolder(
-        finalDoneRootPath,
-        mainFolderName || folderName,
-        orderCategoryName
-      );
-      if (!finalDoneOrderPath) {
-        return NextResponse.json({ error: "Invalid _Final Done path or folder names" }, { status: 400 });
-      }
-    }
-
     if (!mainFolderPath || !mainFolderName) {
       return NextResponse.json({ error: "Main order folder path and name are required" }, { status: 400 });
     }
@@ -301,6 +338,26 @@ export async function POST(req: NextRequest) {
       finalDoneRootPath: finalDoneRootPath ?? null,
       registeredById: session.id,
     });
+
+    // Mirror the client's folder tree under _Final Done before any production folders are created.
+    await captureMainOrderDeliveryTree(mainOrder.id).catch(() => {});
+
+    let finalDoneOrderPath: string | null = null;
+    if (finalDoneRootPath) {
+      try {
+        await fs.access(finalDoneRootPath);
+      } catch {
+        return NextResponse.json({ error: "_Final Done path does not exist" }, { status: 400 });
+      }
+      finalDoneOrderPath = await ensureFinalDoneCategoryFolder(
+        finalDoneRootPath,
+        mainFolderName || folderName,
+        resolveCategoryRelativePath(mainFolderPath, trackedFolderPath)
+      );
+      if (!finalDoneOrderPath) {
+        return NextResponse.json({ error: "Invalid _Final Done path or folder names" }, { status: 400 });
+      }
+    }
 
     const existing = await prisma.order.findUnique({ where: { folderPath: trackedFolderPath } });
     if (existing) {
@@ -371,6 +428,24 @@ export async function POST(req: NextRequest) {
     await validateAssignmentFormats(order.id, uniqueNames);
     await registerWatch(order.id, trackedFolderPath);
     await recalculateMainOrderStatus(mainOrder.id);
+    await recordAuditEvent({
+      eventType: "order.registered",
+      entityType: "Order",
+      entityId: order.id,
+      orderId: order.id,
+      mainOrderId: mainOrder.id,
+      actorUserId: session.id,
+      source: "api.orders",
+      newStatus: order.status,
+      toPath: trackedFolderPath,
+      fileName: folderName,
+      metadata: {
+        clientName,
+        imageCategory,
+        orderCategoryName,
+        isPriority: order.isPriority,
+      },
+    });
 
     publishEvent("order_created", { orderId: order.id });
 

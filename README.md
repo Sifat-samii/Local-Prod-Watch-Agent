@@ -162,14 +162,14 @@ Matching is case-insensitive through normalized keys. If no target row exists, t
 - Final QC does not increase progress beyond 100%.
 - Main order progress is the weighted average of category QC progress.
 
-## Hourly Performance
+## Realtime Performance
 
-For development, the Performance Report page uses 8 rolling buckets of 5 minutes each. Production can widen this to hourly buckets later.
+The Shift Dashboard derives live pace from workflow state updated by the watch agent; it does not refresh or persist hourly performance buckets.
 
 - Active edit time starts at `in_progress_at`.
 - Completed edit time ends at `need_qc_at`.
-- Each file is compared to its own target/order average edit time.
-- Statuses: `slow`, `active`, `pro_active`.
+- Active production/QC files are compared to their target/order average time.
+- Visible statuses: `slow`, `active`, `pro_active`.
 
 ## Validation
 

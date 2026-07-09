@@ -3,6 +3,7 @@ import path from "path";
 import { prisma } from "./db";
 import { publishEvent } from "./realtime";
 import { normalizeDeliveryPath, getDeliveryDir } from "./qc2-delivery";
+import { recordAuditEvent } from "./audit-event";
 
 export type Qc2RenameMode = "dry_run" | "execute";
 
@@ -331,6 +332,23 @@ export async function renameFinalDoneFiles(
   }
 
   if (renamed > 0) {
+    await recordAuditEvent({
+      eventType: "qc2.rename_executed",
+      entityType: "Order",
+      entityId: orderId,
+      orderId,
+      mainOrderId: order.mainOrderId,
+      actorUserId: options.triggeredById ?? null,
+      source: "qc2.rename",
+      metadata: {
+        mode: "execute",
+        renamed,
+        skipped,
+        failed,
+        files,
+      },
+    });
+
     publishEvent("qc2_renamed", {
       orderId,
       mainOrderId: order.mainOrderId,

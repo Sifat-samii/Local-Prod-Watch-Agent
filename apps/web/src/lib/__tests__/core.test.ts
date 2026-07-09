@@ -33,6 +33,10 @@ import {
   computeCategoryQcProgress,
   formatWorkflowStatusLabel,
   isCategoryFinalQcComplete,
+  isCategoryProductionClosed,
+  isMainOrderClosed,
+  computeMainOrderDisplayStatus,
+  computeCategoryDisplayStatus,
 } from "@/lib/order-progress";
 import {
   getShiftWindow,
@@ -48,13 +52,7 @@ import {
   ensureSystemOrderFolders,
 } from "@/lib/designer-folders";
 import { isOutsideOrderTree } from "@/lib/path-utils";
-import {
-  DEV_REPORT_BUCKET_COUNT,
-  DEV_REPORT_BUCKET_MINUTES,
-  evaluateEditingPaceStatus,
-  getRecentReportBuckets,
-  perFileArrow,
-} from "@/lib/performance";
+import { evaluateEditingPaceStatus } from "@/lib/performance";
 import {
   canAssignEmployeeAs,
   formatEmployeeAssignment,
@@ -65,15 +63,6 @@ import {
 } from "@/lib/employee-directory";
 import { normalizeTargetKey, parseTargetTimesCsv, resolveCategoryTimings } from "@/lib/client-target-times";
 import { approvedOvertimeToCsv } from "@/lib/admin-overtime";
-import {
-  formatWrongFolderDetails,
-  formatWrongFolderRecoveryHint,
-  getValidRecoveryFolders,
-  hasEffectiveWrongFolderStatus,
-  isWrongFolderRecoveryDestination,
-  isWrongFolderTrackingActive,
-  shouldSkipWrongFolderMark,
-} from "@/lib/wrong-folder-recovery";
 import { escapeCsvCell, rowsToCsv } from "@/lib/csv-export";
 import { validateCreateClientInput } from "@/lib/clients";
 import {
@@ -81,6 +70,7 @@ import {
   computeBatchAverageMinutes,
   computeQc2MinutesPerFile,
   productionBatchKey,
+  resolveEffectiveQc1DurationSeconds,
 } from "@/lib/time-tracking";
 import {
   computeIssueSummary,
@@ -380,6 +370,7 @@ describe("time tracking batches and variance", () => {
       rawFileName: `test_image_${index + 1}.tif`,
       qcName: null,
       qcDurationSeconds: null,
+      qcInProgressAt: null,
       completedAt: null,
       finalQcAt: null,
       durationInferred: false,
@@ -418,6 +409,88 @@ describe("time tracking batches and variance", () => {
     expect(qc2.minutesPerFile).toBe(1.25);
   });
 
+  it("computes QC2 minutes once Ready to Upload is set, dividing by all main-order files", () => {
+    // Window start is the last (max) Final QC timestamp; duration is spread
+    // across every image in the main order, even ones not yet in this batch.
+    const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
+    const items = Array.from({ length: 120 }, (_, index) => ({
+      id: `f${index}`,
+      status: "completed",
+      hasFinalQc: true,
+      finalQcAt:
+        index === 119
+          ? new Date("2026-01-02T00:00:00.000Z")
+          : new Date("2026-01-01T22:00:00.000Z"),
+    }));
+
+    const qc2 = computeQc2MinutesPerFile({
+      items,
+      totalImageCount: 120,
+      readyToUploadAt,
+    });
+
+    // (00:30 − 00:00) = 30 min ÷ 120 files = 0.25 min per file.
+    expect(qc2.minutesPerFile).toBe(0.25);
+    expect(qc2.windowStart?.toISOString()).toBe("2026-01-02T00:00:00.000Z");
+    expect(qc2.windowEnd?.toISOString()).toBe(readyToUploadAt.toISOString());
+  });
+
+  it("returns null QC2 minutes until Ready to Upload is recorded", () => {
+    const items = [
+      { id: "a", status: "completed", hasFinalQc: true, finalQcAt: new Date("2026-01-01T22:00:00.000Z") },
+    ];
+
+    const qc2 = computeQc2MinutesPerFile({
+      items,
+      totalImageCount: 120,
+      readyToUploadAt: null,
+    });
+
+    expect(qc2.minutesPerFile).toBeNull();
+  });
+
+  it("derives QC1 from QC In Progress to Completed when qcDurationSeconds was not stored", () => {
+    const qcStarted = new Date("2026-01-01T23:48:00.000Z");
+    const completedAt = new Date("2026-01-02T00:10:00.000Z");
+    const item = {
+      id: "img1",
+      baseName: "test_image_1",
+      rawFileName: "test_image_1.tif",
+      designerName: "test_designer_ID",
+      qcName: "test_qc_ID",
+      editDurationSeconds: 14 * 60,
+      qcDurationSeconds: null,
+      qcInProgressAt: qcStarted,
+      inQcAt: null,
+      needQcAt: new Date("2026-01-01T23:20:00.000Z"),
+      completedAt,
+      finalQcAt: null,
+      durationInferred: false,
+      status: "completed",
+      hasFinalQc: false,
+    };
+
+    expect(resolveEffectiveQc1DurationSeconds(item)).toBe(22 * 60);
+
+    const report = buildCategoryTimeReport({
+      orderId: "order-1",
+      folderName: "Order A - Retouch",
+      imageCategory: "Retouch",
+      totalImageCount: 1,
+      target: {
+        productionMinutesPerImage: 11,
+        qcMinutesPerImage: 4,
+        targetMinutesPerImage: 15,
+      },
+      qc2MinutesPerFile: null,
+      qc2WindowStart: null,
+      qc2WindowEnd: null,
+      items: [item],
+    });
+
+    expect(report.files[0]?.allocatedQc1Minutes).toBe(22);
+  });
+
   it("builds file variance using batch averages and client target", () => {
     const needQcAt = new Date("2026-01-01T23:20:00.000Z");
     const completedAt = new Date("2026-01-02T00:10:00.000Z");
@@ -443,6 +516,7 @@ describe("time tracking batches and variance", () => {
           qcName: "test_qc_ID",
           editDurationSeconds: 14 * 60,
           qcDurationSeconds: 2 * 60,
+          qcInProgressAt: null,
           needQcAt,
           completedAt,
           finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
@@ -458,6 +532,7 @@ describe("time tracking batches and variance", () => {
           qcName: "test_qc_ID",
           editDurationSeconds: 12 * 60,
           qcDurationSeconds: 3 * 60,
+          qcInProgressAt: null,
           needQcAt: new Date("2026-01-01T23:00:00.000Z"),
           completedAt,
           finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
@@ -512,23 +587,10 @@ describe("file-location", () => {
 });
 
 describe("performance", () => {
-  it("per-file arrow up when faster", () => {
-    expect(perFileArrow(20, 15)).toBe("up");
-    expect(perFileArrow(20, 25)).toBe("down");
-  });
-
   it("uses order average time for development editing pace status", () => {
     expect(evaluateEditingPaceStatus(8, 8.5)).toBe("slow");
     expect(evaluateEditingPaceStatus(8, 7)).toBe("active");
     expect(evaluateEditingPaceStatus(8, 6)).toBe("pro_active");
-  });
-
-  it("builds eight recent 5-minute report buckets", () => {
-    const buckets = getRecentReportBuckets(new Date("2026-07-02T12:18:30"));
-
-    expect(buckets).toHaveLength(DEV_REPORT_BUCKET_COUNT);
-    expect((buckets[0].end.getTime() - buckets[0].start.getTime()) / 60000).toBe(DEV_REPORT_BUCKET_MINUTES);
-    expect(buckets[buckets.length - 1].label).toBe("12:15-12:20");
   });
 });
 
@@ -703,13 +765,34 @@ describe("order progress", () => {
     expect(computeCategoryQcProgress(items, 3)).toBe(67);
     expect(formatWorkflowStatusLabel("completed", false)).toBe("QC Completed");
     expect(formatWorkflowStatusLabel("completed", true)).toBe("QC Completed + Final QC");
-    expect(isCategoryFinalQcComplete(items)).toBe(false);
+    expect(isCategoryFinalQcComplete(items, 3)).toBe(false);
     expect(
       isCategoryFinalQcComplete([
         { status: "completed", hasFinalQc: true },
         { status: "completed", hasFinalQc: true },
-      ])
+      ], 2)
     ).toBe(true);
+  });
+
+  it("marks category production closed at 100% QC and main order closed after ready to upload", () => {
+    const items = [
+      { status: "completed", hasFinalQc: false },
+      { status: "completed", hasFinalQc: false },
+    ];
+    expect(isCategoryProductionClosed(items, 2)).toBe(true);
+    expect(isCategoryProductionClosed(items, 2, "in_progress")).toBe(true);
+    expect(isMainOrderClosed("ready_to_upload")).toBe(true);
+    expect(isMainOrderClosed("final_qc")).toBe(false);
+
+    const categoryDisplay = computeCategoryDisplayStatus(items, 2, "qc_done");
+    expect(categoryDisplay.productionClosed).toBe(true);
+
+    const mainDisplay = computeMainOrderDisplayStatus("ready_to_upload", [
+      { ...categoryDisplay, totalImageCount: 2 },
+    ]);
+    expect(mainDisplay.readyToUpload).toBe(true);
+    expect(mainDisplay.badges).toContain("Closed");
+    expect(mainDisplay.badges).toContain("Ready To Upload");
   });
 });
 
@@ -931,7 +1014,6 @@ describe("order-overview", () => {
         {
           id: "1",
           status: "need_qc",
-          hasWrongFolderStatus: true,
           rawFileName: "a",
           designerName: null,
           qcName: null,
@@ -940,34 +1022,9 @@ describe("order-overview", () => {
       ],
       [{ reclaimedAt: null }, { reclaimedAt: new Date() }]
     );
-    expect(issues.wrongFolder).toBe(1);
     expect(issues.qcRevert).toBe(1);
     expect(issues.unreclaimedReverts).toBe(1);
-    expect(issues.total).toBe(3);
-  });
-
-  it("ignores wrong-folder flags after QC Completed or Final QC", () => {
-    const issues = computeIssueSummary([
-      {
-        id: "1",
-        status: "completed",
-        hasFinalQc: false,
-        hasWrongFolderStatus: true,
-        rawFileName: "a",
-        designerName: null,
-        qcName: null,
-      },
-      {
-        id: "2",
-        status: "completed",
-        hasFinalQc: true,
-        hasWrongFolderStatus: true,
-        rawFileName: "b",
-        designerName: null,
-        qcName: null,
-      },
-    ]);
-    expect(issues.wrongFolder).toBe(0);
+    expect(issues.total).toBe(2);
   });
 });
 
@@ -1226,7 +1283,7 @@ describe("issues-analytics helpers", () => {
       {
         id: "2",
         kind: "flag" as const,
-        type: "wrong_folder",
+        type: "qc_revert",
         severity: "warning" as const,
         title: "t",
         details: "d",
@@ -1243,57 +1300,6 @@ describe("issues-analytics helpers", () => {
 
     expect(filterIssuesByType(items, "revert")).toHaveLength(1);
     expect(filterIssuesByType(items, "all")).toHaveLength(2);
-  });
-});
-
-describe("wrong-folder recovery", () => {
-  it("maps recovery folders per workflow status", () => {
-    expect(getValidRecoveryFolders("need_qc")).toEqual({
-      previous: ["need_qc"],
-      forward: ["qc"],
-    });
-    expect(getValidRecoveryFolders("in_progress")).toEqual({
-      previous: ["designer"],
-      forward: ["need_qc"],
-    });
-  });
-
-  it("accepts previous or forward destinations while wrong-folder is active", () => {
-    expect(isWrongFolderRecoveryDestination("need_qc", "need_qc")).toBe(true);
-    expect(isWrongFolderRecoveryDestination("need_qc", "qc")).toBe(true);
-    expect(isWrongFolderRecoveryDestination("need_qc", "ready_to_deliver")).toBe(false);
-    expect(shouldSkipWrongFolderMark({ status: "need_qc", hasWrongFolderStatus: true }, "qc")).toBe(
-      true
-    );
-    expect(shouldSkipWrongFolderMark({ status: "need_qc", hasWrongFolderStatus: false }, "qc")).toBe(
-      false
-    );
-  });
-
-  it("formats dual recovery hints", () => {
-    expect(formatWrongFolderRecoveryHint("need_qc")).toContain("return to _Need_QC");
-    expect(formatWrongFolderRecoveryHint("need_qc")).toContain("move forward to QC folder");
-    expect(formatWrongFolderDetails("photo.psd", "need_qc", "_QC_Done")).toContain("photo.psd");
-  });
-
-  it("stops wrong-folder tracking after QC Completed or Final QC", () => {
-    expect(isWrongFolderTrackingActive({ status: "need_qc" })).toBe(true);
-    expect(isWrongFolderTrackingActive({ status: "completed" })).toBe(false);
-    expect(isWrongFolderTrackingActive({ status: "final_qc" })).toBe(false);
-    expect(isWrongFolderTrackingActive({ status: "in_progress", hasFinalQc: true })).toBe(false);
-    expect(
-      hasEffectiveWrongFolderStatus({
-        status: "completed",
-        hasFinalQc: true,
-        hasWrongFolderStatus: true,
-      })
-    ).toBe(false);
-    expect(
-      shouldSkipWrongFolderMark(
-        { status: "completed", hasFinalQc: true, hasWrongFolderStatus: true },
-        "designer"
-      )
-    ).toBe(true);
   });
 });
 

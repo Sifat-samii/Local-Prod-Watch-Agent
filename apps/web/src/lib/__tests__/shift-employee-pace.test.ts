@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   attachShiftEmployeePaceStatuses,
   buildAssignmentLabelsByEmployeeKey,
-  buildLatestDesignerPaceByLabel,
+  buildLiveDesignerPaceByLabel,
   buildQcPaceByLabel,
   resolveShiftEmployeePaceStatus,
 } from "../shift-employee-pace";
@@ -11,19 +11,26 @@ import type { ShiftEmployeeRow } from "../shift-employee-rows";
 describe("shift-employee-pace", () => {
   const now = new Date("2026-07-08T03:00:00.000Z");
 
-  it("uses the latest hourly performance per designer label", () => {
-    const paceByLabel = buildLatestDesignerPaceByLabel([
-      {
-        designerName: "Alice_1001",
-        status: "active",
-        hourStart: new Date("2026-07-08T01:00:00.000Z"),
-      },
-      {
-        designerName: "Alice_1001",
-        status: "slow",
-        hourStart: new Date("2026-07-08T02:00:00.000Z"),
-      },
-    ]);
+  it("resolves designer pace from active production files", () => {
+    const paceByLabel = buildLiveDesignerPaceByLabel(
+      [
+        {
+          avgEditMinutes: 10,
+          qcMinutesPerImage: null,
+          workflowItems: [
+            {
+              status: "in_progress",
+              designerName: "Alice_1001",
+              qcName: null,
+              inProgressAt: new Date(now.getTime() - 12 * 60_000),
+              qcInProgressAt: null,
+              targetEditMinutes: null,
+            },
+          ],
+        },
+      ],
+      now
+    );
 
     expect(paceByLabel.get("Alice_1001")).toBe("slow");
   });
@@ -32,12 +39,14 @@ describe("shift-employee-pace", () => {
     const paceByLabel = buildQcPaceByLabel(
       [
         {
+          avgEditMinutes: null,
           qcMinutesPerImage: 10,
           workflowItems: [
             {
               status: "qc_in_progress",
               designerName: null,
               qcName: "Bob_2002",
+              inProgressAt: null,
               qcInProgressAt: new Date(now.getTime() - 12 * 60_000),
             },
           ],
@@ -121,14 +130,22 @@ describe("shift-employee-pace", () => {
     ];
 
     const enriched = attachShiftEmployeePaceStatuses(rows, {
-      performances: [
+      categoryOrders: [
         {
-          designerName: "Alice_1001",
-          status: "slow",
-          hourStart: new Date("2026-07-08T02:00:00.000Z"),
+          avgEditMinutes: 10,
+          qcMinutesPerImage: null,
+          workflowItems: [
+            {
+              status: "in_progress",
+              designerName: "Alice_1001",
+              qcName: null,
+              inProgressAt: new Date(now.getTime() - 12 * 60_000),
+              qcInProgressAt: null,
+              targetEditMinutes: null,
+            },
+          ],
         },
       ],
-      categoryOrders: [],
       assignments: [{ designers: [{ designerName: "Alice_1001" }], qcs: [] }],
       now,
     });

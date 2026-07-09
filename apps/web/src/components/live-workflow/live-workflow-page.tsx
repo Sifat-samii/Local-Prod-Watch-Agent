@@ -416,7 +416,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   // Fetch
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders");
+    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders?shape=main-orders");
     if (result.ok) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");

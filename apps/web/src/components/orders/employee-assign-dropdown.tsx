@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Search } from "lucide-react";
 import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
-import { shiftCodeFromHour } from "@/lib/weekly-shift-roster-import";
+import { shiftCodeFromHour } from "@/lib/shift-clock";
 import { WEEKLY_SHIFT_BY_EMPLOYEE_ID } from "@/lib/weekly-shift-roster";
 import type { TeamAssignmentEmployee } from "@/components/orders/team-assignment-panel";
 

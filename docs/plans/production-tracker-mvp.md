@@ -27,7 +27,7 @@ isProject: true
 | Ready to Upload | Manual **main-order** action after all categories have every file at Final QC |
 | Progress | Category QC progress 0–100%; main order progress aggregates category QC progress |
 | Target edit time | Client/category master data supplies target minutes per image |
-| Performance rule | Rolling 5-minute development buckets against target/order average edit time |
+| Performance rule | Realtime pace compares active workflow state against target/order average edit time |
 | Auth | Real employee-backed admin and shift-incharge users plus compatibility logins |
 
 ## Implementation Deviations From Original Plan

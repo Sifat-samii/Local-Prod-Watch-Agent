@@ -4,7 +4,7 @@ import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui";
 import { cn } from "@/lib/utils";
-import { shiftCodeFromHour } from "@/lib/weekly-shift-roster-import";
+import { shiftCodeFromHour } from "@/lib/shift-clock";
 import { WEEKLY_SHIFT_BY_EMPLOYEE_ID } from "@/lib/weekly-shift-roster";
 
 export type TeamAssignmentEmployee = {

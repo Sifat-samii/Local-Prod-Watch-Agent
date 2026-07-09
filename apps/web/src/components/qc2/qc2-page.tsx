@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, PackageCheck } from "lucide-react";
 import {
+  Button,
   Card,
   EmptyState,
   ErrorState,
@@ -44,7 +45,27 @@ function MainOrderPanel({
   onChanged: () => void;
 }) {
   const [expanded, setExpanded] = useState(true);
+  const [markingReady, setMarkingReady] = useState(false);
+  const [actionError, setActionError] = useState("");
   const pendingTotal = main.categories.reduce((sum, c) => sum + c.pendingArrangeCount, 0);
+  const canUpload = main.allFinalQcComplete && !main.readyToUpload && main.status !== "ready_to_upload";
+
+  async function markReadyToUpload() {
+    if (!canUpload || markingReady) return;
+    setMarkingReady(true);
+    setActionError("");
+    const result = await clientFetchJson(`/api/main-orders/${main.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "ready_to_upload" }),
+    });
+    setMarkingReady(false);
+    if (!result.ok) {
+      setActionError(result.error);
+      return;
+    }
+    onChanged();
+  }
 
   return (
     <div className="overflow-hidden rounded-xl border border-border/70 bg-background/30">
@@ -69,8 +90,18 @@ function MainOrderPanel({
             {pendingTotal > 0 && (
               <span className="text-xs font-medium text-amber-600">{pendingTotal} pending arrange</span>
             )}
+            {canUpload && (
+              <Button size="sm" disabled={markingReady} onClick={() => void markReadyToUpload()}>
+                {markingReady ? "Marking…" : "Ready to Upload"}
+              </Button>
+            )}
           </div>
         </div>
+        {actionError && (
+          <p className="ml-6 mt-2 text-xs text-danger" role="alert">
+            {actionError}
+          </p>
+        )}
         <div className="ml-6 mt-3 space-y-1">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>Main order progress</span>
@@ -140,7 +171,7 @@ export function Qc2Page() {
     <div className="space-y-5">
       <PageHeader
         title="QC2 Final Delivery"
-        description="Arrange QC-Completed files into the client's original folder structure under _Final Done, then mark each category and main order as Final QC."
+        description="Arrange QC-Completed files into _Final Done, then mark Ready to Upload when every category has Final QC."
         badge={
           <span className="inline-flex items-center gap-1.5">
             <PackageCheck className="h-5 w-5 text-primary" />

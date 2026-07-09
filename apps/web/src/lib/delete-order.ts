@@ -11,7 +11,6 @@ export async function deleteOrderById(orderId: string) {
   const mainOrderId = order.mainOrderId;
 
   await prisma.agentWatch.deleteMany({ where: { orderId } });
-  await prisma.hourlyPerformance.deleteMany({ where: { orderId } });
   await prisma.order.delete({ where: { id: orderId } });
 
   if (mainOrderId) {

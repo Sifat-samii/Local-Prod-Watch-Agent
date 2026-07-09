@@ -5,9 +5,11 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "@/lib/db";
 import { routeAgentEvent } from "@/lib/event-router";
 import { reconcileOrderFromDisk } from "@/lib/order-reconcile";
+import { backfillMissingQcDurationSecondsForOrder } from "@/lib/workflow-transitions";
 import { registerOrderInventory } from "@/lib/state-engine";
 import { ensureDesignerFolders } from "@/lib/designer-folders";
 import { normalizeTargetKey } from "@/lib/client-target-times";
+import { deleteTestOrderById } from "@/lib/__tests__/test-db-cleanup";
 import type { AgentEventPayload } from "@production-tracker/shared-types";
 
 describe("workflow integration", () => {
@@ -23,19 +25,7 @@ describe("workflow integration", () => {
 
   afterEach(async () => {
     for (const { orderId, dir } of cleanup.splice(0)) {
-      await prisma.correctionLog.deleteMany({ where: { orderId } });
-      await prisma.fileRevertLog.deleteMany({ where: { orderId } });
-      await prisma.fileInstance.deleteMany({ where: { workflowItem: { orderId } } });
-      await prisma.fileEvent.deleteMany({ where: { orderId } });
-      await prisma.fileFlag.deleteMany({ where: { orderId } });
-      await prisma.hourlyPerformance.deleteMany({ where: { orderId } });
-      await prisma.workflowItem.deleteMany({ where: { orderId } });
-      await prisma.workflowFolder.deleteMany({ where: { orderId } });
-      await prisma.orderAssignedQc.deleteMany({ where: { orderId } });
-      await prisma.orderAssignedDesigner.deleteMany({ where: { orderId } });
-      await prisma.orderDiscoveredDesigner.deleteMany({ where: { orderId } });
-      await prisma.agentWatch.deleteMany({ where: { orderId } });
-      await prisma.order.delete({ where: { id: orderId } }).catch(() => {});
+      await deleteTestOrderById(orderId);
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
     if (cleanupTargetClientKeys.length > 0) {
@@ -225,7 +215,7 @@ describe("workflow integration", () => {
     expect(updated?.editDurationSeconds).not.toBeNull();
   });
 
-  it("files anywhere under _Need_QC get Need QC status without wrong-folder flags", async () => {
+  it("files anywhere under _Need_QC get Need QC status", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"], ["Abul Kalam_1474", "Md Asif Babu_1473"]);
     const designerFile = path.join(dir, "Abul Kalam_1474", "photo.tif");
     const nestedNeedQcFile = path.join(dir, "_Need_QC", "Batch A", "photo.tif");
@@ -240,8 +230,6 @@ describe("workflow integration", () => {
     const updated = await item(order.id);
     expect(updated?.status).toBe("need_qc");
     expect(updated?.rawFileName).toBe("photo.tif");
-    expect(updated?.hasWrongFolderStatus).toBe(false);
-    expect(updated?.wrongFolderDetails).toBeNull();
   });
 
   it("same basename with a new image extension updates the visible filename without duplicating the item", async () => {
@@ -280,7 +268,7 @@ describe("workflow integration", () => {
     expect(updatedOrder?.totalImageCount).toBe(2);
   });
 
-  it("Not Started files moved to Need QC keep Not Started plus Wrong Folder", async () => {
+  it("Not Started files moved to Need QC keep Not Started", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const needQcFile = path.join(dir, "_Need_QC", "photo.psd");
     await fs.mkdir(path.dirname(needQcFile), { recursive: true });
@@ -290,23 +278,19 @@ describe("workflow integration", () => {
 
     const updated = await item(order.id);
     expect(updated?.status).toBe("not_started");
-    expect(updated?.hasWrongFolderStatus).toBe(true);
-    expect(updated?.wrongFolderDetails).toContain("_Need_QC");
 
     const rootFile = path.join(dir, "photo.jpg");
     await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: rootFile, fileName: "photo.jpg" }));
     const backAtRoot = await item(order.id);
     expect(backAtRoot?.status).toBe("not_started");
-    expect(backAtRoot?.hasWrongFolderStatus).toBe(false);
 
     await startDesignerInProgress(order.id, dir, { fileName: "photo.psd" });
 
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("in_progress");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
   });
 
-  it("clears Wrong Folder when a file is moved back to its previous valid folder", async () => {
+  it("invalid move to _QC_Done from in_progress leaves status unchanged", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const wrongFile = path.join(dir, "_QC_Done", "photo.psd");
     await fs.mkdir(path.dirname(wrongFile), { recursive: true });
@@ -325,7 +309,6 @@ describe("workflow integration", () => {
 
     const wrong = await item(order.id);
     expect(wrong?.status).toBe("in_progress");
-    expect(wrong?.hasWrongFolderStatus).toBe(true);
 
     await fs.rename(wrongFile, designerFile);
     await routeAgentEvent(
@@ -340,11 +323,9 @@ describe("workflow integration", () => {
 
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("in_progress");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
-    expect(recovered?.wrongFolderDetails).toBeNull();
   });
 
-  it("Need QC wrong in _QC_Done clears when moved back to _Need_QC", async () => {
+  it("Need QC in _QC_Done stays Need QC when moved back to _Need_QC", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const { fileName, needQcFile } = await startNeedQc(order.id, dir);
     const wrongFile = path.join(dir, "_QC_Done", fileName);
@@ -362,8 +343,6 @@ describe("workflow integration", () => {
 
     const wrong = await item(order.id);
     expect(wrong?.status).toBe("need_qc");
-    expect(wrong?.hasWrongFolderStatus).toBe(true);
-    expect(wrong?.wrongFolderDetails).toContain("return to _Need_QC");
 
     await fs.rename(wrongFile, needQcFile);
     await routeAgentEvent(
@@ -378,11 +357,9 @@ describe("workflow integration", () => {
 
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("need_qc");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
-    expect(recovered?.wrongFolderDetails).toBeNull();
   });
 
-  it("Need QC wrong in _QC_Done clears and promotes when moved to QC folder", async () => {
+  it("Need QC in _QC_Done promotes when moved to QC folder", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const { fileName, needQcFile } = await startNeedQc(order.id, dir);
     const wrongFile = path.join(dir, "_QC_Done", fileName);
@@ -402,7 +379,6 @@ describe("workflow integration", () => {
 
     const wrong = await item(order.id);
     expect(wrong?.status).toBe("need_qc");
-    expect(wrong?.hasWrongFolderStatus).toBe(true);
 
     await fs.rename(wrongFile, qcFile);
     await routeAgentEvent(
@@ -417,11 +393,10 @@ describe("workflow integration", () => {
 
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("qc_in_progress");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
     expect(recovered?.qcInProgressAt).toBeTruthy();
   });
 
-  it("Need QC wrong in _Need_Correction clears when moved back to _Need_QC", async () => {
+  it("Need QC in _Need_Correction stays Need QC when moved back to _Need_QC", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const { fileName, needQcFile } = await startNeedQc(order.id, dir);
     const correctionFile = path.join(dir, "_Need_Correction", fileName);
@@ -439,7 +414,6 @@ describe("workflow integration", () => {
 
     const wrong = await item(order.id);
     expect(wrong?.status).toBe("need_qc");
-    expect(wrong?.hasWrongFolderStatus).toBe(true);
 
     await fs.rename(correctionFile, needQcFile);
     await routeAgentEvent(
@@ -454,22 +428,12 @@ describe("workflow integration", () => {
 
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("need_qc");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
   });
 
-  it("reconciliation clears Wrong Folder when a Not Started file is back in the order root", async () => {
+  it("reconciliation updates root file metadata for not_started items", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const rootFile = path.join(dir, "photo.psd");
 
-    const photoItem = await item(order.id, "photo");
-    await prisma.workflowItem.update({
-      where: { id: photoItem!.id },
-      data: {
-        hasWrongFolderStatus: true,
-        wrongFolderDetails: "\"photo.psd\" is not_started and cannot enter _QC_Done.",
-        wrongFolderAt: new Date(),
-      },
-    });
     await fs.rm(path.join(dir, "photo.jpg"));
     await fs.writeFile(rootFile, "raw-image-data");
 
@@ -478,8 +442,6 @@ describe("workflow integration", () => {
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("not_started");
     expect(recovered?.rawFileName).toBe("photo.psd");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
-    expect(recovered?.wrongFolderDetails).toBeNull();
   });
 
   it("QC folder paste renames old In QC behavior to QC In Progress", async () => {
@@ -525,7 +487,6 @@ describe("workflow integration", () => {
 
     const updated = await item(order.id);
     expect(updated?.status).toBe("qc_in_progress");
-    expect(updated?.hasWrongFolderStatus).toBe(false);
     expect(updated?.qcName).toBe("_CH_Md. Saydul Islam_1060_QC");
   });
 
@@ -636,7 +597,6 @@ describe("workflow integration", () => {
 
     const updated = await item(order.id, "photo", "ProductFolder/photo.jpg");
     expect(updated?.status).toBe("need_correction");
-    expect(updated?.hasWrongFolderStatus).toBe(false);
   });
 
   it("Need Correction pickup moves to In Progress in designer folder", async () => {
@@ -806,8 +766,6 @@ describe("workflow integration", () => {
 
     const updated = await item(order.id);
     expect(updated?.status).toBe("in_progress");
-    expect(updated?.hasWrongFolderStatus).toBe(true);
-    expect(updated?.wrongFolderDetails).toContain("_Need_Correction");
   });
 
   it("_QC_Done completes QC In Progress file and marks the category QC Done", async () => {
@@ -835,6 +793,70 @@ describe("workflow integration", () => {
     expect(updatedOrder?.status).toBe("qc_done");
   });
 
+  it("reconciliation captures QC1 duration when a QC In Progress file lands in _QC_Done", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"]);
+    const designerFile = path.join(dir, "Abul Kalam_1474", "photo.psd");
+    const needQcFile = path.join(dir, "_Need_QC", "photo.psd");
+    const qcFile = path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060_QC", "photo.psd");
+    const readyFile = path.join(dir, "_QC_Done", "photo.psd");
+    for (const filePath of [designerFile, needQcFile, qcFile]) {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, "edited");
+    }
+
+    await startDesignerInProgress(order.id, dir, { fileName: "photo.psd" });
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: needQcFile, fileName: "photo.psd" }));
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: qcFile, fileName: "photo.psd" }));
+    expect((await item(order.id))?.status).toBe("qc_in_progress");
+
+    // Simulate a completion picked up only by disk reconciliation (no _QC_Done event).
+    await fs.mkdir(path.dirname(readyFile), { recursive: true });
+    await fs.rename(qcFile, readyFile);
+    await reconcileOrderFromDisk(order.id, dir);
+
+    const updated = await item(order.id);
+    expect(updated?.status).toBe("completed");
+    expect(updated?.completedAt).toBeTruthy();
+    expect(updated?.qcDurationSeconds).not.toBeNull();
+  });
+
+  it("backfills qcDurationSeconds from QC In Progress and Completed timestamps", async () => {
+    const { order, dir } = await setupOrder(["photo.jpg"]);
+    const designerFile = path.join(dir, "Abul Kalam_1474", "photo.psd");
+    const needQcFile = path.join(dir, "_Need_QC", "photo.psd");
+    const qcFile = path.join(dir, "_Need_QC", "_CH_Md. Saydul Islam_1060_QC", "photo.psd");
+    const readyFile = path.join(dir, "_QC_Done", "photo.psd");
+    for (const filePath of [designerFile, needQcFile, qcFile, readyFile]) {
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, "edited");
+    }
+
+    await startDesignerInProgress(order.id, dir, { fileName: "photo.psd" });
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: needQcFile, fileName: "photo.psd" }));
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: qcFile, fileName: "photo.psd" }));
+    await routeAgentEvent(agentEvent(order.id, dir, { eventType: "file_created", filePath: readyFile, fileName: "photo.psd" }));
+
+    const workflowItem = await item(order.id);
+    expect(workflowItem?.status).toBe("completed");
+
+    const qcStart = new Date("2026-07-06T10:00:00.000Z");
+    const qcEnd = new Date("2026-07-06T10:22:00.000Z");
+    await prisma.workflowItem.update({
+      where: { id: workflowItem!.id },
+      data: {
+        qcInProgressAt: qcStart,
+        completedAt: qcEnd,
+        qcDurationSeconds: null,
+      },
+    });
+
+    const backfilled = await backfillMissingQcDurationSecondsForOrder(order.id);
+    expect(backfilled).toBe(1);
+
+    const restored = await item(order.id);
+    expect(restored?.qcDurationSeconds).toBe(22 * 60);
+  });
+
   it("QC folder delete followed by _QC_Done create completes without qc_revert (split move)", async () => {
     const { order, dir } = await setupOrder(["photo.jpg"]);
     const designerFile = path.join(dir, "Abul Kalam_1474", "photo.psd");
@@ -859,9 +881,7 @@ describe("workflow integration", () => {
 
     const updated = await item(order.id);
     expect(updated?.status).toBe("completed");
-    expect(updated?.hasWrongFolderStatus).toBe(false);
     expect(await prisma.fileFlag.findFirst({ where: { workflowItemId: updated!.id, flagType: "qc_revert" } })).toBeNull();
-    expect(await prisma.fileFlag.findFirst({ where: { workflowItemId: updated!.id, flagType: "wrong_folder" } })).toBeNull();
   });
 
   it("reconciliation recovers need_qc + qc_revert items when file is in _QC_Done", async () => {
@@ -890,7 +910,6 @@ describe("workflow integration", () => {
 
     const recovered = await item(order.id);
     expect(recovered?.status).toBe("completed");
-    expect(recovered?.hasWrongFolderStatus).toBe(false);
     expect(await prisma.fileFlag.findFirst({ where: { workflowItemId: recovered!.id, flagType: "qc_revert" } })).toBeNull();
   });
 
@@ -1164,8 +1183,6 @@ describe("workflow integration", () => {
 
     const after = await item(order.id);
     expect(after?.status).toBe("need_qc");
-    expect(after?.hasWrongFolderStatus).toBe(false);
-    expect(after?.wrongFolderDetails).toBeNull();
   });
 
   it("duplicate Need QC paste events create only one file instance", async () => {
@@ -1305,7 +1322,6 @@ describe("workflow integration", () => {
       where: { orderId: order.id, flagType: "duplicate_file_name" },
     });
     expect(duplicateFlags).toHaveLength(2);
-    expect(itemA?.hasWrongFolderStatus).toBe(false);
   });
 
   it("tracks in_progress when a nested batch folder is copied into a designer folder", async () => {

@@ -55,6 +55,7 @@ import {
   buildQcInProgressPatch,
   buildQcRevertPatch,
   canSubmitItemToNeedQc,
+  computeQcDurationSeconds,
   latestImageFileData,
 } from "./workflow-transitions";
 
@@ -775,19 +776,13 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           filePath: path.join(orderPath, loc.relativePath),
         });
         if (recovered?.recoveredFromRevert && recovered.item.id === item.id) {
-          let qcDurationSeconds: number | null = null;
-          if (recovered.qcInProgressAt) {
-            qcDurationSeconds = Math.max(
-              0,
-              Math.floor((occurredAt.getTime() - recovered.qcInProgressAt.getTime()) / 1000)
-            );
-          }
+          const qcDurationSeconds = computeQcDurationSeconds(recovered.qcInProgressAt, occurredAt);
           await prisma.workflowItem.update({
             where: { id: item.id },
             data: buildCompletedPatch({
               fileName: loc.fileName,
               occurredAt,
-              qcDurationSeconds,
+              ...(qcDurationSeconds != null ? { qcDurationSeconds } : {}),
             }),
           });
           await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
@@ -808,12 +803,14 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         changed = true;
       }
       if (item.status !== "completed" || item.completedFileName !== loc.fileName) {
+        const qcDurationSeconds = computeQcDurationSeconds(item.qcInProgressAt, item.completedAt ?? occurredAt);
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: buildCompletedPatch({
             fileName: loc.fileName,
             occurredAt,
             completedAt: item.completedAt,
+            ...(qcDurationSeconds != null ? { qcDurationSeconds } : {}),
           }),
         });
         changed = true;

@@ -10,6 +10,10 @@ import { getShifts } from "./analytics";
 import { getCurrentShiftFromHour } from "./performance";
 import { publishEvent } from "./realtime";
 
+const LIVE_OVERTIME_REFRESH_MIN_INTERVAL_MS = 30_000;
+let lastLiveOvertimeRefreshAt = 0;
+let liveOvertimeRefreshPromise: Promise<void> | null = null;
+
 export type ScheduledShiftBounds = {
   employeeId: string;
   employeeName: string;
@@ -257,8 +261,7 @@ export async function processOvertimeForWorkflowItem(workflowItemId: string): Pr
   }
 }
 
-/** Refresh live OT markers for in-progress work past scheduled end (monitoring only). */
-export async function refreshLiveOvertimeMarkers(now = new Date()): Promise<void> {
+async function refreshLiveOvertimeMarkersNow(now: Date): Promise<void> {
   const shifts = await getShifts();
   const shift = getCurrentShiftFromHour(now.getHours(), shifts);
   if (!shift) return;
@@ -324,6 +327,19 @@ export async function refreshLiveOvertimeMarkers(now = new Date()): Promise<void
       });
     }
   }
+}
+
+/** Refresh live OT markers for in-progress work past scheduled end (monitoring only). */
+export async function refreshLiveOvertimeMarkers(now = new Date()): Promise<void> {
+  const nowMs = now.getTime();
+  if (liveOvertimeRefreshPromise) return liveOvertimeRefreshPromise;
+  if (nowMs - lastLiveOvertimeRefreshAt < LIVE_OVERTIME_REFRESH_MIN_INTERVAL_MS) return;
+
+  lastLiveOvertimeRefreshAt = nowMs;
+  liveOvertimeRefreshPromise = refreshLiveOvertimeMarkersNow(now).finally(() => {
+    liveOvertimeRefreshPromise = null;
+  });
+  return liveOvertimeRefreshPromise;
 }
 
 export async function getOvertimeSessionsForWorkDate(workDate: string) {

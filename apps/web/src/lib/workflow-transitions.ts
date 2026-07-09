@@ -33,6 +33,42 @@ export function computeEditDurationSeconds(
   };
 }
 
+export function computeQcDurationSeconds(
+  qcInProgressAt: Date | null | undefined,
+  completedAt: Date | null | undefined
+): number | null {
+  if (!qcInProgressAt || !completedAt) return null;
+  return Math.max(0, Math.floor((completedAt.getTime() - qcInProgressAt.getTime()) / 1000));
+}
+
+export async function backfillMissingQcDurationSecondsForOrder(orderId: string): Promise<number> {
+  const items = await prisma.workflowItem.findMany({
+    where: {
+      orderId,
+      qcDurationSeconds: null,
+      qcInProgressAt: { not: null },
+      completedAt: { not: null },
+    },
+    select: {
+      id: true,
+      qcInProgressAt: true,
+      completedAt: true,
+    },
+  });
+
+  let updated = 0;
+  for (const item of items) {
+    const qcDurationSeconds = computeQcDurationSeconds(item.qcInProgressAt, item.completedAt);
+    if (qcDurationSeconds == null) continue;
+    await prisma.workflowItem.update({
+      where: { id: item.id },
+      data: { qcDurationSeconds },
+    });
+    updated++;
+  }
+  return updated;
+}
+
 export function buildInProgressPatch(options: {
   fileName: string;
   designerLabel: string;
