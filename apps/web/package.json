@@ -15,8 +15,9 @@
     "db:import-employees": "tsx prisma/import-employees.ts"
   },
   "dependencies": {
-    "@production-tracker/shared-types": "workspace:*",
     "@prisma/client": "^6.5.0",
+    "@production-tracker/shared-types": "workspace:*",
+    "@vercel/speed-insights": "^2.0.0",
     "bcryptjs": "^3.0.2",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
