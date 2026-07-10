@@ -12,6 +12,11 @@ import {
   deleteTestMainOrderById,
   deleteTestOrderById,
 } from "@/lib/__tests__/test-db-cleanup";
+import {
+  ensureFinalDoneMainOrderTree,
+  resolveCategoryFinalDonePath,
+  type DeliveryTreeNode,
+} from "@/lib/qc2-paths";
 
 describe("qc2 arrange integration", () => {
   let shiftId: string;
@@ -233,5 +238,129 @@ describe("qc2 arrange integration", () => {
     await arrangeOrderToFinalDone(catB.order.id, { mode: "execute" });
     main = await prisma.mainOrder.findUnique({ where: { id: mainOrder.id } });
     expect(main?.status).toBe("final_qc");
+  });
+
+  it("arranges into Tiff-mirrored nested category paths", async () => {
+    const finalRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pt-qc2-tiff-final-"));
+    cleanupDirs.push(finalRoot);
+
+    const mainFolderPath = path.join(finalRoot, "2026", "ClientA", "Main order folder");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pt-qc2-tiff-src-"));
+    cleanupDirs.push(dir);
+
+    const inventoryPath = "Batch A/SubFolder/SubFolder/photo.jpg";
+    const filePath = path.join(dir, ...inventoryPath.split("/"));
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, "raw-image-data");
+
+    const deliveryTree: DeliveryTreeNode[] = [
+      {
+        name: "folder",
+        relativePath: "folder",
+        children: [
+          {
+            name: "Category2",
+            relativePath: "folder/Category2",
+            children: [
+              {
+                name: "Batch A",
+                relativePath: "folder/Category2/Batch A",
+                children: [
+                  {
+                    name: "SubFolder",
+                    relativePath: "folder/Category2/Batch A/SubFolder",
+                    children: [
+                      {
+                        name: "SubFolder",
+                        relativePath: "folder/Category2/Batch A/SubFolder/SubFolder",
+                        children: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    await ensureFinalDoneMainOrderTree(finalRoot, mainFolderPath, deliveryTree);
+
+    const finalDoneCat = resolveCategoryFinalDonePath(
+      finalRoot,
+      mainFolderPath,
+      "folder/Category2"
+    );
+    expect(finalDoneCat).toBe(
+      path.join(finalRoot, "2026", "ClientA", "Main order folder", "Tiff", "folder", "Category2")
+    );
+    await expect(fs.access(finalDoneCat!)).resolves.toBeUndefined();
+    await expect(
+      fs.access(
+        path.join(
+          finalDoneCat!,
+          "Batch A",
+          "SubFolder",
+          "SubFolder"
+        )
+      )
+    ).resolves.toBeUndefined();
+
+    const order = await prisma.order.create({
+      data: {
+        folderName: `QC2_Tiff_${Date.now()}`,
+        folderPath: dir,
+        avgEditMinutes: 15,
+        status: "not_started",
+        shiftId,
+        finalDonePath: finalDoneCat,
+      },
+    });
+    cleanupOrders.push(order.id);
+
+    await registerOrderInventory(order.id, dir);
+
+    const item = await prisma.workflowItem.findFirst({ where: { orderId: order.id } });
+    expect(item).toBeTruthy();
+
+    const editedName = `${item!.baseName}.psd`;
+    await prisma.workflowItem.update({
+      where: { id: item!.id },
+      data: {
+        status: "completed",
+        completedFileName: editedName,
+        completedAt: new Date(),
+        qcName: "QC",
+      },
+    });
+
+    const qcDoneFile = path.join(
+      dir,
+      "_QC_Done",
+      "Batch A",
+      "SubFolder",
+      "SubFolder",
+      editedName
+    );
+    await fs.mkdir(path.dirname(qcDoneFile), { recursive: true });
+    await fs.writeFile(qcDoneFile, "qc-approved");
+
+    const result = await arrangeOrderToFinalDone(order.id, { mode: "execute" });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toBe(1);
+
+    const target = path.join(
+      finalDoneCat!,
+      "Batch A",
+      "SubFolder",
+      "SubFolder",
+      editedName
+    );
+    await expect(fs.access(target)).resolves.toBeUndefined();
+
+    const updatedItem = await prisma.workflowItem.findFirst({ where: { orderId: order.id } });
+    expect(updatedItem?.hasFinalQc).toBe(true);
+    expect(updatedItem?.finalQcRelativePath).toBe("Batch A/SubFolder/SubFolder/photo.psd");
   });
 });

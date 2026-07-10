@@ -7,16 +7,16 @@ export async function GET(req: NextRequest) {
     await requireSession(["shift_incharge", "admin"]);
 
     const orderId = req.nextUrl.searchParams.get("orderId");
-    const overview = await getOrdersOverview();
 
     if (orderId) {
       const categoryDetail = await getCategoryOverviewDetail(orderId);
       if (!categoryDetail) {
         return NextResponse.json({ error: "Order not found" }, { status: 404 });
       }
-      return NextResponse.json({ ...overview, categoryDetail });
+      return NextResponse.json({ categoryDetail });
     }
 
+    const overview = await getOrdersOverview();
     return NextResponse.json(overview);
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";

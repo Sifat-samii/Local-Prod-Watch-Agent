@@ -15,11 +15,16 @@ import { NoShiftConfiguredError, requireCurrentShiftId } from "@/lib/shift-resol
 import { designerKeysMatch, isValidAssignmentFormat, isValidQcAssignmentFormat, qcKeysMatch } from "@/lib/folder-utils";
 import {
   ensureDesignerFolders,
-  ensureFinalDoneCategoryFolder,
   ensureQcFolders,
   ensureSystemOrderFolders,
 } from "@/lib/designer-folders";
-import { resolveCategoryRelativePath } from "@/lib/qc2-paths";
+import {
+  ensureFinalDoneCategoryFolder,
+  ensureFinalDoneMainOrderTree,
+  filterClientDeliveryTree,
+  parseDeliveryTreeJson,
+  resolveCategoryRelativePath,
+} from "@/lib/qc2-paths";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 
@@ -78,7 +83,16 @@ const workflowItemSelect = {
   },
 };
 
+const registeredWorkflowItemSelect = {
+  id: true,
+  status: true,
+  hasFinalQc: true,
+};
+
 type WorkflowItemQueryRow = {
+  id?: string;
+  status?: string;
+  hasFinalQc?: boolean;
   fileFlags?: Array<{
     id: string;
     flagType: string;
@@ -136,6 +150,38 @@ const categoryOrderInclude = {
   fileRevertLogs: { orderBy: { occurredAt: "desc" as const } },
   correctionLogs: { orderBy: { occurredAt: "desc" as const } },
 };
+
+const liveCategoryOrderInclude = {
+  shift: { select: { id: true, name: true } },
+  assignedDesigners: true,
+  assignedQcs: true,
+  workflowItems: {
+    select: workflowItemSelect,
+    orderBy: { baseName: "asc" as const },
+  },
+  fileRevertLogs: {
+    select: { reclaimedAt: true },
+    orderBy: { occurredAt: "desc" as const },
+  },
+};
+
+const registeredCategoryOrderInclude = {
+  shift: { select: { id: true, name: true } },
+  assignedDesigners: true,
+  assignedQcs: true,
+  workflowItems: {
+    select: registeredWorkflowItemSelect,
+    orderBy: { baseName: "asc" as const },
+  },
+};
+
+const CLOSED_ORDER_STATUSES = ["ready_to_upload", "uploaded"];
+
+function statusWhere(status: string | null, scope: string | null) {
+  if (status) return { status };
+  if (scope === "active") return { status: { notIn: CLOSED_ORDER_STATUSES } };
+  return undefined;
+}
 
 async function addDesignersToOrder(orderId: string, shiftId: string, rawNames: string[]) {
   const order = await prisma.order.findUnique({ where: { id: orderId }, select: { folderPath: true } });
@@ -197,14 +243,23 @@ export async function GET(req: NextRequest) {
     await requireSession(["shift_incharge", "admin"]);
     const status = req.nextUrl.searchParams.get("status");
     const shape = req.nextUrl.searchParams.get("shape");
+    const scope = req.nextUrl.searchParams.get("scope");
+    const view = req.nextUrl.searchParams.get("view");
     const mainOrdersOnly = shape === "main-orders";
+    const filteredStatusWhere = statusWhere(status, scope);
+    const include =
+      view === "registered"
+        ? registeredCategoryOrderInclude
+        : view === "live"
+          ? liveCategoryOrderInclude
+          : categoryOrderInclude;
 
     const mainOrdersRaw = await prisma.mainOrder.findMany({
-      where: status ? { status } : undefined,
+      where: filteredStatusWhere,
       include: {
         categoryOrders: {
-          where: status ? { status } : undefined,
-          include: categoryOrderInclude,
+          where: filteredStatusWhere,
+          include,
           orderBy: { orderCategoryName: "asc" },
         },
       },
@@ -218,9 +273,9 @@ export async function GET(req: NextRequest) {
     const orphanOrders = await prisma.order.findMany({
       where: {
         mainOrderId: null,
-        ...(status ? { status } : {}),
+        ...(filteredStatusWhere ?? {}),
       },
-      include: categoryOrderInclude,
+      include,
       orderBy: { registeredAt: "desc" },
     });
 
@@ -242,8 +297,8 @@ export async function GET(req: NextRequest) {
       ? undefined
       : (
           await prisma.order.findMany({
-            where: status ? { status } : undefined,
-            include: categoryOrderInclude,
+            where: filteredStatusWhere,
+            include,
             orderBy: { registeredAt: "desc" },
           })
         ).map(normalizeCategoryOrderRelations);
@@ -339,7 +394,7 @@ export async function POST(req: NextRequest) {
       registeredById: session.id,
     });
 
-    // Mirror the client's folder tree under _Final Done before any production folders are created.
+    // Snapshot and mirror the client's folder tree under _Final Done/.../Tiff/.
     await captureMainOrderDeliveryTree(mainOrder.id).catch(() => {});
 
     let finalDoneOrderPath: string | null = null;
@@ -349,10 +404,30 @@ export async function POST(req: NextRequest) {
       } catch {
         return NextResponse.json({ error: "_Final Done path does not exist" }, { status: 400 });
       }
+
+      const mainWithTree = await prisma.mainOrder.findUnique({
+        where: { id: mainOrder.id },
+        select: { deliveryTreeJson: true },
+      });
+      const deliveryTree = filterClientDeliveryTree(
+        parseDeliveryTreeJson(mainWithTree?.deliveryTreeJson)
+      );
+      if (deliveryTree.length > 0) {
+        await ensureFinalDoneMainOrderTree(
+          finalDoneRootPath,
+          mainFolderPath,
+          deliveryTree
+        ).catch(() => {});
+      }
+
+      const categoryRelativePath = resolveCategoryRelativePath(
+        mainFolderPath,
+        trackedFolderPath
+      );
       finalDoneOrderPath = await ensureFinalDoneCategoryFolder(
         finalDoneRootPath,
-        mainFolderName || folderName,
-        resolveCategoryRelativePath(mainFolderPath, trackedFolderPath)
+        mainFolderPath,
+        categoryRelativePath
       );
       if (!finalDoneOrderPath) {
         return NextResponse.json({ error: "Invalid _Final Done path or folder names" }, { status: 400 });

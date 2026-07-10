@@ -14,6 +14,7 @@ import {
   type QcDoneScanEntry,
   type WorkflowItemArrangeInput,
 } from "./qc2-delivery";
+import { syncOrderFinalDonePath } from "./qc2-paths";
 
 const ARRANGE_ITEM_SELECT = {
   id: true,
@@ -134,6 +135,8 @@ async function scanQcDoneFiles(qcDoneRoot: string): Promise<QcDoneScanEntry[]> {
 }
 
 async function loadArrangeContext(orderId: string): Promise<ArrangeContext | null> {
+  await syncOrderFinalDonePath(orderId).catch(() => {});
+
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     select: {

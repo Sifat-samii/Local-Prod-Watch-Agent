@@ -28,7 +28,7 @@ const REALTIME_EVENT_SET = new Set<string>(REALTIME_EVENT_TYPES);
 const INSTANT_REFRESH_DEBOUNCE_MS = 150;
 const DEFERRED_REFRESH_DEBOUNCE_MS = 450;
 const SSE_RECONNECT_MS = 1500;
-const DEFAULT_REALTIME_POLL_MS = 15000;
+const DEFAULT_REALTIME_POLL_MS = 0;
 
 function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: number) {
   const onRefreshRef = useRef(onRefresh);

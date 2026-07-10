@@ -1466,7 +1466,7 @@ export function ShiftDashboardPage() {
   }, []);
 
   // The dashboard payload is intentionally broad; SSE handles status changes, polling is only a fallback.
-  useRealtime(useCallback(() => load(true), [load]), { pollMs: 15_000 });
+  useRealtime(useCallback(() => load(true), [load]), { pollMs: 0 });
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);

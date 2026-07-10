@@ -119,6 +119,12 @@ export function DashboardNav({ user, links }: { user: SessionUser; links: AppNav
 
   return (
     <>
+      {pendingHref ? (
+        <div className="fixed left-0 top-0 z-[60] h-0.5 w-full bg-primary/10">
+          <div className="h-full w-2/3 animate-pulse bg-primary" />
+        </div>
+      ) : null}
+
       <header className="sticky top-0 z-30 border-b border-border/50 bg-sidebar/95 backdrop-blur-md supports-[backdrop-filter]:bg-sidebar/85 shadow-[0_4px_18px_rgba(15,23,42,0.08)]">
         <div className="w-full px-3 lg:px-5">
           <div className="flex h-[60px] items-center gap-2.5 lg:gap-3">

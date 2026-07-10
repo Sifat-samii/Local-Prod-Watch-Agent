@@ -32,6 +32,7 @@ No global dashboard, order, report, or count query was found in the protected la
 - Lazy-loaded `ShiftRosterPopup` on click.
 - Replaced the roster import dependency with a tiny shared clock helper.
 - Removed manual hover/focus prefetching and kept normal `Link` navigation.
+- Added immediate top-bar route progress feedback from the small nav client island.
 
 ## Measurements
 
@@ -63,6 +64,14 @@ The exact next target should be page-owned refresh behavior:
 3. Split details, logs, and per-file panels behind user intent.
 4. Add route-specific skeletons for `/admin/overview`, `/shift-incharge/shift-dashboard`, `/shift-incharge/production`, and `/shift-incharge/orders` that match the real first paint.
 5. Run browser traces with Lighthouse or Playwright once a browser runner is available, then confirm the real LCP element per route.
+
+## Latest Implementation Note
+
+Date: 2026-07-10
+
+The app shell should remain a shared module, but only for lightweight navigation, identity display, logout, and transition feedback. The correct performance model is not to duplicate a separate navbar per page; it is to keep one server-rendered shell and a tiny client nav island, while every heavy route owns its own data fetching and loading state.
+
+The latest pass added route transition feedback without adding global data fetching. Slow routes should now show an immediate pending state in the nav and a top progress bar while their page-specific server/API work completes.
 
 ## Runtime Notes
 

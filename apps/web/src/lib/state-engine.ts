@@ -64,6 +64,7 @@ import {
   latestImageFileData,
 } from "./workflow-transitions";
 import { ensureFinalDoneDeliveryFolders } from "./designer-folders";
+import { shouldIncludeInClientDeliveryTree } from "./folder-utils";
 import { extractDeliveryFolderPrefixes } from "./qc2-delivery";
 
 export async function scanOrderFolder(orderPath: string): Promise<ScanFileEntry[]> {
@@ -196,6 +197,7 @@ export async function captureMainOrderDeliveryTree(mainOrderId: string): Promise
     const nodes = [];
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith("_")) continue;
+      if (!shouldIncludeInClientDeliveryTree(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const relativePath = path.relative(main!.mainFolderPath, full).split(path.sep).join("/");
       nodes.push({ name: entry.name, relativePath, children: await walk(full, depth + 1) });

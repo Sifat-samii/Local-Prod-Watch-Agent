@@ -6,7 +6,7 @@ import { hasEffectiveWrongFolderStatus } from "./wrong-folder-recovery";
 
 /**
  * QC2 delivery: pure logic for arranging QC-Completed files from `_QC_Done`
- * into the client's original folder layout under `_Final Done/<main>/<category>`.
+ * into the client's original folder layout under `_Final Done/.../Tiff/<category>/`.
  *
  * This module has no filesystem or database side effects so it can be unit
  * tested in isolation. Filesystem orchestration lives in `qc2-arrange.ts`.

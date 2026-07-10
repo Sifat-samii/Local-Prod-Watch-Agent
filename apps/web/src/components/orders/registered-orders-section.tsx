@@ -350,7 +350,9 @@ export function RegisteredOrdersSection({ refreshKey = 0 }: { refreshKey?: numbe
   const [qcOptions, setQcOptions] = useState<TeamAssignmentEmployee[]>([]);
 
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders?shape=main-orders");
+    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>(
+      "/api/orders?shape=main-orders&view=registered"
+    );
     if (result.ok) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
@@ -390,8 +392,7 @@ export function RegisteredOrdersSection({ refreshKey = 0 }: { refreshKey?: numbe
 
   useEffect(() => {
     void fetchOrders();
-    void loadOrdersWithSync();
-  }, [fetchOrders, loadOrdersWithSync, refreshKey]);
+  }, [fetchOrders, refreshKey]);
 
   useRealtime(fetchOrders);
 

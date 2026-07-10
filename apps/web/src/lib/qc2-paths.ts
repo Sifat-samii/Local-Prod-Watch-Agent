@@ -2,6 +2,10 @@ import fs from "fs/promises";
 import path from "path";
 import { prisma } from "./db";
 import { isClientInventoryRelativePath, shouldIncludeInClientDeliveryTree } from "./folder-utils";
+
+/** Delivery wrapper folder inside the mirrored main-order path under `_Final Done`. */
+export const FINAL_DONE_TIFF_FOLDER = "Tiff";
+
 export type DeliveryTreeNode = {
   name: string;
   relativePath: string;
@@ -36,8 +40,56 @@ function isPathInside(parent: string, child: string): boolean {
 }
 
 /**
+ * Mirror the client's main-order location under `_Final Done` using the same
+ * drive-relative path (e.g. `2026/ClientA/Main order folder`).
+ */
+export function resolveMainOrderMirrorRelativePath(
+  finalDoneRootPath: string,
+  mainFolderPath: string
+): string {
+  const finalRoot = path.resolve(finalDoneRootPath.trim());
+  const mainResolved = path.resolve(mainFolderPath.trim());
+  const driveRoot = path.parse(finalRoot).root || path.parse(mainResolved).root;
+
+  if (driveRoot && path.parse(mainResolved).root === driveRoot) {
+    const rel = path.relative(driveRoot, mainResolved);
+    if (!rel.startsWith("..") && !path.isAbsolute(rel) && rel.length > 0) {
+      return normalizeRelativeFolderPath(rel.split(path.sep).join("/"));
+    }
+  }
+
+  return normalizeRelativeFolderPath(path.basename(mainResolved));
+}
+
+/**
+ * `_Final Done/.../<mirrored main order folder>/` (without `Tiff`).
+ */
+export function resolveMainOrderFinalDoneBase(
+  finalDoneRootPath: string,
+  mainFolderPath: string
+): string | null {
+  const root = path.resolve(finalDoneRootPath.trim());
+  if (!root) return null;
+
+  const mirrorRel = resolveMainOrderMirrorRelativePath(finalDoneRootPath, mainFolderPath);
+  const base = mirrorRel
+    ? path.resolve(root, ...mirrorRel.split("/"))
+    : path.resolve(root, path.basename(mainFolderPath));
+
+  if (!isPathInside(root, base)) return null;
+  return base;
+}
+
+/** `_Final Done/.../<mirrored main order>/Tiff/`. */
+export function resolveTiffRoot(finalDoneRootPath: string, mainFolderPath: string): string | null {
+  const base = resolveMainOrderFinalDoneBase(finalDoneRootPath, mainFolderPath);
+  if (!base) return null;
+  return path.resolve(base, FINAL_DONE_TIFF_FOLDER);
+}
+
+/**
  * Path from the main order root to a registered category folder.
- * Example: `ClientA/Season2026/Category1`
+ * Example: `folder/Category2` or `Category1`
  */
 export function resolveCategoryRelativePath(
   mainFolderPath: string,
@@ -52,53 +104,56 @@ export function resolveCategoryRelativePath(
 
 /**
  * Full per-category `_Final Done` folder:
- * `<finalDoneRoot>/<main order name>/<category path under main>/`
+ * `<finalDoneRoot>/<mirrored main>/<Tiff>/<category path under main>/`
  */
 export function resolveCategoryFinalDonePath(
   finalDoneRootPath: string,
-  mainFolderName: string,
+  mainFolderPath: string,
   categoryRelativePath: string
 ): string | null {
-  const root = path.resolve(finalDoneRootPath.trim());
-  const mainName = mainFolderName.trim();
-  if (!root || !mainName) return null;
-
-  const mainFolderPath = path.resolve(root, mainName);
-  if (path.dirname(mainFolderPath) !== root) return null;
+  const tiffRoot = resolveTiffRoot(finalDoneRootPath, mainFolderPath);
+  if (!tiffRoot) return null;
 
   const categoryRel = normalizeRelativeFolderPath(categoryRelativePath);
   const categoryFolderPath = categoryRel
-    ? path.resolve(mainFolderPath, ...categoryRel.split("/"))
-    : mainFolderPath;
+    ? path.resolve(tiffRoot, ...categoryRel.split("/"))
+    : tiffRoot;
 
-  if (!isPathInside(mainFolderPath, categoryFolderPath)) return null;
+  if (!isPathInside(tiffRoot, categoryFolderPath)) return null;
   return categoryFolderPath;
 }
 
-/** Create `_Final Done/<main order name>/` if needed. */
+/** Create the mirrored main-order folder under `_Final Done` if needed. */
 export async function ensureFinalDoneOrderFolder(
   finalDoneRootPath: string,
-  mainOrderName: string
+  mainFolderPath: string
 ): Promise<string | null> {
-  const root = path.resolve(finalDoneRootPath.trim());
-  const name = mainOrderName.trim();
-  if (!root || !name) return null;
-
-  const orderFolderPath = path.resolve(root, name);
-  if (path.dirname(orderFolderPath) !== root) return null;
+  const orderFolderPath = resolveMainOrderFinalDoneBase(finalDoneRootPath, mainFolderPath);
+  if (!orderFolderPath) return null;
   await fs.mkdir(orderFolderPath, { recursive: true });
   return orderFolderPath;
 }
 
-/** Create the nested category folder under `_Final Done/<main>/...`. */
+/** Create the `Tiff` delivery root under the mirrored main-order folder. */
+export async function ensureFinalDoneTiffFolder(
+  finalDoneRootPath: string,
+  mainFolderPath: string
+): Promise<string | null> {
+  const tiffPath = resolveTiffRoot(finalDoneRootPath, mainFolderPath);
+  if (!tiffPath) return null;
+  await fs.mkdir(tiffPath, { recursive: true });
+  return tiffPath;
+}
+
+/** Create the nested category folder under `_Final Done/.../Tiff/...`. */
 export async function ensureFinalDoneCategoryFolder(
   finalDoneRootPath: string,
-  mainOrderName: string,
+  mainFolderPath: string,
   categoryRelativePath: string
 ): Promise<string | null> {
   const categoryFolderPath = resolveCategoryFinalDonePath(
     finalDoneRootPath,
-    mainOrderName,
+    mainFolderPath,
     categoryRelativePath
   );
   if (!categoryFolderPath) return null;
@@ -108,26 +163,27 @@ export async function ensureFinalDoneCategoryFolder(
 }
 
 /**
- * Mirror the client's main-order directory tree under `_Final Done/<main>/`.
- * Directories only; category workflow folders (`_Need_QC`, etc.) are excluded at capture time.
+ * Mirror the client's main-order directory tree under `_Final Done/.../Tiff/`.
+ * Directories only; pipeline folders are excluded via `filterClientDeliveryTree`.
  */
 export async function ensureFinalDoneMainOrderTree(
   finalDoneRootPath: string,
-  mainFolderName: string,
+  mainFolderPath: string,
   treeNodes: DeliveryTreeNode[]
 ): Promise<string[]> {
-  const mainFolderPath = await ensureFinalDoneOrderFolder(finalDoneRootPath, mainFolderName);
-  if (!mainFolderPath) return [];
+  await ensureFinalDoneOrderFolder(finalDoneRootPath, mainFolderPath);
+  const tiffRoot = await ensureFinalDoneTiffFolder(finalDoneRootPath, mainFolderPath);
+  if (!tiffRoot) return [];
 
-  const finalDoneMainPath = mainFolderPath;
+  const deliveryRoot = tiffRoot;
   const created: string[] = [];
 
   async function walk(nodes: DeliveryTreeNode[]) {
     for (const node of filterClientDeliveryTree(nodes)) {
       const relative = normalizeRelativeFolderPath(node.relativePath);
       if (!relative || !isClientInventoryRelativePath(relative)) continue;
-      const target = path.resolve(finalDoneMainPath, ...relative.split("/"));
-      if (!isPathInside(finalDoneMainPath, target)) continue;
+      const target = path.resolve(deliveryRoot, ...relative.split("/"));
+      if (!isPathInside(deliveryRoot, target)) continue;
       await fs.mkdir(target, { recursive: true });
       created.push(relative);
       await walk(node.children ?? []);
@@ -163,7 +219,6 @@ export async function syncOrderFinalDonePath(orderId: string): Promise<string | 
       mainOrder: {
         select: {
           mainFolderPath: true,
-          mainFolderName: true,
           finalDoneRootPath: true,
           deliveryTreeJson: true,
         },
@@ -178,7 +233,7 @@ export async function syncOrderFinalDonePath(orderId: string): Promise<string | 
   if (!mainOrder.finalDoneRootPath) {
     return order.finalDonePath;
   }
-  const finalDoneRootPath = mainOrder.finalDoneRootPath;
+
   let categoryRelativePath: string;
   try {
     categoryRelativePath = resolveCategoryRelativePath(
@@ -190,8 +245,8 @@ export async function syncOrderFinalDonePath(orderId: string): Promise<string | 
   }
 
   const expectedPath = resolveCategoryFinalDonePath(
-    finalDoneRootPath,
-    mainOrder.mainFolderName,
+    mainOrder.finalDoneRootPath,
+    mainOrder.mainFolderPath,
     categoryRelativePath
   );
   if (!expectedPath) return order.finalDonePath;
@@ -199,8 +254,8 @@ export async function syncOrderFinalDonePath(orderId: string): Promise<string | 
   const tree = filterClientDeliveryTree(parseDeliveryTreeJson(mainOrder.deliveryTreeJson));
   if (tree.length > 0) {
     await ensureFinalDoneMainOrderTree(
-      finalDoneRootPath,
-      mainOrder.mainFolderName,
+      mainOrder.finalDoneRootPath,
+      mainOrder.mainFolderPath,
       tree
     ).catch(() => {});
   }

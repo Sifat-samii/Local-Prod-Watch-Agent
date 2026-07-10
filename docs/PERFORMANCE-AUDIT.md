@@ -215,3 +215,80 @@ Runtime:
 - Runtime smoke started the web dev server on port `3099`, verified `/login` and `/admin/overview` returned `200`, then confirmed port `3099` was down afterward.
 - `pnpm dev` should remain stopped except during explicit route smoke testing.
 - `pnpm dev:agent` was not needed for this pass and should remain stopped.
+
+## Production Load-Time Stabilization Pass
+
+Date: 2026-07-10
+
+### Evaluation
+
+Cursor's diagnosis was directionally correct. The watch agent is not the primary first-paint blocker because it runs as a separate process and posts events into the API. The bigger first-load problem was the web UI doing heavyweight work on mount:
+
+- Live Workflow loaded the full orders tree, then automatically triggered full disk reconcile, then loaded the orders tree again.
+- Registered Orders triggered a normal fetch and a reconcile-backed fetch in parallel.
+- Realtime fallback polling caused heavy endpoints to refetch every 15 seconds even when SSE was already connected.
+- Orders overview detail rebuilt the full overview before returning one category detail.
+
+### Fixes Applied
+
+- Removed automatic full-disk reconcile from Live Workflow page mount. The page now reads current DB state immediately; manual/order-scoped reload from disk remains available.
+- Removed automatic reconcile from Registered Orders mount. Assignment, priority, delete, and Ready to Upload actions still use sync/reload paths where filesystem side effects matter.
+- Added `/api/orders?scope=active` and changed Live Workflow to use it with `shape=main-orders`, so closed Ready-to-Upload history is not part of the first live-floor payload.
+- Added `/api/orders?view=registered` and changed Registered Orders to use a smaller payload with only assignments and workflow progress fields.
+- Changed default realtime fallback polling from `15000ms` to off. SSE remains active, and hidden tabs refresh when they become visible.
+- Removed Shift Dashboard's explicit 15-second full-payload poll; it now relies on SSE/visibility refresh.
+- Changed `/api/orders/overview?orderId=...` to return only category detail instead of rebuilding the whole overview.
+
+### Runtime Measurements
+
+Temporary dev server on port `3099`, authenticated as employee `1032`, no watch agent, no reconcile call.
+
+Warm endpoint timings:
+
+| Endpoint | Status | Time | Payload |
+| --- | ---: | ---: | ---: |
+| `/api/orders?shape=main-orders&scope=active` | 200 | 3121 ms | 59.5 kB |
+| `/api/orders?shape=main-orders&view=registered` | 200 | 1736 ms | 17.0 kB |
+| `/api/orders/overview` | 200 | 2559 ms | 16.1 kB |
+
+The dev timings include local Next.js/dev overhead and network latency to Supabase, but they confirm that the lightweight registered view is materially smaller and that the optimized paths work end to end.
+
+### Remaining Bottlenecks
+
+- Live Workflow still carries per-file flags and enough history metadata to compute alert summaries. Revert/correction history tables should be moved to on-demand endpoints next.
+- Shift Dashboard still does broad server aggregation and should get a summary-first payload.
+- Large workflow tables are still rendered all at once; virtualization or category-level lazy detail loading is the next frontend improvement.
+- The watch agent can still amplify steady-state load if event bursts cause many SSE refreshes, but it is not the first-load cause.
+
+## Live Workflow Payload Split Pass
+
+Date: 2026-07-10
+
+### Fixes Applied
+
+- Added `/api/orders/[id]/history` for on-demand revert and correction history loading.
+- Changed Live Workflow to call `/api/orders?shape=main-orders&scope=active&view=live`.
+- Added a live-specific orders API include that keeps workflow status, assignments, flags, and minimal revert alert metadata, but does not ship full revert/correction history tables on first paint.
+- Applied active filtering to nested category orders as well as main orders.
+- Updated revert and correction history modals to fetch history only after the user opens the modal.
+- Added immediate app-shell route progress feedback so navigation clicks visibly respond while the destination route resolves.
+
+### Expected Impact
+
+- Live Workflow initial payload is smaller and avoids serializing/parsing historical logs for every active order.
+- Heavy audit/history data moves out of the LCP path and into user-intent paths.
+- Navigation no longer feels like a dead click during a slow server-rendered route transition.
+
+### Validation
+
+Passed:
+
+- `pnpm --dir apps/web exec tsc --noEmit --pretty false`
+- `pnpm lint`
+- `pnpm build`
+
+Still remaining:
+
+- Live Workflow still renders all active workflow rows. The next material improvement is category/detail virtualization or summary-first rendering.
+- Shift Dashboard still needs a summary-first API and deferred item details.
+- Browser LCP tracing was not rerun in this pass.

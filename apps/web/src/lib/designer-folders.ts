@@ -84,37 +84,9 @@ export async function ensureQcFolders(orderPath: string, qcNames: string[]): Pro
   return createdOrExisting;
 }
 
-export async function ensureFinalDoneOrderFolder(finalDonePath: string, mainOrderName: string): Promise<string | null> {
-  const root = path.resolve(finalDonePath.trim());
-  const name = mainOrderName.trim();
-  if (!root || !name) return null;
-
-  const orderFolderPath = path.resolve(root, name);
-  if (path.dirname(orderFolderPath) !== root) return null;
-  await fs.mkdir(orderFolderPath, { recursive: true });
-  return orderFolderPath;
-}
-
-export async function ensureFinalDoneCategoryFolder(
-  finalDoneRootPath: string,
-  mainOrderName: string,
-  categoryName: string
-): Promise<string | null> {
-  const mainFolderPath = await ensureFinalDoneOrderFolder(finalDoneRootPath, mainOrderName);
-  if (!mainFolderPath) return null;
-
-  const category = categoryName.trim();
-  if (!category) return null;
-
-  const categoryFolderPath = path.resolve(mainFolderPath, category);
-  if (path.dirname(categoryFolderPath) !== mainFolderPath) return null;
-  await fs.mkdir(categoryFolderPath, { recursive: true });
-  return categoryFolderPath;
-}
-
 /**
  * Pre-create the client's delivery subfolders inside the per-category
- * `_Final Done/<main order>/<category>` folder so QC2 can arrange files into an
+ * `_Final Done/.../Tiff/<category>` folder so QC2 can arrange files into an
  * identical folder structure. Prefixes come from the order inventory map.
  */
 export async function ensureFinalDoneDeliveryFolders(

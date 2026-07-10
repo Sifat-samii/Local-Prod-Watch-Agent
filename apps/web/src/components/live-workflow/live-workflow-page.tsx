@@ -93,6 +93,19 @@ interface FileFlag {
 }
 
 interface FileRevertLog {
+  id?: string;
+  fileName?: string;
+  baseName?: string;
+  revertedByDesigner?: string | null;
+  previousStatus?: string;
+  revertType?: string;
+  occurredAt?: string;
+  reclaimedBy: string | null;
+  reclaimedAt: string | null;
+  revertDurationSeconds: number | null;
+}
+
+interface FullFileRevertLog {
   id: string;
   fileName: string;
   baseName: string;
@@ -118,6 +131,12 @@ interface CorrectionLog {
   correctionDurationSeconds: number | null;
 }
 
+type OrderHistoryResponse = {
+  order: { id: string; folderName: string };
+  revertLogs: FullFileRevertLog[];
+  correctionLogs: CorrectionLog[];
+};
+
 interface CategoryDisplay {
   primary: string;
   badges: string[];
@@ -142,7 +161,7 @@ interface Order {
   assignedQcs: { id: string; qcName: string }[];
   workflowItems: WorkflowItem[];
   fileRevertLogs: FileRevertLog[];
-  correctionLogs: CorrectionLog[];
+  correctionLogs?: CorrectionLog[];
   display?: CategoryDisplay;
 }
 
@@ -416,7 +435,9 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   // Fetch
   const fetchOrders = useCallback(async () => {
-    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>("/api/orders?shape=main-orders");
+    const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>(
+      "/api/orders?shape=main-orders&scope=active&view=live"
+    );
     if (result.ok) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
@@ -460,7 +481,6 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
     [fetchOrders]
   );
 
-  const reconcileOrders = useCallback(() => reloadFromDisk(), [reloadFromDisk]);
   const reloadMainOrder = useCallback(
     (mo: MainOrder) => reloadFromDisk(mo.categories.map((c) => c.id)),
     [reloadFromDisk]
@@ -468,11 +488,8 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   useEffect(() => {
     setLoading(true);
-    fetchOrders().then(() => {
-      setLoading(false);
-      if (!readOnly) void reconcileOrders();
-    });
-  }, [fetchOrders, reconcileOrders, readOnly]);
+    fetchOrders().finally(() => setLoading(false));
+  }, [fetchOrders]);
 
   const loadOrdersLive = useCallback(async () => {
     setRefreshing(true);
@@ -2170,24 +2187,61 @@ function RevertLogModal({
   order: Order;
   onClose: () => void;
 }) {
-  const designerLogs = order.fileRevertLogs.filter((l) => l.revertType !== "qc");
-  const qcLogs = order.fileRevertLogs.filter((l) => l.revertType === "qc");
+  const [history, setHistory] = useState<OrderHistoryResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadHistory() {
+      try {
+        setError(null);
+        const data = await clientFetchJson<OrderHistoryResponse>(
+          `/api/orders/${order.id}/history`
+        );
+        if (!data.ok) throw new Error(data.error);
+        if (!cancelled) setHistory(data.data);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load revert history");
+        }
+      }
+    }
+
+    void loadHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [order.id]);
+
+  const designerLogs = history?.revertLogs.filter((l) => l.revertType !== "qc") ?? [];
+  const qcLogs = history?.revertLogs.filter((l) => l.revertType === "qc") ?? [];
   return (
     <LogModal title={`Revert history — ${order.folderName}`} onClose={onClose} wide>
-      <HistoryLogSection title="Designer revert log">
-        <HistoryLogTable
-          logs={designerLogs}
-          empty="No designer revert records"
-          columns="revert"
-        />
-      </HistoryLogSection>
-      <HistoryLogSection title="QC revert log" className="mt-6">
-        <HistoryLogTable
-          logs={qcLogs}
-          empty="No QC revert records"
-          columns="revert"
-        />
-      </HistoryLogSection>
+      {!history && !error ? (
+        <LoadingState message="Loading revert history..." />
+      ) : error ? (
+        <div className="lw-log-empty">
+          <p>{error}</p>
+        </div>
+      ) : (
+        <>
+          <HistoryLogSection title="Designer revert log">
+            <HistoryLogTable
+              logs={designerLogs}
+              empty="No designer revert records"
+              columns="revert"
+            />
+          </HistoryLogSection>
+          <HistoryLogSection title="QC revert log" className="mt-6">
+            <HistoryLogTable
+              logs={qcLogs}
+              empty="No QC revert records"
+              columns="revert"
+            />
+          </HistoryLogSection>
+        </>
+      )}
     </LogModal>
   );
 }
@@ -2209,7 +2263,7 @@ function HistoryLogSection({
   );
 }
 
-type HistoryLogRow = FileRevertLog | CorrectionLog;
+type HistoryLogRow = FullFileRevertLog | CorrectionLog;
 
 function HistoryLogTable({
   logs,
@@ -2254,7 +2308,7 @@ function HistoryLogTable({
         <tbody>
           {logs.map((log) => {
             if (columns === "revert") {
-              const revertLog = log as FileRevertLog;
+              const revertLog = log as FullFileRevertLog;
               return (
                 <tr key={revertLog.id}>
                   <td className="lw-log-file-cell" title={revertLog.fileName}>
@@ -2326,13 +2380,48 @@ function CorrectionLogModal({
   order: Order;
   onClose: () => void;
 }) {
+  const [history, setHistory] = useState<OrderHistoryResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadHistory() {
+      try {
+        setError(null);
+        const data = await clientFetchJson<OrderHistoryResponse>(
+          `/api/orders/${order.id}/history`
+        );
+        if (!data.ok) throw new Error(data.error);
+        if (!cancelled) setHistory(data.data);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Could not load correction history");
+        }
+      }
+    }
+
+    void loadHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [order.id]);
+
   return (
     <LogModal title={`Correction history — ${order.folderName}`} onClose={onClose} wide>
-      <HistoryLogTable
-        logs={order.correctionLogs}
-        empty="No correction records"
-        columns="correction"
-      />
+      {!history && !error ? (
+        <LoadingState message="Loading correction history..." />
+      ) : error ? (
+        <div className="lw-log-empty">
+          <p>{error}</p>
+        </div>
+      ) : (
+        <HistoryLogTable
+          logs={history?.correctionLogs ?? []}
+          empty="No correction records"
+          columns="correction"
+        />
+      )}
     </LogModal>
   );
 }
