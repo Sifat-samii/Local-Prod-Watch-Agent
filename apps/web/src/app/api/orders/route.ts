@@ -27,6 +27,7 @@ import {
 } from "@/lib/qc2-paths";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
+import { CLOSED_ORDER_STATUSES } from "@/lib/order-status";
 import {
   fetchAllLiveMainOrders,
   fetchLiveCategoryOrderRefresh,
@@ -116,8 +117,6 @@ const registeredCategoryOrderInclude = {
     orderBy: { baseName: "asc" as const },
   },
 };
-
-const CLOSED_ORDER_STATUSES = ["ready_to_upload", "uploaded"];
 
 function statusWhere(status: string | null, scope: string | null) {
   if (status) return { status };

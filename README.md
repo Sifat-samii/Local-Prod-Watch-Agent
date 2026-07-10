@@ -10,11 +10,11 @@ Each main client order can contain multiple category orders. Progress is measure
 
 | Package | Tech | Role |
 |---------|------|------|
-| `apps/web` | Next.js 15 + Prisma + Supabase PostgreSQL | Dashboards, API routes, auth, state engine |
+| `apps/web` | Next.js 15 + Prisma + PostgreSQL (local on-prem or Supabase hosted) | Dashboards, API routes, auth, state engine |
 | `apps/watch-agent` | Node.js + chokidar | Order-folder filesystem watcher and reconciliation trigger |
 | `packages/shared-types` | TypeScript | Shared workflow/event types |
 
-The original plan mentioned a .NET watch service. The current MVP uses a Node watch-agent and Supabase PostgreSQL through Prisma.
+The original plan mentioned a .NET watch service. The current MVP uses a Node watch-agent and PostgreSQL through Prisma.
 
 ## Main Routes
 
@@ -49,7 +49,7 @@ pnpm db:seed
 pnpm dev
 ```
 
-Copy `apps/web/.env.example` to `apps/web/.env.local` and set Supabase connection strings before running migrations. See [docs/SUPABASE-SETUP.md](docs/SUPABASE-SETUP.md).
+Copy `apps/web/.env.example` to `apps/web/.env.local` and set PostgreSQL connection strings before running migrations. For local Postgres, see [docs/DATABASE-OPERATIONS.md#local-postgresql-on-prem](docs/DATABASE-OPERATIONS.md#local-postgresql-on-prem). For Supabase, see [docs/SUPABASE-SETUP.md](docs/SUPABASE-SETUP.md).
 
 Run the watch agent in a second terminal:
 

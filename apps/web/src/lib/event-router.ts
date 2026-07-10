@@ -56,6 +56,7 @@ import {
 import { reconcileOrderFromDisk, reconcileFinalDoneFromDisk } from "./order-reconcile";
 
 import { prisma } from "./db";
+import { isClosedOrderStatus } from "./order-status";
 import { NoShiftConfiguredError } from "./shift-resolve";
 
 
@@ -541,6 +542,37 @@ export async function registerWatch(orderId: string, folderPath: string) {
 
   });
 
+}
+
+/** Deactivate agent watch for one category order (idempotent). */
+export async function disableAgentWatchForOrder(orderId: string): Promise<void> {
+  await prisma.agentWatch.updateMany({
+    where: { orderId, active: true },
+    data: { active: false },
+  });
+}
+
+/** Deactivate watches for all category orders under a main order. */
+export async function disableAgentWatchesForMainOrder(mainOrderId: string): Promise<void> {
+  const orders = await prisma.order.findMany({
+    where: { mainOrderId },
+    select: { id: true },
+  });
+  if (orders.length === 0) return;
+
+  await prisma.agentWatch.updateMany({
+    where: { orderId: { in: orders.map((order) => order.id) }, active: true },
+    data: { active: false },
+  });
+}
+
+/** Central helper: disable watch when order reaches a closed status. */
+export async function disableAgentWatchForClosedOrder(
+  orderId: string,
+  status: string
+): Promise<void> {
+  if (!isClosedOrderStatus(status)) return;
+  await disableAgentWatchForOrder(orderId);
 }
 
 

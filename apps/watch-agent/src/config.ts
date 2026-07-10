@@ -9,6 +9,7 @@ export type AgentProfile = "local" | "network" | "large_files";
 export const AGENT_VERSION = "2.0.0";
 
 const INSECURE_AGENT_KEYS = new Set(["dev-agent-key", "change-me"]);
+const DOTENV_LINE = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/;
 
 interface ProfileTuning {
   movePairMs: number;
@@ -68,6 +69,31 @@ function parseLogLevel(value: string | undefined): LogLevel {
   const normalized = value?.trim().toLowerCase();
   if (normalized === "debug" || normalized === "warn" || normalized === "error") return normalized;
   return "info";
+}
+
+function unquoteEnvValue(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function loadDotEnvIfPresent(env: NodeJS.ProcessEnv, filePath = path.resolve(process.cwd(), ".env")) {
+  if (!existsSync(filePath)) return;
+  const text = readFileSync(filePath, "utf8");
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const match = line.match(DOTENV_LINE);
+    if (!match) continue;
+    const [, key, rawValue] = match;
+    if (env[key] != null) continue;
+    env[key] = unquoteEnvValue(rawValue);
+  }
 }
 
 /**
@@ -137,6 +163,10 @@ export interface AgentConfig {
  * Throws in production if the agent key is missing or a known insecure default.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
+  if (env === process.env) {
+    loadDotEnvIfPresent(env);
+  }
+
   const agentKey = env.AGENT_API_KEY?.trim() ?? "dev-agent-key";
 
   if (env.NODE_ENV === "production" && (!agentKey || INSECURE_AGENT_KEYS.has(agentKey))) {

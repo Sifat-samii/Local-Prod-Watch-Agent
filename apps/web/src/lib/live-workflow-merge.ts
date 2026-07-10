@@ -49,6 +49,40 @@ export type LiveWorkflowMainOrder = {
   registrationShift?: { id: string | null; name: string | null } | null;
 };
 
+export type WorkflowCategoryRefreshPayload = {
+  orderId: string;
+  mainOrderId: string | null;
+  orphanMainOrderId: string | null;
+  refresh: "category";
+  category: LiveWorkflowCategory;
+  mainOrder?: LiveWorkflowMainOrder;
+  reconciled?: number;
+};
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object";
+}
+
+export function isWorkflowCategoryRefreshPayload(
+  payload: unknown
+): payload is WorkflowCategoryRefreshPayload {
+  if (!isObject(payload)) return false;
+  if (payload.refresh !== "category") return false;
+  if (typeof payload.orderId !== "string" || !payload.orderId.trim()) return false;
+  if (payload.mainOrderId !== null && typeof payload.mainOrderId !== "string") return false;
+  if (
+    payload.orphanMainOrderId !== null &&
+    typeof payload.orphanMainOrderId !== "string"
+  ) {
+    return false;
+  }
+  if (!isObject(payload.category)) return false;
+  if (typeof payload.category.id !== "string" || !payload.category.id.trim()) return false;
+  if (payload.mainOrder !== undefined && !isObject(payload.mainOrder)) return false;
+  if (payload.reconciled !== undefined && typeof payload.reconciled !== "number") return false;
+  return true;
+}
+
 function recomputeMainOrderDisplay(main: LiveWorkflowMainOrder): LiveWorkflowMainOrder["display"] {
   return computeMainOrderDisplayStatus(
     main.status,

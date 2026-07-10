@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const session = await getSession();
   if (!session) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
+    return new Response(null, { status: 204 });
   }
 
   let cleanup: (() => void) | undefined;

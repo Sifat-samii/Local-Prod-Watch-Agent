@@ -30,6 +30,23 @@ const DEFERRED_REFRESH_DEBOUNCE_MS = 300;
 const SSE_RECONNECT_MS = 1500;
 const DEFAULT_REALTIME_POLL_MS = 0;
 
+type AuthSessionResponse = {
+  session?: {
+    id?: string;
+  } | null;
+};
+
+async function hasRealtimeSession(): Promise<boolean> {
+  try {
+    const res = await fetch("/api/auth/session", { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = (await res.json()) as AuthSessionResponse;
+    return Boolean(data.session?.id);
+  } catch {
+    return false;
+  }
+}
+
 function useDebouncedRefresh(
   onRefresh: (event?: RealtimeEvent) => void | Promise<void>,
   debounceMs: number
@@ -95,36 +112,43 @@ function useSseRefresh(
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let closed = false;
+    let connectAttempt = 0;
 
     const connect = () => {
-      if (closed) return;
-      es?.close();
-      es = new EventSource("/api/sse");
-      es.onmessage = (e) => {
-        try {
-          const data = JSON.parse(e.data) as RealtimeEvent;
-          if (!data.type || !eventTypes.has(data.type)) return;
-          const event: RealtimeEvent = {
-            type: data.type,
-            payload: data.payload,
-            at: data.at,
-          };
-          if (data.type === "activity_deferred") {
-            scheduleDeferred(event);
-          } else {
-            scheduleInstant(event);
-          }
-        } catch {
-          /* ignore malformed SSE payloads */
-        }
-      };
-      es.onerror = () => {
+      const attempt = ++connectAttempt;
+      void (async () => {
+        if (closed) return;
+        if (!(await hasRealtimeSession())) return;
+        if (closed || attempt !== connectAttempt) return;
+
         es?.close();
-        es = null;
-        if (!closed) {
-          reconnectTimer = setTimeout(connect, SSE_RECONNECT_MS);
-        }
-      };
+        es = new EventSource("/api/sse");
+        es.onmessage = (e) => {
+          try {
+            const data = JSON.parse(e.data) as RealtimeEvent;
+            if (!data.type || !eventTypes.has(data.type)) return;
+            const event: RealtimeEvent = {
+              type: data.type,
+              payload: data.payload,
+              at: data.at,
+            };
+            if (data.type === "activity_deferred") {
+              scheduleDeferred(event);
+            } else {
+              scheduleInstant(event);
+            }
+          } catch {
+            /* ignore malformed SSE payloads */
+          }
+        };
+        es.onerror = () => {
+          es?.close();
+          es = null;
+          if (!closed) {
+            reconnectTimer = setTimeout(connect, SSE_RECONNECT_MS);
+          }
+        };
+      })();
     };
 
     connect();

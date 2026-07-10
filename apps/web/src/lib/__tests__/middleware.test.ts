@@ -75,9 +75,32 @@ describe("middleware policy", () => {
     expect(isPublicPath("/login")).toBe(true);
     expect(isPublicPath("/api/auth/login")).toBe(true);
     expect(isPublicPath("/api/auth/employee")).toBe(true);
+    expect(isPublicPath("/api/auth/session")).toBe(true);
     expect(
       resolveMiddlewareAction({
         pathname: "/login",
+        method: "GET",
+        hasSessionCookie: false,
+        session: null,
+        sameOriginUnsafeRequest: false,
+      })
+    ).toEqual({ type: "next" });
+  });
+
+  it("lets realtime auth endpoints decide anonymous behavior", () => {
+    expect(isPublicPath("/api/sse")).toBe(true);
+    expect(
+      resolveMiddlewareAction({
+        pathname: "/api/sse",
+        method: "GET",
+        hasSessionCookie: false,
+        session: null,
+        sameOriginUnsafeRequest: false,
+      })
+    ).toEqual({ type: "next" });
+    expect(
+      resolveMiddlewareAction({
+        pathname: "/api/auth/session",
         method: "GET",
         hasSessionCookie: false,
         session: null,

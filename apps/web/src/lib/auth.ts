@@ -20,6 +20,10 @@ type SessionPayload = SessionUser & {
   exp: number;
 };
 
+function isUserRole(role: string): role is UserRole {
+  return role === "admin" || role === "shift_incharge";
+}
+
 function getSessionSecret(): string {
   const secret = process.env.SESSION_SECRET;
   if (!secret) {
@@ -166,11 +170,38 @@ export async function clearSession() {
   cookieStore.delete(SESSION_COOKIE);
 }
 
+export async function validateSessionUser(session: SessionUser): Promise<SessionUser | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: session.id },
+    select: { id: true, username: true, role: true },
+  });
+
+  if (!user || !isUserRole(user.role)) return null;
+
+  const employeeId = employeeIdFromAssignmentLabel(user.username);
+  if (employeeId) {
+    const employee = await prisma.employee.findUnique({
+      where: { employeeId },
+      select: { designation: true },
+    });
+    const role = employee ? getLoginRoleForDesignation(employee.designation) : null;
+    if (role !== user.role) return null;
+  }
+
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+  };
+}
+
 export async function getSession(): Promise<SessionUser | null> {
   const cookieStore = await cookies();
   const raw = cookieStore.get(SESSION_COOKIE)?.value;
   if (!raw) return null;
-  return decodeSession(raw);
+  const decoded = decodeSession(raw);
+  if (!decoded) return null;
+  return validateSessionUser(decoded);
 }
 
 export async function requireSession(roles?: UserRole[]): Promise<SessionUser> {

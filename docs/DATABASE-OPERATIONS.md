@@ -1,6 +1,37 @@
 # Database Operations
 
-Production Tracker now uses Supabase PostgreSQL through Prisma. Prisma migrations are the source of truth for database shape changes.
+Production Tracker uses **PostgreSQL through Prisma**. Supported deployments are **local PostgreSQL** (recommended for on-prem production servers) and **hosted Supabase PostgreSQL**. Prisma migrations are the source of truth for database shape changes in both modes.
+
+## Local PostgreSQL (on-prem)
+
+Local PostgreSQL on the same production server as Next.js and the watch-agent is the recommended on-prem setup. It keeps agent ingest and dashboard queries low latency compared with a remote hosted database, and production DB access does not depend on internet connectivity.
+
+Operator-run setup summary:
+
+1. Install PostgreSQL 15+ on the production server.
+2. Create the `production_tracker` database and a dedicated runtime app user. Do not use a superuser for normal app runtime.
+3. Set `apps/web/.env.local` with both `DATABASE_URL` and `DIRECT_URL` pointing at the same local PostgreSQL connection on port 5432. No PgBouncer is required locally.
+4. From the repo root, run:
+
+```bash
+pnpm db:migrate:status
+pnpm db:migrate:deploy
+pnpm db:generate
+pnpm db:seed
+```
+
+5. Optional migration from hosted Supabase can be done with `pg_dump` and `pg_restore`; follow the official PostgreSQL backup/restore documentation and test the restore before production use.
+6. The watch-agent still uses `API_URL` and `AGENT_API_KEY` only. It keeps its own local SQLite queue (`agent-queue.db`) and does not connect to PostgreSQL.
+
+Connection rules for local PostgreSQL:
+
+- Both `DATABASE_URL` and `DIRECT_URL` are required by the Prisma datasource because `directUrl` is defined in `apps/web/prisma/schema.prisma`; set both even when they are identical.
+- All `pnpm db:*` scripts load `apps/web/.env.local`.
+- Local backup, restore, service monitoring, and disk retention are the operator's responsibility.
+
+## Hosted Supabase PostgreSQL
+
+Supabase remains supported for hosted, staging, development, and remote deployments. The Supabase production rules below apply when using hosted Supabase. Local PostgreSQL uses the same Prisma migrations, but local backup and restore responsibility belongs to the operator.
 
 ## Runtime Safety
 
@@ -15,7 +46,7 @@ Do not keep either command running while applying migrations. The watch agent ca
 
 ## Environment Files
 
-Use `apps/web/.env.local` for local Supabase connection strings. Do not commit secrets. `apps/web/.env.example` should keep placeholder values only.
+Use `apps/web/.env.local` for PostgreSQL connection strings. Do not commit secrets. `apps/web/.env.example` should keep placeholder values only.
 
 Required variables:
 
@@ -34,11 +65,11 @@ NEXT_PUBLIC_SUPABASE_URL
 NEXT_PUBLIC_SUPABASE_ANON_KEY
 ```
 
-Use the session-mode Supabase pooler through `DIRECT_URL` for migration operations. Both `DATABASE_URL` and `DIRECT_URL` must be set in every environment, including Vercel Production.
+For local PostgreSQL, `DATABASE_URL` and `DIRECT_URL` can be the same port 5432 connection string. For hosted Supabase, use the transaction-mode pooler through `DATABASE_URL` and the session-mode pooler through `DIRECT_URL` for migration operations. Both variables must be set in every environment, including Vercel Production.
 
 ## Allowed Migration Flow
 
-Use Prisma Migrate only. Do not run `prisma db push` against Supabase production.
+Use Prisma Migrate only. Do not run `prisma db push` against production.
 
 From the repository root:
 

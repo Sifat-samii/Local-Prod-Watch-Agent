@@ -3,6 +3,7 @@ import { requireSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getOrderStats } from "@/lib/analytics";
 import { deleteOrderById } from "@/lib/delete-order";
+import { disableAgentWatchForOrder } from "@/lib/event-router";
 import { isCategoryFinalQcCompleted } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
 import { recordAuditEvent } from "@/lib/audit-event";
@@ -138,6 +139,7 @@ export async function PATCH(
       newStatus: updated.status,
     });
 
+    await disableAgentWatchForOrder(id);
     publishEvent("order_updated", { orderId: id, status: "ready_to_upload" });
     return NextResponse.json({ ok: true, order: updated });
   } catch (e) {

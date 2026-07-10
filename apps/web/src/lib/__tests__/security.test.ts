@@ -1,7 +1,8 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decodeSession, encodeSession } from "@/lib/auth";
+import { decodeSession, encodeSession, validateSessionUser } from "@/lib/auth";
+import { prisma } from "@/lib/db";
 import {
   checkLoginRateLimit,
   loginRateLimitKey,
@@ -43,6 +44,75 @@ describe("session security", () => {
 
     expect(decodeSession(expired, new Date("2026-07-20T00:00:00Z").getTime())).toBeNull();
     expect(decodeSession(legacy, issuedAt)).toBeNull();
+  });
+
+  it("rejects signed sessions for users missing from the current database", async () => {
+    await expect(
+      validateSessionUser({
+        id: "missing-user-after-db-migration",
+        username: "Old Shift Incharge",
+        role: "shift_incharge",
+      })
+    ).resolves.toBeNull();
+  });
+
+  it("hydrates sessions from the current database role", async () => {
+    const username = `Session Test ${crypto.randomUUID()}`;
+    const user = await prisma.user.create({
+      data: {
+        username,
+        passwordHash: "not-used",
+        role: "shift_incharge",
+      },
+    });
+
+    try {
+      await expect(
+        validateSessionUser({
+          id: user.id,
+          username: "Stale Username",
+          role: "admin",
+        })
+      ).resolves.toEqual({
+        id: user.id,
+        username,
+        role: "shift_incharge",
+      });
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } });
+    }
+  });
+
+  it("rejects employee sessions when the current designation cannot log in", async () => {
+    const employeeId = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const username = `Session Test Employee_${employeeId}`;
+    const employee = await prisma.employee.create({
+      data: {
+        employeeId,
+        name: "Session Test Employee",
+        designation: "Graphic Designer",
+      },
+    });
+    const user = await prisma.user.create({
+      data: {
+        username,
+        passwordHash: "not-used",
+        role: "admin",
+      },
+    });
+
+    try {
+      await expect(
+        validateSessionUser({
+          id: user.id,
+          username,
+          role: "admin",
+        })
+      ).resolves.toBeNull();
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } });
+      await prisma.employee.delete({ where: { id: employee.id } });
+    }
   });
 });
 

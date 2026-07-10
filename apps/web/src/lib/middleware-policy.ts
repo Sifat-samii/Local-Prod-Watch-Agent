@@ -5,6 +5,8 @@ export const PUBLIC_PATH_PREFIXES = [
   "/login",
   "/api/auth/login",
   "/api/auth/employee",
+  "/api/auth/session",
+  "/api/sse",
   "/api/events/ingest",
   "/api/events/agent-heartbeat",
 ] as const;

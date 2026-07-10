@@ -10,7 +10,7 @@ flowchart LR
   Router[event-router.ts]
   Engine[state-engine.ts]
   Reconcile[order-reconcile.ts]
-  DB[(Supabase PostgreSQL / Prisma)]
+  DB[(PostgreSQL: local or Supabase / Prisma)]
   SSE[SSE /api/sse]
   UI[Next.js dashboards]
 

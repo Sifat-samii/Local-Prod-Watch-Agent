@@ -1,5 +1,6 @@
 import { prisma } from "./db";
 import { enrichCategoryOrder, enrichMainOrder } from "./main-order";
+import { CLOSED_ORDER_STATUSES } from "./order-status";
 
 export const liveWorkflowItemSelect = {
   id: true,
@@ -56,8 +57,6 @@ export const liveCategoryOrderInclude = {
     orderBy: { occurredAt: "desc" as const },
   },
 } as const;
-
-const CLOSED_ORDER_STATUSES = ["ready_to_upload", "uploaded"];
 
 export function activeOrderStatusWhere() {
   return { status: { notIn: CLOSED_ORDER_STATUSES } };

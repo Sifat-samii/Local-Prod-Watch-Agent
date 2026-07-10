@@ -60,6 +60,7 @@ import { cn } from "@/lib/utils";
 import {
   extractRealtimeMainOrderId,
   extractRealtimeOrderId,
+  isWorkflowCategoryRefreshPayload,
   mergeLiveCategoryOrder,
   mergeLiveMainOrder,
   removeLiveCategoryOrder,
@@ -592,6 +593,25 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
         if (type === "order_created") {
           await fetchAllOrders();
+          return;
+        }
+
+        if (
+          (type === "activity_instant" || type === "activity_deferred") &&
+          isWorkflowCategoryRefreshPayload(payload)
+        ) {
+          setMainOrders((current) => {
+            const withCategory = mergeLiveCategoryOrder(current as LiveWorkflowMainOrder[], {
+              mainOrderId: payload.mainOrderId,
+              orphanMainOrderId: payload.orphanMainOrderId,
+              category: payload.category,
+            });
+            return payload.mainOrder
+              ? (mergeLiveMainOrder(withCategory, payload.mainOrder) as MainOrder[])
+              : (withCategory as MainOrder[]);
+          });
+          setLoadWarning("");
+          setLastSyncedAt(Date.now());
           return;
         }
 

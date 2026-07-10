@@ -9,7 +9,7 @@ Production Tracker is an on-prem filesystem workflow tracker for an image-editin
 ## Monorepo Layout
 
 ```text
-apps/web/              Next.js 15 app: API, dashboards, state engine, Prisma/SQLite
+apps/web/              Next.js 15 app: API, dashboards, state engine, Prisma/PostgreSQL
 apps/watch-agent/      Node.js chokidar agent: folder/file events and reconciliation
 packages/shared-types/ Shared enums and AgentEventPayload
 ```
@@ -70,7 +70,7 @@ Post-login redirect: shift_incharge → `/shift-incharge/shift-dashboard`; admin
 
 ```bash
 pnpm install
-pnpm db:push
+pnpm db:migrate:deploy
 pnpm db:seed
 pnpm dev
 pnpm dev:agent
@@ -81,16 +81,22 @@ pnpm build
 
 Seeded password is `password`.
 
+## Database
+
+- Web app: PostgreSQL via Prisma (`DATABASE_URL` + `DIRECT_URL` in `apps/web/.env.local`)
+- Recommended on-prem: local PostgreSQL on the production server
+- Watch-agent: local SQLite queue (`agent-queue.db`), HTTP to `/api/events/ingest` only
+
 ## Plan vs Implementation
 
 The original plan specified a .NET 8 Windows Service and PostgreSQL. The MVP currently uses:
 
 - Node.js + chokidar watch-agent
-- SQLite via Prisma
+- PostgreSQL via Prisma (local on-prem or hosted Supabase)
 - Next.js API routes for ingest, orders, analytics, auth, and SSE
 - Custom Tailwind UI components
 
-Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in this repo.
+Do not assume .NET, shadcn/ui, or an offline agent queue exists in this repo.
 
 ## Current Workflow Conventions
 

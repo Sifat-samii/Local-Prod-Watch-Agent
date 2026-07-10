@@ -5,6 +5,7 @@ import { canMainOrderReadyToUpload, enrichMainOrder, recalculateMainOrderStatus 
 import { computeCategoryDisplayStatus } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
 import { recordAuditEvent } from "@/lib/audit-event";
+import { disableAgentWatchesForMainOrder } from "@/lib/event-router";
 
 export async function PATCH(
   req: NextRequest,
@@ -60,6 +61,7 @@ export async function PATCH(
       newStatus: updated.status,
     });
 
+    await disableAgentWatchesForMainOrder(id);
     publishEvent("order_updated", { mainOrderId: id, status: "ready_to_upload" });
     return NextResponse.json({ ok: true, mainOrder: updated });
   } catch (e) {

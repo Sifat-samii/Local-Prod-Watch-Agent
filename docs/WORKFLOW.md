@@ -24,6 +24,8 @@
 
 There is no active `in_qc` status.
 
+Agent watches deactivate when an order reaches a closed lifecycle state such as Ready to Upload or `uploaded`. The `AgentWatch.active` flag is the switch: rows are preserved for history, the watch-agent polls only active rows, and re-registration sets `active: true` again.
+
 ## Folder Layout
 
 ```text

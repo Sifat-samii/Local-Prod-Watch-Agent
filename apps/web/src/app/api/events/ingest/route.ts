@@ -6,9 +6,9 @@ import {
   type AgentEventOrder,
   type RouteAgentEventResult,
 } from "@/lib/event-router";
-import { publishEvent } from "@/lib/realtime";
 import { prisma } from "@/lib/db";
 import { designerKeysMatch } from "@/lib/folder-utils";
+import { publishWorkflowActivity } from "@/lib/publish-workflow-activity";
 import { recalculateOrderStatus } from "@/lib/workflow-reset";
 
 function debugEnabled() {
@@ -172,12 +172,14 @@ export async function POST(req: NextRequest) {
   void pruneProcessedEvents();
 
   for (const orderId of instantOrderIds) {
-    publishEvent("activity_instant", { orderId });
     deferredOrderIds.delete(orderId);
   }
-  for (const orderId of deferredOrderIds) {
-    publishEvent("activity_deferred", { orderId });
-  }
+  await Promise.all(
+    [...instantOrderIds].map((orderId) => publishWorkflowActivity(orderId, "instant"))
+  );
+  await Promise.all(
+    [...deferredOrderIds].map((orderId) => publishWorkflowActivity(orderId, "deferred"))
+  );
 
   return NextResponse.json({ ok: true, results });
 }
