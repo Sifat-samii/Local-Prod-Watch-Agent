@@ -2,7 +2,6 @@ import {
   computeMainOrderDisplayStatus,
   formatCategoryStatusLabel,
   formatWorkflowStatusLabel,
-  isCategoryFinalQcComplete,
   isCategoryQcComplete,
   isFinalQcItem,
   isQcCompletedItem,
@@ -23,6 +22,7 @@ type MilestoneItem = {
   inProgressAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
+  finalQcCompletedAt: Date | null;
   status: string;
   hasFinalQc: boolean;
 };
@@ -66,13 +66,10 @@ export function computeCategoryOrderMilestones(input: {
   }
 
   let finalQcCompletedAt: Date | null = null;
-  if (isCategoryFinalQcComplete(input.items, input.totalImageCount)) {
+  if (input.display.finalQcCompleted) {
     finalQcCompletedAt = maxDate(
-      input.items.filter(isFinalQcItem).map((item) => item.finalQcAt)
+      input.items.filter(isFinalQcItem).map((item) => item.finalQcCompletedAt)
     );
-    if (!finalQcCompletedAt && input.finalQcArrangedAt) {
-      finalQcCompletedAt = input.finalQcArrangedAt;
-    }
   }
 
   return {

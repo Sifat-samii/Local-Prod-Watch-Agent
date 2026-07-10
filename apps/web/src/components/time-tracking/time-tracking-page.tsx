@@ -457,7 +457,7 @@ function CombinedCategoryDetail({
       {detailTab === "qc_timing" ? (
         <div className="space-y-3">
           <p className="text-xs text-muted-foreground">
-            QC1 = QC In Progress → QC Completed · QC2 = Final Done → Ready to Upload
+            QC1 = QC In Progress to QC Completed · QC2 = Final Done to Complete QC2
           </p>
           {qcBatches.length === 0 ? (
             <EmptyState message="No QC1 batch timing for this main order." />
@@ -509,10 +509,10 @@ function CategoryQcTimingPanel({ category }: { category: CategoryReport }) {
         QC1 = QC In Progress → QC Completed
         {qcTarget != null ? ` · target ${formatMinutes(qcTarget)}/file` : ""}
         {" · "}
-        QC2 = Final Done → Ready to Upload
+        QC2 = Final Done to Complete QC2
         {category.qc2MinutesPerFile != null
           ? ` · avg ${formatMinutes(category.qc2MinutesPerFile)}/file`
-          : " · awaiting Ready to Upload"}
+          : " · awaiting Complete QC2"}
       </p>
       {category.qc1Batches.length === 0 ? (
         <EmptyState message="No QC1 batch timing for this category yet." />
@@ -615,6 +615,14 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
     if (selectedMainOrderId) void loadReport(selectedMainOrderId);
     else setReport(null);
   }, [selectedMainOrderId, loadReport]);
+
+  useEffect(() => {
+    if (!selectedMainOrderId) return;
+    const intervalId = window.setInterval(() => {
+      void loadReport(selectedMainOrderId, true);
+    }, 60_000);
+    return () => window.clearInterval(intervalId);
+  }, [loadReport, selectedMainOrderId]);
 
   const refreshLive = useCallback(async () => {
     await loadMainOrders(true);
@@ -842,7 +850,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
                 <StatCard
                   label="Avg edit time"
-                  sub="Prod + QC1 + QC2 (when Ready)"
+                  sub="Prod + QC1 + QC2 (when Complete)"
                   value={
                     displaySummary.averageActualMinutes != null
                       ? formatMinutes(displaySummary.averageActualMinutes)
@@ -888,13 +896,11 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                 />
                 <StatCard
                   label="Avg QC2 time"
-                  sub="Final Done → Ready to Upload"
+                  sub="Final Done to Complete QC2"
                   value={
                     displaySummary.averageQc2Minutes != null
                       ? formatMinutes(displaySummary.averageQc2Minutes)
-                      : report.readyToUploadAt
-                        ? "—"
-                        : "Awaiting Ready"
+                      : "Awaiting Complete"
                   }
                 />
               </div>

@@ -6,6 +6,7 @@ type CategoryDisplay = {
   qcProgress: number;
   qcComplete: boolean;
   finalQcComplete: boolean;
+  finalQcCompleted: boolean;
   hasFinalQc: boolean;
   productionClosed?: boolean;
 };
@@ -41,6 +42,7 @@ export type LiveWorkflowMainOrder = {
     qcProgress: number;
     allQcComplete: boolean;
     allFinalQcComplete: boolean;
+    allFinalQcCompleted: boolean;
     hasAnyFinalQc: boolean;
     readyToUpload: boolean;
   };
@@ -57,6 +59,7 @@ function recomputeMainOrderDisplay(main: LiveWorkflowMainOrder): LiveWorkflowMai
         qcProgress: 0,
         qcComplete: false,
         finalQcComplete: false,
+        finalQcCompleted: false,
         hasFinalQc: false,
       }),
       totalImageCount: category.totalImageCount,

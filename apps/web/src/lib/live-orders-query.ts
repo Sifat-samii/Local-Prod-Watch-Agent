@@ -25,6 +25,7 @@ export const liveWorkflowItemSelect = {
   needQcAt: true,
   qcInProgressAt: true,
   completedAt: true,
+  finalQcCompletedAt: true,
   fileFlags: {
     select: {
       id: true,

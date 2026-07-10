@@ -62,6 +62,7 @@ export type WorkflowItemTimelineInput = {
   status: string;
   hasFinalQc: boolean;
   finalQcAt: Date | null;
+  finalQcCompletedAt: Date | null;
   finalQcFileName: string | null;
   claimedAt: Date | null;
   inProgressAt: Date | null;
@@ -254,6 +255,12 @@ export function buildWorkflowItemTimeline(input: WorkflowItemTimelineInput): Wor
       at: input.finalQcAt,
       state: "QC Completed + Final QC",
       eventType: "final_qc",
+    },
+    {
+      key: "final_qc_completed",
+      at: input.finalQcCompletedAt,
+      state: "QC Completed + Final QC Completed",
+      eventType: "final_qc_completed",
     },
     { key: "wrong_folder", at: input.wrongFolderAt, state: "Wrong folder", eventType: "wrong_folder" },
   ];

@@ -273,7 +273,7 @@ export async function reconcileFinalDoneFromDisk(
       (file) => getDeliveryDir(file.relativePath).toLowerCase() === expectedDir
     );
 
-    if (item.status !== "completed" && item.status !== "final_qc") {
+    if (item.status !== "completed" && item.status !== "final_qc" && item.status !== "final_qc_completed") {
       // Wrong-folder tracking stops at QC Completed; ignore pre-complete files in Final Done.
       continue;
     }
@@ -294,6 +294,7 @@ export async function reconcileFinalDoneFromDisk(
         where: { id: item.id },
         data: {
           status: "completed",
+          ...(item.status === "final_qc_completed" ? { status: "final_qc_completed" } : {}),
           ...latestImageFileData(matched.fileName),
           completedFileName: item.completedFileName ?? matched.fileName,
           completedAt: item.completedAt ?? occurredAt,

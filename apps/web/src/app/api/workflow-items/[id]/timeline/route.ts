@@ -23,6 +23,7 @@ export async function GET(
         status: true,
         hasFinalQc: true,
         finalQcAt: true,
+        finalQcCompletedAt: true,
         finalQcFileName: true,
         claimedAt: true,
         inProgressAt: true,

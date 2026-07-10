@@ -196,6 +196,7 @@ const STATUS_STYLES: Record<string, string> = {
   qc_in_progress: "bg-violet-50/80 text-violet-700 border-violet-200/60",
   completed: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
   final_qc: "bg-indigo-50/80 text-indigo-700 border-indigo-200/60",
+  final_qc_completed: "bg-lime-50/80 text-lime-700 border-lime-200/60",
   error_file_name: "bg-rose-50/80 text-rose-700 border-rose-200/60",
   critical_error: "bg-red-50/80 text-red-700 border-red-200/60",
   reverted: "bg-orange-50/80 text-orange-700 border-orange-200/60",
@@ -206,6 +207,7 @@ const STATUS_STYLES: Record<string, string> = {
   qc_done: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
   qc_completed: "bg-emerald-50/80 text-emerald-700 border-emerald-200/60",
   qc_completed_final_qc: "bg-indigo-50/80 text-indigo-700 border-indigo-200/60",
+  qc_completed_final_qc_completed: "bg-lime-50/80 text-lime-700 border-lime-200/60",
   ready_to_upload: "bg-lime-50/80 text-lime-700 border-lime-200/60",
   order_closed: "bg-slate-100/90 text-slate-600 border-slate-200/70",
   unknown_folder: "bg-yellow-50/80 text-yellow-800 border-yellow-200/60",
@@ -238,6 +240,13 @@ function statusBadgeLabel(status: string): string {
   if (status === "priority") return "Priority";
   if (status === "qc_completed_final_qc" || status === "QC Completed + Final QC") {
     return "QC Completed + Final QC";
+  }
+  if (
+    status === "final_qc_completed" ||
+    status === "qc_completed_final_qc_completed" ||
+    status === "QC Completed + Final QC Completed"
+  ) {
+    return "QC Completed + Final QC Completed";
   }
   if (status === "order_closed") return "Closed";
   if (status === "ready_to_upload") return "Ready to Upload";
@@ -311,13 +320,15 @@ export function WorkflowStatusBadge({
 }) {
   const label = formatWorkflowStatusLabel(status, hasFinalQc);
   const styleKey =
-    (status === "completed" || status === "final_qc") && hasFinalQc
-      ? "qc_completed_final_qc"
-      : status === "completed"
-        ? "qc_completed"
-        : status === "final_qc"
-          ? "qc_completed_final_qc"
-          : status;
+    status === "final_qc_completed"
+      ? "qc_completed_final_qc_completed"
+      : (status === "completed" || status === "final_qc") && hasFinalQc
+        ? "qc_completed_final_qc"
+        : status === "completed"
+          ? "qc_completed"
+          : status === "final_qc"
+            ? "qc_completed_final_qc"
+            : status;
   const style =
     STATUS_STYLES[styleKey] ??
     STATUS_STYLES[status] ??

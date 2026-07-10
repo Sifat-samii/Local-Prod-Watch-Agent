@@ -31,7 +31,7 @@ export type WrongFolderTrackableItem = {
 /** Wrong-folder tracking ends once a file reaches QC Completed or Final QC. */
 export function isWrongFolderTrackingActive(item: WrongFolderTrackableItem): boolean {
   if (item.hasFinalQc === true) return false;
-  if (item.status === "completed" || item.status === "final_qc") return false;
+  if (item.status === "completed" || item.status === "final_qc" || item.status === "final_qc_completed") return false;
   return true;
 }
 
@@ -64,6 +64,7 @@ export function getValidRecoveryFolders(status: string): {
       return { previous: ["need_correction"], forward: ["designer"] };
     case "completed":
     case "final_qc":
+    case "final_qc_completed":
       return { previous: ["ready_to_deliver"], forward: ["ready_to_deliver"] };
     default:
       return null;

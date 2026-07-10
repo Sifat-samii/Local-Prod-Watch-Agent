@@ -20,6 +20,7 @@ model User {
   ordersRegistered         Order[]           @relation("OrderRegisteredBy")
   ordersReadyToUpload      Order[]           @relation("OrderReadyToUploadBy")
   ordersFinalQcArranged    Order[]           @relation("OrderFinalQcArrangedBy")
+  ordersFinalQcCompleted   Order[]           @relation("OrderFinalQcCompletedBy")
   overtimeSessionsApproved OvertimeSession[] @relation("OvertimeSessionApprovedBy")
   qc2ArrangeRunsTriggered  Qc2ArrangeRun[]   @relation("Qc2ArrangeRunTriggeredBy")
   qc2RenameLogsTriggered   Qc2RenameLog[]    @relation("Qc2RenameLogTriggeredBy")
@@ -142,6 +143,9 @@ model Order {
   finalQcArrangedAt         DateTime?
   finalQcArrangedById       String?
   finalQcArrangedBy         User?      @relation("OrderFinalQcArrangedBy", fields: [finalQcArrangedById], references: [id], onDelete: SetNull)
+  finalQcCompletedAt        DateTime?
+  finalQcCompletedById      String?
+  finalQcCompletedBy        User?      @relation("OrderFinalQcCompletedBy", fields: [finalQcCompletedById], references: [id], onDelete: SetNull)
   deliveryFolderMapJson     String?
 
   assignedDesigners    OrderAssignedDesigner[]
@@ -168,6 +172,7 @@ model Order {
   @@index([status])
   @@index([status, registeredAt])
   @@index([registeredAt])
+  @@index([finalQcCompletedAt])
   @@index([isPriority, status])
 }
 
@@ -274,6 +279,7 @@ model WorkflowItem {
   completedFileName      String?
   hasFinalQc             Boolean   @default(false)
   finalQcAt              DateTime?
+  finalQcCompletedAt     DateTime?
   finalQcFileName        String?
   finalQcRelativePath    String?
   deliveryFileName       String?
@@ -305,6 +311,7 @@ model WorkflowItem {
   @@index([needQcAt])
   @@index([qcInProgressAt])
   @@index([completedAt])
+  @@index([finalQcCompletedAt])
 }
 
 model FileInstance {

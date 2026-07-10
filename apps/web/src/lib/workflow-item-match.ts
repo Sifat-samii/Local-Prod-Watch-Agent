@@ -501,6 +501,7 @@ function pipelineLocationBelongsToItem(
       return (
         item.status === "completed" ||
         item.status === "final_qc" ||
+        item.status === "final_qc_completed" ||
         item.status === "qc_in_progress"
       );
     default:

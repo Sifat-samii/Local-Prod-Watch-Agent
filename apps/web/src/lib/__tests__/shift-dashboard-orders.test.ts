@@ -8,27 +8,30 @@ import {
 import { computeCategoryDisplayStatus } from "@/lib/order-progress";
 
 describe("shift-dashboard-orders", () => {
-  it("computes category milestones when QC and Final QC complete", () => {
+  it("computes category milestones when QC and QC2 complete", () => {
     const started = new Date("2026-07-07T18:00:00.000Z");
     const qcDone = new Date("2026-07-07T20:00:00.000Z");
     const finalDone = new Date("2026-07-07T22:00:00.000Z");
+    const qc2Done = new Date("2026-07-07T22:30:00.000Z");
     const items = [
       {
-        status: "completed",
+        status: "final_qc_completed",
         hasFinalQc: true,
         inProgressAt: started,
         completedAt: qcDone,
         finalQcAt: finalDone,
+        finalQcCompletedAt: qc2Done,
       },
       {
-        status: "completed",
+        status: "final_qc_completed",
         hasFinalQc: true,
         inProgressAt: started,
         completedAt: qcDone,
         finalQcAt: finalDone,
+        finalQcCompletedAt: qc2Done,
       },
     ];
-    const display = computeCategoryDisplayStatus(items, 2, "completed");
+    const display = computeCategoryDisplayStatus(items, 2, "final_qc_completed");
 
     const milestones = computeCategoryOrderMilestones({
       registeredAt: new Date("2026-07-07T15:00:00.000Z"),
@@ -43,7 +46,7 @@ describe("shift-dashboard-orders", () => {
     expect(milestones.assignedShift).toBe("Shift - B");
     expect(milestones.startedAt).toBe(started.toISOString());
     expect(milestones.qcCompletedAt).toBe(qcDone.toISOString());
-    expect(milestones.finalQcCompletedAt).toBe(finalDone.toISOString());
+    expect(milestones.finalQcCompletedAt).toBe(qc2Done.toISOString());
     expect(milestones.currentStatus).toContain("QC Completed");
   });
 

@@ -33,6 +33,7 @@ interface CategoryDisplay {
   qcProgress: number;
   qcComplete: boolean;
   finalQcComplete: boolean;
+  finalQcCompleted: boolean;
   hasFinalQc: boolean;
 }
 
@@ -59,6 +60,7 @@ interface MainOrderDisplay {
   qcProgress: number;
   allQcComplete: boolean;
   allFinalQcComplete: boolean;
+  allFinalQcCompleted: boolean;
   hasAnyFinalQc: boolean;
   readyToUpload: boolean;
 }
@@ -116,7 +118,7 @@ function MainOrderPanel({
     return (a.orderCategoryName ?? a.folderName).localeCompare(b.orderCategoryName ?? b.folderName);
   });
   const canUpload =
-    mainOrder.display.allFinalQcComplete && mainOrder.status !== "ready_to_upload";
+    mainOrder.display.allFinalQcCompleted && mainOrder.status !== "ready_to_upload";
 
   return (
     <div className="border border-border/70 rounded-xl overflow-hidden bg-background/30">
@@ -145,6 +147,8 @@ function MainOrderPanel({
                     ? "qc_completed"
                     : badge === "Final QC"
                       ? "final_qc"
+                      : badge === "QC Completed + Final QC Completed"
+                        ? "qc_completed_final_qc_completed"
                       : badge === "Ready To Upload"
                         ? "ready_to_upload"
                         : badge === "In Progress"
@@ -251,7 +255,9 @@ function RegisteredOrderCard({
             <StatusBadge
               status={
                 display?.hasFinalQc && display.qcComplete
-                  ? "qc_completed_final_qc"
+                  ? display.finalQcCompleted
+                    ? "qc_completed_final_qc_completed"
+                    : "qc_completed_final_qc"
                   : display?.qcComplete
                     ? "qc_completed"
                     : order.status

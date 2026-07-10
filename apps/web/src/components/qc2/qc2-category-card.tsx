@@ -48,7 +48,9 @@ export interface Qc2CategorySummary {
   finalQcCount: number;
   pendingArrangeCount: number;
   finalQcArrangedAt: string | null;
+  finalQcCompletedAt: string | null;
   canArrange: boolean;
+  canCompleteQc2: boolean;
   lastRun: Qc2RunSummary | null;
 }
 
@@ -90,6 +92,15 @@ interface ArrangeResponse {
   files?: Qc2ArrangeFileResult[];
 }
 
+interface CompleteQc2Response {
+  ok?: boolean;
+  error?: string;
+  completedAt?: string;
+  orderStatus?: string;
+  readyToUploadEnabled?: boolean;
+  completedFiles?: number;
+}
+
 interface TreeEntry {
   name: string;
   path: string;
@@ -101,6 +112,9 @@ interface TreeEntry {
 const IMAGE_EXT = /\.(jpe?g|png|tiff?|psd|psb|webp|bmp|gif)$/i;
 
 function categoryStatusKey(category: Qc2CategorySummary): string {
+  if (category.finalQcCompletedAt || category.status === "final_qc_completed") {
+    return "qc_completed_final_qc_completed";
+  }
   if (category.finalQcComplete) return "qc_completed_final_qc";
   if (category.qcComplete) return "qc_completed";
   return category.status;
@@ -256,8 +270,9 @@ export function Qc2CategoryCard({
   category: Qc2CategorySummary;
   onChanged: () => void;
 }) {
-  const [busy, setBusy] = useState<null | "dry_run" | "execute">(null);
+  const [busy, setBusy] = useState<null | "dry_run" | "execute" | "complete_qc2">(null);
   const [result, setResult] = useState<ArrangeResponse | null>(null);
+  const [completeResult, setCompleteResult] = useState<CompleteQc2Response | null>(null);
   const [error, setError] = useState("");
   const [treeOpen, setTreeOpen] = useState(false);
   const [tree, setTree] = useState<TreeEntry[] | null>(null);
@@ -265,6 +280,7 @@ export function Qc2CategoryCard({
   const [treeError, setTreeError] = useState("");
 
   const displayName = category.orderCategoryName ?? category.folderName;
+  const qc2Completed = !!category.finalQcCompletedAt || category.status === "final_qc_completed";
 
   async function runArrange(mode: "dry_run" | "execute") {
     if (busy) return;
@@ -277,6 +293,7 @@ export function Qc2CategoryCard({
     setBusy(mode);
     setError("");
     setResult(null);
+    setCompleteResult(null);
     try {
       const res = await fetch(`/api/orders/${category.id}/qc2/arrange`, {
         method: "POST",
@@ -291,6 +308,35 @@ export function Qc2CategoryCard({
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Arrange request failed");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function completeQc2() {
+    if (busy || !category.canCompleteQc2) return;
+    const confirmed = window.confirm(
+      `Complete QC2 for "${displayName}"? This records the QC2 end time for every arranged file.`
+    );
+    if (!confirmed) return;
+
+    setBusy("complete_qc2");
+    setError("");
+    setResult(null);
+    setCompleteResult(null);
+    try {
+      const res = await fetch(`/api/orders/${category.id}/qc2/complete`, {
+        method: "POST",
+      });
+      const data = (await res.json().catch(() => ({}))) as CompleteQc2Response;
+      setCompleteResult(data);
+      if (res.ok && data.ok) {
+        onChanged();
+      } else {
+        setError(data.error ?? "Complete QC2 request failed");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Complete QC2 request failed");
     } finally {
       setBusy(null);
     }
@@ -397,9 +443,29 @@ export function Qc2CategoryCard({
             >
               Arrange to Final Done
             </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={busy === "complete_qc2"}
+              disabled={!!busy || !category.canCompleteQc2}
+              onClick={() => void completeQc2()}
+            >
+              Complete QC2
+            </Button>
           </div>
-          {category.finalQcComplete && (
-            <span className="text-xs font-medium text-indigo-600">Final QC complete</span>
+          {qc2Completed ? (
+            <span className="text-xs font-medium text-lime-700">
+              {category.finalQcCompletedAt
+                ? `QC2 completed ${new Date(category.finalQcCompletedAt).toLocaleString()}`
+                : "QC2 completed"}
+            </span>
+          ) : category.finalQcComplete ? (
+            <span className="text-xs font-medium text-indigo-600">
+              {category.finalQcArrangedAt ? "Final QC complete - awaiting QC2 completion" : "Final QC complete"}
+            </span>
+          ) : null}
+          {!category.finalQcArrangedAt && (
+            <span className="text-xs text-muted-foreground">Complete QC2 unlocks after Arrange</span>
           )}
         </div>
       </div>
@@ -424,6 +490,15 @@ export function Qc2CategoryCard({
           {category.lastRun.skippedCount > 0 ? ` · skipped ${category.lastRun.skippedCount}` : ""}
           {category.lastRun.failedCount > 0 ? ` · failed ${category.lastRun.failedCount}` : ""} ·{" "}
           {new Date(category.lastRun.startedAt).toLocaleString()}
+        </div>
+      )}
+
+      {completeResult?.ok && (
+        <div className="mt-3 rounded-lg border border-lime-200/70 bg-lime-50/70 p-3 text-xs text-lime-800">
+          QC2 completed for {completeResult.completedFiles ?? category.totalImageCount} file
+          {(completeResult.completedFiles ?? category.totalImageCount) === 1 ? "" : "s"}
+          {completeResult.completedAt ? ` at ${new Date(completeResult.completedAt).toLocaleString()}` : ""}.
+          {completeResult.readyToUploadEnabled ? " Ready to Upload is now enabled for the main order." : ""}
         </div>
       )}
 

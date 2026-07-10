@@ -96,6 +96,7 @@ interface WorkflowItem {
   needQcAt?: string | null;
   qcInProgressAt?: string | null;
   completedAt?: string | null;
+  finalQcCompletedAt?: string | null;
   editDurationSeconds?: number | null;
   qcDurationSeconds?: number | null;
   fileFlags?: FileFlag[];
@@ -160,6 +161,7 @@ interface CategoryDisplay {
   qcProgress: number;
   qcComplete: boolean;
   finalQcComplete: boolean;
+  finalQcCompleted: boolean;
   hasFinalQc: boolean;
 }
 
@@ -188,6 +190,7 @@ interface MainOrderDisplay {
   qcProgress: number;
   allQcComplete: boolean;
   allFinalQcComplete: boolean;
+  allFinalQcCompleted: boolean;
   hasAnyFinalQc: boolean;
   readyToUpload: boolean;
 }
@@ -226,6 +229,7 @@ const WORKFLOW_STATUS_ORDER = [
   "need_correction",
   "completed",
   "final_qc",
+  "final_qc_completed",
   "wrong_folder",
   "error_file_name",
   "critical_error",
@@ -314,6 +318,7 @@ function itemAgeMs(item: WorkflowItem): number | null {
     needQcAt: item.needQcAt,
     qcInProgressAt: item.qcInProgressAt,
     completedAt: item.completedAt,
+    finalQcCompletedAt: item.finalQcCompletedAt,
     wrongFolderAt: item.wrongFolderAt,
     claimedAt: item.claimedAt,
   });
@@ -341,7 +346,7 @@ function filterWorkflowItems(
       } else if (filters.status === "wrong_folder") {
         if (!hasEffectiveWrongFolderStatus(item)) return false;
       } else if (filters.status === "final_qc") {
-        if (!item.hasFinalQc && item.status !== "final_qc") return false;
+        if (!item.hasFinalQc && item.status !== "final_qc" && item.status !== "final_qc_completed") return false;
       } else if (filters.status === "completed") {
         if (item.status !== "completed" || item.hasFinalQc) return false;
       } else if (item.status !== filters.status) {
@@ -392,6 +397,7 @@ function sortCategories(categories: Order[]): Order[] {
 function mainOrderBadgeStatus(badge: string): string {
   if (badge === "QC Completed") return "qc_completed";
   if (badge === "Final QC") return "final_qc";
+  if (badge === "QC Completed + Final QC Completed") return "qc_completed_final_qc_completed";
   if (badge === "Ready To Upload") return "ready_to_upload";
   if (badge === "In Progress") return "in_progress";
   if (badge === "Not Started") return "not_started";
@@ -619,7 +625,8 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
     for (const order of allCategories) {
       for (const item of order.workflowItems) {
         statuses.add(item.status);
-        if (item.hasFinalQc || item.status === "final_qc") statuses.add("final_qc");
+        if (item.status === "final_qc_completed") statuses.add("final_qc_completed");
+        else if (item.hasFinalQc || item.status === "final_qc") statuses.add("final_qc");
         if (item.status === "completed" && !item.hasFinalQc) statuses.add("completed");
         if (isRevertedNotStarted(item)) statuses.add("reverted");
         if (hasEffectiveWrongFolderStatus(item)) statuses.add("wrong_folder");
@@ -1228,7 +1235,9 @@ function LiveOrderWorkflow({
 
   const statusCounts = displayItems.reduce<Record<string, number>>((acc, w) => {
     const key =
-      w.hasFinalQc || w.status === "final_qc"
+      w.status === "final_qc_completed"
+        ? "final_qc_completed"
+        : w.hasFinalQc || w.status === "final_qc"
         ? "final_qc"
         : w.status === "completed"
           ? "completed"
@@ -1322,7 +1331,9 @@ function LiveOrderWorkflow({
             <StatusBadge
               status={
                 order.display?.hasFinalQc && order.display.qcComplete
-                  ? "qc_completed_final_qc"
+                  ? order.display.finalQcCompleted
+                    ? "qc_completed_final_qc_completed"
+                    : "qc_completed_final_qc"
                   : order.display?.qcComplete
                     ? "qc_completed"
                     : order.status
@@ -1351,6 +1362,8 @@ function LiveOrderWorkflow({
                     ? "qc_completed"
                     : status === "final_qc"
                       ? "qc_completed_final_qc"
+                      : status === "final_qc_completed"
+                        ? "qc_completed_final_qc_completed"
                       : status
                 }
               />

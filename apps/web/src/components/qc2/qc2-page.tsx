@@ -27,12 +27,14 @@ interface Qc2MainSummary {
   finalDoneRootPath: string | null;
   qcProgress: number;
   allFinalQcComplete: boolean;
+  allFinalQcCompleted: boolean;
   readyToUpload: boolean;
   categories: Qc2CategorySummary[];
 }
 
 function mainStatusKey(main: Qc2MainSummary): string {
   if (main.readyToUpload) return "ready_to_upload";
+  if (main.allFinalQcCompleted) return "qc_completed_final_qc_completed";
   if (main.allFinalQcComplete) return "qc_completed_final_qc";
   return main.status;
 }
@@ -48,7 +50,10 @@ function MainOrderPanel({
   const [markingReady, setMarkingReady] = useState(false);
   const [actionError, setActionError] = useState("");
   const pendingTotal = main.categories.reduce((sum, c) => sum + c.pendingArrangeCount, 0);
-  const canUpload = main.allFinalQcComplete && !main.readyToUpload && main.status !== "ready_to_upload";
+  const pendingQc2Total = main.categories.filter(
+    (c) => c.finalQcArrangedAt && !c.finalQcCompletedAt && c.status !== "final_qc_completed"
+  ).length;
+  const canUpload = main.allFinalQcCompleted && !main.readyToUpload && main.status !== "ready_to_upload";
 
   async function markReadyToUpload() {
     if (!canUpload || markingReady) return;
@@ -89,6 +94,9 @@ function MainOrderPanel({
             <StatusBadge status={mainStatusKey(main)} />
             {pendingTotal > 0 && (
               <span className="text-xs font-medium text-amber-600">{pendingTotal} pending arrange</span>
+            )}
+            {pendingQc2Total > 0 && (
+              <span className="text-xs font-medium text-indigo-600">{pendingQc2Total} pending QC2 complete</span>
             )}
             {canUpload && (
               <Button size="sm" disabled={markingReady} onClick={() => void markReadyToUpload()}>
@@ -171,7 +179,7 @@ export function Qc2Page() {
     <div className="space-y-5">
       <PageHeader
         title="QC2 Final Delivery"
-        description="Arrange QC-Completed files into _Final Done, then mark Ready to Upload when every category has Final QC."
+        description="Arrange QC-Completed files into _Final Done, complete QC2 for each category, then mark Ready to Upload."
         badge={
           <span className="inline-flex items-center gap-1.5">
             <PackageCheck className="h-5 w-5 text-primary" />

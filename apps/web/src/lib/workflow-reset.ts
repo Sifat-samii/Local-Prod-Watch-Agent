@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { getExtension } from "./folder-utils";
 import {
+  isCategoryFinalQcCompleted,
   isCategoryFinalQcComplete,
   isCategoryQcComplete,
   type WorkflowItemProgressInput,
@@ -22,6 +23,7 @@ export const RESET_WORKFLOW_ITEM = {
   completedFileName: null,
   hasFinalQc: false,
   finalQcAt: null,
+  finalQcCompletedAt: null,
   finalQcFileName: null,
   finalQcRelativePath: null,
   deliveryFileName: null,
@@ -73,11 +75,16 @@ export async function recalculateOrderStatus(orderId: string) {
   const total = order.totalImageCount;
   const qcComplete = isCategoryQcComplete(items, total);
   const finalQcComplete = isCategoryFinalQcComplete(items, total);
+  const finalQcCompleted =
+    isCategoryFinalQcCompleted(items, total) ||
+    ((order.status === "final_qc_completed" || !!order.finalQcCompletedAt) && finalQcComplete);
   const anyActive = items.some((w) => w.status !== "not_started");
 
   let status = order.status;
   if (order.status === "ready_to_upload") {
     status = "ready_to_upload";
+  } else if (finalQcCompleted) {
+    status = "final_qc_completed";
   } else if (finalQcComplete) {
     status = "final_qc";
   } else if (qcComplete) {
@@ -89,12 +96,21 @@ export async function recalculateOrderStatus(orderId: string) {
   }
 
   const keepsReadyToDeliverAt =
-    status === "qc_done" || status === "final_qc" || status === "ready_to_upload";
+    status === "qc_done" ||
+    status === "final_qc" ||
+    status === "final_qc_completed" ||
+    status === "ready_to_upload";
   await prisma.order.update({
     where: { id: orderId },
     data: {
       status,
       readyToDeliverAt: keepsReadyToDeliverAt ? order.readyToDeliverAt ?? new Date() : null,
+      ...(order.status === "ready_to_upload" || finalQcComplete
+        ? {}
+        : { finalQcArrangedAt: null, finalQcArrangedById: null }),
+      ...(order.status === "ready_to_upload" || finalQcCompleted
+        ? {}
+        : { finalQcCompletedAt: null, finalQcCompletedById: null }),
     },
   });
 

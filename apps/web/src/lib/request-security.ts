@@ -6,8 +6,14 @@ export function isUnsafeMethod(method: string): boolean {
   return UNSAFE_METHODS.has(method.toUpperCase());
 }
 
+function getExpectedRequestOrigin(req: NextRequest): string {
+  const host = req.headers.get("host")?.trim();
+  if (host) return `${req.nextUrl.protocol}//${host}`;
+  return req.nextUrl.origin;
+}
+
 export function isSameOriginRequest(req: NextRequest): boolean {
-  const expectedOrigin = req.nextUrl.origin;
+  const expectedOrigin = getExpectedRequestOrigin(req);
   const origin = req.headers.get("origin");
   if (origin) return origin === expectedOrigin;
 

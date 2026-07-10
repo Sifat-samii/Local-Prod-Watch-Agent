@@ -12,12 +12,14 @@ export type WorkflowStatus =
   | "qc_in_progress"
   | "completed"
   | "final_qc"
+  | "final_qc_completed"
   | "critical_error";
 
 export type OrderStatus =
   | "not_started"
   | "in_progress"
   | "final_qc"
+  | "final_qc_completed"
   | "ready_to_upload"
   | "qc_done"
   | "ready_to_deliver";

@@ -69,6 +69,26 @@ describe("request origin security", () => {
     expect(isSameOriginRequest(crossOrigin)).toBe(false);
     expect(isSameOriginRequest(missingOrigin)).toBe(false);
   });
+
+  it("allows requests when the browser origin matches the Host header (LAN dev access)", () => {
+    const lanLogin = new NextRequest("http://localhost:3000/api/auth/login", {
+      method: "POST",
+      headers: {
+        host: "192.168.1.3:3000",
+        origin: "http://192.168.1.3:3000",
+      },
+    });
+    const lanReferer = new NextRequest("http://localhost:3000/api/auth/login", {
+      method: "POST",
+      headers: {
+        host: "192.168.1.3:3000",
+        referer: "http://192.168.1.3:3000/login",
+      },
+    });
+
+    expect(isSameOriginRequest(lanLogin)).toBe(true);
+    expect(isSameOriginRequest(lanReferer)).toBe(true);
+  });
 });
 
 describe("login rate limiting", () => {

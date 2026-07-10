@@ -108,6 +108,7 @@ type WorkflowItemRow = {
   completedAt: Date | null;
   qcInProgressAt: Date | null;
   finalQcAt: Date | null;
+  finalQcCompletedAt: Date | null;
 };
 
 const workflowItemProgressSelect = {
@@ -122,6 +123,7 @@ const workflowItemProgressSelect = {
   completedAt: true,
   qcInProgressAt: true,
   finalQcAt: true,
+  finalQcCompletedAt: true,
   isReverted: true,
 };
 
@@ -493,6 +495,7 @@ export async function buildShiftDashboard(
           readyToUploadAt: true,
           finalDonePath: true,
           finalQcArrangedAt: true,
+          finalQcCompletedAt: true,
           shiftId: true,
           isPriority: true,
           mainOrderId: true,

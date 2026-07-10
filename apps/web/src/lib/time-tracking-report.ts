@@ -22,6 +22,7 @@ const workflowItemSelect = {
   needQcAt: true,
   completedAt: true,
   finalQcAt: true,
+  finalQcCompletedAt: true,
   durationInferred: true,
   status: true,
   hasFinalQc: true,
@@ -40,6 +41,7 @@ function mapWorkflowItem(item: {
   needQcAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
+  finalQcCompletedAt: Date | null;
   durationInferred: boolean;
   status: string;
   hasFinalQc: boolean;

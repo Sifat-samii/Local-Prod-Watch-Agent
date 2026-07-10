@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { normalizeTargetKey, resolveCategoryTimings, type CategoryTimingsInput } from "./client-target-times";
 
-export const COMPLETED_ORDER_STATUSES = new Set(["qc_done", "final_qc", "ready_to_upload"]);
+export const COMPLETED_ORDER_STATUSES = new Set(["qc_done", "final_qc", "final_qc_completed", "ready_to_upload"]);
 
 export function isActiveOrderStatus(status: string): boolean {
   return !COMPLETED_ORDER_STATUSES.has(status);

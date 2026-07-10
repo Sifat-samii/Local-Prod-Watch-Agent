@@ -113,6 +113,7 @@ interface MainOrderGroup {
     qcProgress: number;
     allQcComplete: boolean;
     allFinalQcComplete: boolean;
+    allFinalQcCompleted: boolean;
     hasAnyFinalQc: boolean;
     readyToUpload: boolean;
   };

@@ -35,7 +35,7 @@ export async function PATCH(
     );
     if (!canMainOrderReadyToUpload(categories)) {
       return NextResponse.json(
-        { error: "All category orders must reach QC Completed + Final QC before Ready to Upload" },
+        { error: "All category orders must reach QC Completed + Final QC Completed before Ready to Upload" },
         { status: 409 }
       );
     }

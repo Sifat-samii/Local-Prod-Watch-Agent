@@ -74,6 +74,7 @@ const ACTIVE_CATEGORY_STATUSES = new Set([
   "uploaded",
   "qc_done",
   "final_qc",
+  "final_qc_completed",
 ]);
 
 const STATUS_LABELS: Record<string, string> = {
@@ -84,6 +85,7 @@ const STATUS_LABELS: Record<string, string> = {
   need_correction: "Need correction",
   completed: "QC done",
   final_qc: "Final QC",
+  final_qc_completed: "Final QC completed",
 };
 
 export function statusLabel(status: string): string {

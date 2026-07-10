@@ -375,6 +375,7 @@ describe("time tracking batches and variance", () => {
       qcInProgressAt: null,
       completedAt: null,
       finalQcAt: null,
+      finalQcCompletedAt: null,
       durationInferred: false,
       status: "need_qc",
       hasFinalQc: false,
@@ -392,33 +393,35 @@ describe("time tracking batches and variance", () => {
     expect(batches.get(key)?.averageMinutes).toBe(13);
   });
 
-  it("computes QC2 minutes per file from each file Final Done to Ready to Upload", () => {
+  it("computes QC2 minutes per file from each file Final Done to Complete QC2", () => {
     const finalQcAt = new Date("2026-01-01T22:00:00.000Z");
-    const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
+    const finalQcCompletedAt = new Date("2026-01-02T00:30:00.000Z");
     const items = Array.from({ length: 120 }, (_, index) => ({
       status: "completed",
       hasFinalQc: true,
       finalQcAt,
+      finalQcCompletedAt,
       id: `f${index}`,
     }));
 
     const qc2 = computeQc2MinutesPerFile({
       items,
       totalImageCount: 120,
-      readyToUploadAt,
+      readyToUploadAt: null,
     });
 
     expect(qc2.minutesPerFile).toBe(150);
     expect(qc2.windowStart?.toISOString()).toBe(finalQcAt.toISOString());
-    expect(qc2.windowEnd?.toISOString()).toBe(readyToUploadAt.toISOString());
+    expect(qc2.windowEnd?.toISOString()).toBe(finalQcCompletedAt.toISOString());
   });
 
   it("averages per-file QC2 durations when files enter Final Done at different times", () => {
-    const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
+    const finalQcCompletedAt = new Date("2026-01-02T00:30:00.000Z");
     const items = Array.from({ length: 120 }, (_, index) => ({
       id: `f${index}`,
       status: "completed",
       hasFinalQc: true,
+      finalQcCompletedAt,
       finalQcAt:
         index === 119
           ? new Date("2026-01-02T00:00:00.000Z")
@@ -428,17 +431,23 @@ describe("time tracking batches and variance", () => {
     const qc2 = computeQc2MinutesPerFile({
       items,
       totalImageCount: 120,
-      readyToUploadAt,
+      readyToUploadAt: null,
     });
 
     expect(qc2.minutesPerFile).toBe(149);
     expect(qc2.windowStart?.toISOString()).toBe("2026-01-01T22:00:00.000Z");
-    expect(qc2.windowEnd?.toISOString()).toBe(readyToUploadAt.toISOString());
+    expect(qc2.windowEnd?.toISOString()).toBe(finalQcCompletedAt.toISOString());
   });
 
-  it("returns null QC2 minutes until Ready to Upload is recorded", () => {
+  it("returns null QC2 minutes until Complete QC2 is recorded", () => {
     const items = [
-      { id: "a", status: "completed", hasFinalQc: true, finalQcAt: new Date("2026-01-01T22:00:00.000Z") },
+      {
+        id: "a",
+        status: "completed",
+        hasFinalQc: true,
+        finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
+        finalQcCompletedAt: null,
+      },
     ];
 
     const qc2 = computeQc2MinutesPerFile({
@@ -466,6 +475,7 @@ describe("time tracking batches and variance", () => {
       needQcAt: new Date("2026-01-01T23:20:00.000Z"),
       completedAt,
       finalQcAt: null,
+      finalQcCompletedAt: null,
       durationInferred: false,
       status: "completed",
       hasFinalQc: false,
@@ -507,6 +517,7 @@ describe("time tracking batches and variance", () => {
       needQcAt: new Date("2026-01-01T23:20:00.000Z"),
       completedAt,
       finalQcAt: null,
+      finalQcCompletedAt: null,
       durationInferred: false,
       status: "completed",
       hasFinalQc: false,
@@ -515,9 +526,57 @@ describe("time tracking batches and variance", () => {
     expect(resolveEffectiveQc1DurationSeconds(item)).toBe(10 * 60);
   });
 
-  it("exposes QC2 per-file minutes only after Ready to Upload and Final QC", () => {
+  it("shows live QC1 timing for files currently in QC", () => {
+    const qcStarted = new Date("2026-01-01T23:48:00.000Z");
+    const now = new Date("2026-01-02T00:00:00.000Z");
+    const item = {
+      id: "img-live-qc",
+      baseName: "test_image_live_qc",
+      rawFileName: "test_image_live_qc.tif",
+      designerName: "test_designer_ID",
+      qcName: "test_qc_ID",
+      editDurationSeconds: 10 * 60,
+      qcDurationSeconds: null,
+      qcInProgressAt: qcStarted,
+      inQcAt: null,
+      needQcAt: new Date("2026-01-01T23:20:00.000Z"),
+      completedAt: null,
+      finalQcAt: null,
+      finalQcCompletedAt: null,
+      durationInferred: false,
+      status: "qc_in_progress",
+      hasFinalQc: false,
+    };
+
+    expect(resolveEffectiveQc1DurationSeconds(item, now)).toBe(12 * 60);
+
+    const report = buildCategoryTimeReport({
+      orderId: "order-1",
+      folderName: "Order A - Retouch",
+      imageCategory: "Retouch",
+      totalImageCount: 1,
+      target: {
+        productionMinutesPerImage: 11,
+        qcMinutesPerImage: 4,
+        targetMinutesPerImage: 15,
+      },
+      readyToUploadAt: null,
+      now,
+      items: [item],
+    });
+
+    expect(report.files[0]?.allocatedQc1Minutes).toBe(12);
+    expect(report.files[0]?.allocatedQc2Minutes).toBeNull();
+    expect(report.files[0]?.totalActualMinutes).toBe(22);
+    expect(report.files[0]?.gapTotalMinutes).toBe(7);
+    expect(report.qc1Batches).toHaveLength(0);
+    expect(report.summary.averageQc1Minutes).toBe(12);
+    expect(report.summary.averageActualMinutes).toBe(22);
+  });
+
+  it("exposes QC2 per-file minutes only after Complete QC2 and Final QC", () => {
     const finalQcAt = new Date("2026-01-01T22:00:00.000Z");
-    const readyToUploadAt = new Date("2026-01-02T00:00:00.000Z");
+    const finalQcCompletedAt = new Date("2026-01-02T00:00:00.000Z");
     const item = {
       id: "img1",
       baseName: "test_image_1",
@@ -531,6 +590,7 @@ describe("time tracking batches and variance", () => {
       needQcAt: new Date("2026-01-01T20:00:00.000Z"),
       completedAt: new Date("2026-01-01T21:05:00.000Z"),
       finalQcAt,
+      finalQcCompletedAt: null,
       durationInferred: false,
       status: "completed",
       hasFinalQc: true,
@@ -548,23 +608,23 @@ describe("time tracking batches and variance", () => {
     expect(beforeReady.files[0]?.allocatedQc2Minutes).toBeNull();
     expect(beforeReady.summary.averageQc2Minutes).toBeNull();
 
-    const afterReady = buildCategoryTimeReport({
+    const afterCompleteQc2 = buildCategoryTimeReport({
       orderId: "order-1",
       folderName: "Order A - Retouch",
       imageCategory: "Retouch",
       totalImageCount: 1,
       target: null,
-      readyToUploadAt,
-      items: [item],
+      readyToUploadAt: null,
+      items: [{ ...item, finalQcCompletedAt }],
     });
-    expect(afterReady.files[0]?.allocatedQc2Minutes).toBe(120);
-    expect(afterReady.summary.averageQc2Minutes).toBe(120);
+    expect(afterCompleteQc2.files[0]?.allocatedQc2Minutes).toBe(120);
+    expect(afterCompleteQc2.summary.averageQc2Minutes).toBe(120);
   });
 
   it("builds file variance using batch averages and client target", () => {
     const needQcAt = new Date("2026-01-01T23:20:00.000Z");
     const completedAt = new Date("2026-01-02T00:10:00.000Z");
-    const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
+    const finalQcCompletedAt = new Date("2026-01-02T00:30:00.000Z");
     const report = buildCategoryTimeReport({
       orderId: "order-1",
       folderName: "Order A - Retouch",
@@ -575,7 +635,7 @@ describe("time tracking batches and variance", () => {
         qcMinutesPerImage: 4,
         targetMinutesPerImage: 15,
       },
-      readyToUploadAt,
+      readyToUploadAt: null,
       items: [
         {
           id: "img2",
@@ -589,6 +649,7 @@ describe("time tracking batches and variance", () => {
           needQcAt,
           completedAt,
           finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
+          finalQcCompletedAt,
           durationInferred: false,
           status: "completed",
           hasFinalQc: true,
@@ -605,6 +666,7 @@ describe("time tracking batches and variance", () => {
           needQcAt: new Date("2026-01-01T23:00:00.000Z"),
           completedAt,
           finalQcAt: new Date("2026-01-01T22:00:00.000Z"),
+          finalQcCompletedAt,
           durationInferred: false,
           status: "completed",
           hasFinalQc: true,
@@ -942,6 +1004,30 @@ describe("order progress", () => {
     expect(mainDisplay.badges).toContain("Closed");
     expect(mainDisplay.badges).toContain("Ready To Upload");
   });
+
+  it("requires per-file QC2 completion before showing Final QC Completed", () => {
+    const reopenedDisplay = computeCategoryDisplayStatus(
+      [{ status: "completed", hasFinalQc: false }],
+      1,
+      "final_qc_completed"
+    );
+    expect(reopenedDisplay.finalQcCompleted).toBe(false);
+    expect(reopenedDisplay.primary).toBe("qc_done");
+
+    const completedDisplay = computeCategoryDisplayStatus(
+      [{ status: "final_qc_completed", hasFinalQc: true }],
+      1,
+      "final_qc_completed"
+    );
+    expect(completedDisplay.finalQcCompleted).toBe(true);
+    expect(completedDisplay.primary).toBe("final_qc_completed");
+
+    const mainDisplay = computeMainOrderDisplayStatus("final_qc_completed", [
+      { ...completedDisplay, totalImageCount: 1 },
+    ]);
+    expect(mainDisplay.allFinalQcCompleted).toBe(true);
+    expect(mainDisplay.primary).toBe("final_qc_completed");
+  });
 });
 
 describe("shift window and overtime split", () => {
@@ -1093,6 +1179,7 @@ describe("workflow-item-timeline", () => {
     status: "in_progress",
     hasFinalQc: false,
     finalQcAt: null,
+    finalQcCompletedAt: null,
     finalQcFileName: null,
     claimedAt: null,
     inProgressAt: new Date("2026-07-06T08:00:00.000Z"),

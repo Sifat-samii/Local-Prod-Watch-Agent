@@ -12,6 +12,7 @@ export type TimestampedWorkflowItem = {
   needQcAt?: string | null;
   qcInProgressAt?: string | null;
   completedAt?: string | null;
+  finalQcCompletedAt?: string | null;
   wrongFolderAt?: string | null;
   claimedAt?: string | null;
 };
@@ -28,6 +29,8 @@ export function getStatusTimestamp(item: TimestampedWorkflowItem): string | null
     case "completed":
     case "final_qc":
       return item.completedAt ?? null;
+    case "final_qc_completed":
+      return item.finalQcCompletedAt ?? item.completedAt ?? null;
     case "wrong_folder":
       return item.wrongFolderAt ?? null;
     default:

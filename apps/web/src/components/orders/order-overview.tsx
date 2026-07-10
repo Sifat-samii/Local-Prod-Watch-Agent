@@ -67,6 +67,7 @@ interface CategorySummary {
     qcProgress: number;
     qcComplete: boolean;
     finalQcComplete: boolean;
+    finalQcCompleted: boolean;
     hasFinalQc: boolean;
   };
   statusCounts: StatusCounts;
@@ -88,6 +89,7 @@ interface MainOrderSummary {
     qcProgress: number;
     allQcComplete: boolean;
     allFinalQcComplete: boolean;
+    allFinalQcCompleted: boolean;
     readyToUpload: boolean;
   };
   categoryCount: number;
@@ -203,6 +205,8 @@ function StatusChips({ counts }: { counts: StatusCounts }) {
                 ? "qc_completed"
                 : status === "final_qc"
                   ? "qc_completed_final_qc"
+                  : status === "final_qc_completed"
+                    ? "qc_completed_final_qc_completed"
                   : status
             }
           />
@@ -664,7 +668,7 @@ function MainOrderDetailPanel({
   onReadyToUpload: () => void;
   onSelectCategory: (id: string) => void;
 }) {
-  const canUpload = main.display.allFinalQcComplete && main.status !== "ready_to_upload";
+  const canUpload = main.display.allFinalQcCompleted && main.status !== "ready_to_upload";
 
   return (
     <div className="space-y-5">
@@ -838,7 +842,9 @@ function CategoryDetailPanel({
         <StatusBadge
           status={
             detail.display.hasFinalQc && detail.display.qcComplete
-              ? "qc_completed_final_qc"
+              ? detail.display.finalQcCompleted
+                ? "qc_completed_final_qc_completed"
+                : "qc_completed_final_qc"
               : detail.display.qcComplete
                 ? "qc_completed"
                 : detail.status
@@ -1048,7 +1054,9 @@ function CategoryDetailPanel({
                 <td>
                   <StatusBadge
                     status={
-                      file.hasFinalQc
+                      file.status === "final_qc_completed"
+                        ? "qc_completed_final_qc_completed"
+                        : file.hasFinalQc
                         ? "qc_completed_final_qc"
                         : file.status === "completed"
                           ? "qc_completed"

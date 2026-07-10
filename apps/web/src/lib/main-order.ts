@@ -71,7 +71,7 @@ export async function recalculateMainOrderStatus(mainOrderId: string) {
 
   let status = mainOrder.status;
   if (display.allFinalQcComplete) {
-    status = "final_qc";
+    status = display.allFinalQcCompleted ? "final_qc_completed" : "final_qc";
   } else if (display.allQcComplete) {
     status = "qc_done";
   } else if (categories.some((c) => c.qcProgress > 0 || c.primary === "in_progress")) {
@@ -181,7 +181,7 @@ export function enrichMainOrder(mainOrder: {
 }
 
 export function canMainOrderReadyToUpload(categories: CategoryDisplayStatus[]): boolean {
-  return categories.length > 0 && categories.every((c) => c.finalQcComplete);
+  return categories.length > 0 && categories.every((c) => c.finalQcCompleted);
 }
 
 export { isCategoryFinalQcComplete, isCategoryQcComplete, categoryHasAnyFinalQc };

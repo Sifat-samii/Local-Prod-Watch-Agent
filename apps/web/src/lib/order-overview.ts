@@ -36,7 +36,9 @@ export function computeStatusCounts(items: WorkflowItemOverviewInput[]): StatusC
   const counts: StatusCounts = {};
   for (const item of items) {
     const key =
-      item.hasFinalQc || item.status === "final_qc"
+      item.status === "final_qc_completed"
+        ? "final_qc_completed"
+        : item.hasFinalQc || item.status === "final_qc"
         ? "final_qc"
         : item.status === "completed"
           ? "completed"

@@ -36,7 +36,9 @@ export interface Qc2CategorySummary {
   finalQcCount: number;
   pendingArrangeCount: number;
   finalQcArrangedAt: string | null;
+  finalQcCompletedAt: string | null;
   canArrange: boolean;
+  canCompleteQc2: boolean;
   lastRun: Qc2RunSummary | null;
 }
 
@@ -49,6 +51,7 @@ export interface Qc2MainSummary {
   finalDoneRootPath: string | null;
   qcProgress: number;
   allFinalQcComplete: boolean;
+  allFinalQcCompleted: boolean;
   readyToUpload: boolean;
   categories: Qc2CategorySummary[];
 }
@@ -78,6 +81,7 @@ type CategoryRow = {
   status: string;
   totalImageCount: number;
   finalQcArrangedAt: Date | null;
+  finalQcCompletedAt: Date | null;
   workflowItems: ArrangeInput[];
   qc2ArrangeRuns: Qc2RunRow[];
 };
@@ -121,10 +125,14 @@ function buildCategorySummary(order: CategoryRow): Qc2CategorySummary {
       hasFinalQc: item.hasFinalQc,
     })
   ).length;
-  const completedCount = items.filter(
-    (item) => item.status === "completed" || item.status === "final_qc"
+  const completedCount = items.filter((item) =>
+    ["completed", "final_qc", "final_qc_completed"].includes(item.status)
   ).length;
-  const finalQcCount = items.filter((item) => item.hasFinalQc || item.status === "final_qc").length;
+  const finalQcCount = items.filter(
+    (item) => item.hasFinalQc || item.status === "final_qc" || item.status === "final_qc_completed"
+  ).length;
+  const finalQcCompleted =
+    finalQcComplete && (order.status === "final_qc_completed" || !!order.finalQcCompletedAt);
 
   const lastRunRow = order.qc2ArrangeRuns[0] ?? null;
   const lastRun: Qc2RunSummary | null = lastRunRow
@@ -156,10 +164,17 @@ function buildCategorySummary(order: CategoryRow): Qc2CategorySummary {
     finalQcCount,
     pendingArrangeCount,
     finalQcArrangedAt: order.finalQcArrangedAt ? order.finalQcArrangedAt.toISOString() : null,
+    finalQcCompletedAt: order.finalQcCompletedAt ? order.finalQcCompletedAt.toISOString() : null,
     canArrange:
       qcComplete &&
       pendingArrangeCount > 0 &&
       !!order.finalDonePath &&
+      order.status !== "ready_to_upload" &&
+      order.status !== "final_qc_completed",
+    canCompleteQc2:
+      finalQcComplete &&
+      !!order.finalQcArrangedAt &&
+      !finalQcCompleted &&
       order.status !== "ready_to_upload",
     lastRun,
   };
@@ -178,6 +193,9 @@ function buildMainSummary(main: MainOrderRow): Qc2MainSummary {
       categories.map((cat) => ({ qcProgress: cat.qcProgress, totalImageCount: cat.totalImageCount }))
     ),
     allFinalQcComplete: categories.length > 0 && categories.every((cat) => cat.finalQcComplete),
+    allFinalQcCompleted:
+      categories.length > 0 &&
+      categories.every((cat) => !!cat.finalQcCompletedAt || cat.status === "final_qc_completed"),
     readyToUpload: main.status === "ready_to_upload",
     categories,
   };

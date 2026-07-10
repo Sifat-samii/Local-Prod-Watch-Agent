@@ -3,7 +3,7 @@ import { requireSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { getOrderStats } from "@/lib/analytics";
 import { deleteOrderById } from "@/lib/delete-order";
-import { isCategoryFinalQcComplete } from "@/lib/order-progress";
+import { isCategoryFinalQcCompleted } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
 import { recordAuditEvent } from "@/lib/audit-event";
 
@@ -108,10 +108,12 @@ export async function PATCH(
       );
     }
 
-    const allFinalQc = isCategoryFinalQcComplete(order.workflowItems, order.totalImageCount);
-    if (!allFinalQc) {
+    const allFinalQcCompleted =
+      order.finalQcCompletedAt != null ||
+      isCategoryFinalQcCompleted(order.workflowItems, order.totalImageCount);
+    if (!allFinalQcCompleted) {
       return NextResponse.json(
-        { error: "All files must reach QC Completed + Final QC before Ready to Upload" },
+        { error: "All files must reach QC Completed + Final QC Completed before Ready to Upload" },
         { status: 409 }
       );
     }

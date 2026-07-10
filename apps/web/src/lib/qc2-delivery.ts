@@ -194,8 +194,8 @@ export function buildArrangePreflight(input: {
   const blockers: Qc2PreflightIssue[] = [];
   const warnings: Qc2PreflightIssue[] = [];
 
-  const completedItems = items.filter(
-    (item) => item.status === "completed" || item.status === "final_qc"
+  const completedItems = items.filter((item) =>
+    ["completed", "final_qc", "final_qc_completed"].includes(item.status)
   ).length;
   const alreadyArrangedItems = items.filter(isArrangedItem).length;
   const pending = items.filter(isPendingArrangeItem);
