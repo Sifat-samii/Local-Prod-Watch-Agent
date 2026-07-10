@@ -8,7 +8,10 @@ export type TimeTrackingItemInput = {
   qcName: string | null;
   editDurationSeconds: number | null;
   qcDurationSeconds: number | null;
+  /** Preferred QC1 start: when the file entered QC In Progress. */
   qcInProgressAt?: Date | null;
+  /** Fallback QC1 start when `qcInProgressAt` was never persisted. */
+  inQcAt?: Date | null;
   needQcAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
@@ -36,6 +39,7 @@ export type FileTimeBreakdown = {
   qc1BatchSize: number;
   rawProductionMinutes: number | null;
   rawQc1Minutes: number | null;
+  rawQc2Minutes: number | null;
   allocatedProductionMinutes: number | null;
   allocatedQc1Minutes: number | null;
   allocatedQc2Minutes: number | null;
@@ -78,6 +82,8 @@ export type CategoryTimeReport = {
     filesWithTotal: number;
     averageActualMinutes: number | null;
     averageProductionMinutes: number | null;
+    averageQc1Minutes: number | null;
+    averageQc2Minutes: number | null;
     averageQcMinutes: number | null;
     averageTargetMinutes: number | null;
     averageGapMinutes: number | null;
@@ -107,15 +113,43 @@ export function qc1BatchKey(qcName: string | null, completedAt: Date | null): st
   return `${qcName.trim()}::${completedAt.toISOString()}`;
 }
 
+/** QC1 start timestamp: QC In Progress, falling back to `inQcAt` for legacy rows. */
+export function resolveQc1StartAt(
+  item: Pick<TimeTrackingItemInput, "qcInProgressAt" | "inQcAt">
+): Date | null {
+  return item.qcInProgressAt ?? item.inQcAt ?? null;
+}
+
+/**
+ * QC1 duration: QC In Progress → QC Completed.
+ * Prefers stored `qcDurationSeconds`; otherwise derives from timestamps.
+ */
 export function resolveEffectiveQc1DurationSeconds(
-  item: Pick<TimeTrackingItemInput, "qcDurationSeconds" | "qcInProgressAt" | "completedAt">
+  item: Pick<
+    TimeTrackingItemInput,
+    "qcDurationSeconds" | "qcInProgressAt" | "inQcAt" | "completedAt"
+  >
 ): number | null {
-  if (item.qcDurationSeconds != null) return item.qcDurationSeconds;
-  if (!item.qcInProgressAt || !item.completedAt) return null;
-  return Math.max(
-    0,
-    Math.floor((item.completedAt.getTime() - item.qcInProgressAt.getTime()) / 1000)
-  );
+  if (item.qcDurationSeconds != null && item.qcDurationSeconds >= 0) {
+    return item.qcDurationSeconds;
+  }
+  const startedAt = resolveQc1StartAt(item);
+  if (!startedAt || !item.completedAt) return null;
+  return Math.max(0, Math.floor((item.completedAt.getTime() - startedAt.getTime()) / 1000));
+}
+
+/**
+ * QC2 per file: Final Done entry (`finalQcAt`) through Ready to Upload.
+ * Null until Ready to Upload is pressed and the file has Final QC.
+ */
+export function resolveEffectiveQc2DurationSeconds(
+  item: Pick<TimeTrackingItemInput, "hasFinalQc" | "finalQcAt" | "status">,
+  readyToUploadAt: Date | null
+): number | null {
+  if (!readyToUploadAt || !isFinalQcItem(item) || !item.finalQcAt) return null;
+  const durationMs = readyToUploadAt.getTime() - item.finalQcAt.getTime();
+  if (durationMs < 0) return null;
+  return Math.floor(durationMs / 1000);
 }
 
 function secondsToMinutes(seconds: number): number {
@@ -126,15 +160,25 @@ function roundMinutes(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+function averageAllocatedMinutes(
+  files: FileTimeBreakdown[],
+  pick: (file: FileTimeBreakdown) => number | null
+): number | null {
+  const values = files.map(pick).filter((value): value is number => value != null);
+  if (values.length === 0) return null;
+  return roundMinutes(values.reduce((sum, value) => sum + value, 0) / values.length);
+}
+
+/** Average of (QC1 + QC2) over files that have QC1; QC2 contributes 0 until Ready. */
 function averageQcStageMinutes(files: FileTimeBreakdown[]): number | null {
-  const filesWithQc = files.filter((file) => file.allocatedQc1Minutes != null);
-  if (filesWithQc.length === 0) return null;
+  const filesWithQc1 = files.filter((file) => file.allocatedQc1Minutes != null);
+  if (filesWithQc1.length === 0) return null;
 
   return roundMinutes(
-    filesWithQc.reduce(
+    filesWithQc1.reduce(
       (sum, file) => sum + (file.allocatedQc1Minutes ?? 0) + (file.allocatedQc2Minutes ?? 0),
       0
-    ) / filesWithQc.length
+    ) / filesWithQc1.length
   );
 }
 
@@ -171,6 +215,12 @@ export function computeBatchAverageMinutes(
   return result;
 }
 
+/**
+ * Average QC2 minutes per file for a main order (or category):
+ * each file's Final Done (`finalQcAt`) → Ready to Upload, then average those
+ * durations across all files. Requires every counted file to have Final QC and
+ * a Ready to Upload timestamp.
+ */
 export function computeQc2MinutesPerFile(input: {
   items: Array<WorkflowItemProgressInput & { finalQcAt?: Date | null }>;
   totalImageCount: number;
@@ -181,12 +231,22 @@ export function computeQc2MinutesPerFile(input: {
     return { minutesPerFile: null, windowStart: null, windowEnd: null };
   }
 
-  const finalQcItems = input.items.filter((item) => isFinalQcItem(item) && item.finalQcAt);
-  if (finalQcItems.length < total) {
+  const perFileSeconds = input.items
+    .map((item) =>
+      resolveEffectiveQc2DurationSeconds(
+        item as Pick<TimeTrackingItemInput, "hasFinalQc" | "finalQcAt" | "status">,
+        input.readyToUploadAt
+      )
+    )
+    .filter((value): value is number => value != null);
+
+  // Wait until every expected file has a Final QC → Ready span.
+  if (perFileSeconds.length === 0 || perFileSeconds.length < total) {
     return { minutesPerFile: null, windowStart: null, windowEnd: null };
   }
 
-  const finalQcAtValues = finalQcItems
+  const finalQcAtValues = input.items
+    .filter((item) => isFinalQcItem(item) && item.finalQcAt)
     .map((item) => item.finalQcAt)
     .filter((value): value is Date => value instanceof Date);
 
@@ -194,17 +254,10 @@ export function computeQc2MinutesPerFile(input: {
     return { minutesPerFile: null, windowStart: null, windowEnd: null };
   }
 
-  const windowStart = new Date(Math.max(...finalQcAtValues.map((value) => value.getTime())));
-  const windowEnd = input.readyToUploadAt;
-  const durationSeconds = (windowEnd.getTime() - windowStart.getTime()) / 1000;
-  if (durationSeconds < 0) {
-    return { minutesPerFile: null, windowStart: null, windowEnd: null };
-  }
-
   return {
-    minutesPerFile: roundMinutes(secondsToMinutes(durationSeconds / total)),
-    windowStart,
-    windowEnd,
+    minutesPerFile: roundMinutes(secondsToMinutes(averageSeconds(perFileSeconds))),
+    windowStart: new Date(Math.min(...finalQcAtValues.map((value) => value.getTime()))),
+    windowEnd: input.readyToUploadAt,
   };
 }
 
@@ -289,10 +342,13 @@ export function buildCategoryTimeReport(input: {
   assignedQcCount?: number;
   target: ClientTargetMinutes | null;
   items: TimeTrackingItemInput[];
-  qc2MinutesPerFile: number | null;
-  qc2WindowStart: Date | null;
-  qc2WindowEnd: Date | null;
+  readyToUploadAt: Date | null;
 }): CategoryTimeReport {
+  const qc2 = computeQc2MinutesPerFile({
+    items: input.items,
+    totalImageCount: input.totalImageCount,
+    readyToUploadAt: input.readyToUploadAt,
+  });
   const productionBatches = computeBatchAverageMinutes(
     input.items,
     (item) => productionBatchKey(item.designerName, item.needQcAt),
@@ -321,7 +377,15 @@ export function buildCategoryTimeReport(input: {
 
     const allocatedProductionMinutes = prodBatch?.averageMinutes ?? rawProductionMinutes;
     const allocatedQc1Minutes = qcBatch?.averageMinutes ?? rawQc1Minutes;
-    const allocatedQc2Minutes = input.qc2MinutesPerFile;
+    const effectiveQc2DurationSeconds = resolveEffectiveQc2DurationSeconds(
+      item,
+      input.readyToUploadAt
+    );
+    const rawQc2Minutes =
+      effectiveQc2DurationSeconds != null
+        ? roundMinutes(secondsToMinutes(effectiveQc2DurationSeconds))
+        : null;
+    const allocatedQc2Minutes = rawQc2Minutes;
 
     const totalActualMinutes =
       allocatedProductionMinutes != null &&
@@ -363,6 +427,7 @@ export function buildCategoryTimeReport(input: {
       qc1BatchSize: qcBatch?.batchSize ?? (rawQc1Minutes != null ? 1 : 0),
       rawProductionMinutes,
       rawQc1Minutes,
+      rawQc2Minutes,
       allocatedProductionMinutes,
       allocatedQc1Minutes,
       allocatedQc2Minutes,
@@ -392,6 +457,8 @@ export function buildCategoryTimeReport(input: {
             filesWithProduction.length
         )
       : null;
+  const averageQc1Minutes = averageAllocatedMinutes(files, (file) => file.allocatedQc1Minutes);
+  const averageQc2Minutes = qc2.minutesPerFile;
   const averageQcMinutes = averageQcStageMinutes(files);
   const averageTargetMinutes = input.target?.targetMinutesPerImage ?? null;
   const averageGapMinutes =
@@ -408,9 +475,9 @@ export function buildCategoryTimeReport(input: {
     assignedDesigners: input.assignedDesigners ?? [],
     assignedQcCount: input.assignedQcCount ?? 0,
     target: input.target,
-    qc2MinutesPerFile: input.qc2MinutesPerFile,
-    qc2WindowStart: input.qc2WindowStart?.toISOString() ?? null,
-    qc2WindowEnd: input.qc2WindowEnd?.toISOString() ?? null,
+    qc2MinutesPerFile: qc2.minutesPerFile,
+    qc2WindowStart: qc2.windowStart?.toISOString() ?? null,
+    qc2WindowEnd: qc2.windowEnd?.toISOString() ?? null,
     files,
     productionBatches: buildBatchSummaries(
       productionBatches,
@@ -427,6 +494,8 @@ export function buildCategoryTimeReport(input: {
       filesWithTotal: filesWithTotal.length,
       averageActualMinutes,
       averageProductionMinutes,
+      averageQc1Minutes,
+      averageQc2Minutes,
       averageQcMinutes,
       averageTargetMinutes,
       averageGapMinutes,
@@ -476,9 +545,7 @@ export function buildMainOrderTimeReport(input: {
       assignedQcCount: category.assignedQcCount,
       target: category.target,
       items: category.items,
-      qc2MinutesPerFile: qc2.minutesPerFile,
-      qc2WindowStart: qc2.windowStart,
-      qc2WindowEnd: qc2.windowEnd,
+      readyToUploadAt: input.readyToUploadAt,
     })
   );
 
@@ -512,6 +579,8 @@ export function buildMainOrderTimeReport(input: {
                 filesWithProduction.length
             )
           : null,
+      averageQc1Minutes: averageAllocatedMinutes(allFiles, (file) => file.allocatedQc1Minutes),
+      averageQc2Minutes: qc2.minutesPerFile,
       averageQcMinutes: averageQcStageMinutes(allFiles),
       averageTargetMinutes:
         categories.find((category) => category.target)?.target?.targetMinutesPerImage ?? null,

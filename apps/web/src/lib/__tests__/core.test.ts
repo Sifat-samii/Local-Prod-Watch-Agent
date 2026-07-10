@@ -390,7 +390,7 @@ describe("time tracking batches and variance", () => {
     expect(batches.get(key)?.averageMinutes).toBe(13);
   });
 
-  it("computes QC2 minutes per file from main-order ready window", () => {
+  it("computes QC2 minutes per file from each file Final Done to Ready to Upload", () => {
     const finalQcAt = new Date("2026-01-01T22:00:00.000Z");
     const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
     const items = Array.from({ length: 120 }, (_, index) => ({
@@ -406,12 +406,12 @@ describe("time tracking batches and variance", () => {
       readyToUploadAt,
     });
 
-    expect(qc2.minutesPerFile).toBe(1.25);
+    expect(qc2.minutesPerFile).toBe(150);
+    expect(qc2.windowStart?.toISOString()).toBe(finalQcAt.toISOString());
+    expect(qc2.windowEnd?.toISOString()).toBe(readyToUploadAt.toISOString());
   });
 
-  it("computes QC2 minutes once Ready to Upload is set, dividing by all main-order files", () => {
-    // Window start is the last (max) Final QC timestamp; duration is spread
-    // across every image in the main order, even ones not yet in this batch.
+  it("averages per-file QC2 durations when files enter Final Done at different times", () => {
     const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
     const items = Array.from({ length: 120 }, (_, index) => ({
       id: `f${index}`,
@@ -429,9 +429,8 @@ describe("time tracking batches and variance", () => {
       readyToUploadAt,
     });
 
-    // (00:30 − 00:00) = 30 min ÷ 120 files = 0.25 min per file.
-    expect(qc2.minutesPerFile).toBe(0.25);
-    expect(qc2.windowStart?.toISOString()).toBe("2026-01-02T00:00:00.000Z");
+    expect(qc2.minutesPerFile).toBe(149);
+    expect(qc2.windowStart?.toISOString()).toBe("2026-01-01T22:00:00.000Z");
     expect(qc2.windowEnd?.toISOString()).toBe(readyToUploadAt.toISOString());
   });
 
@@ -482,31 +481,99 @@ describe("time tracking batches and variance", () => {
         qcMinutesPerImage: 4,
         targetMinutesPerImage: 15,
       },
-      qc2MinutesPerFile: null,
-      qc2WindowStart: null,
-      qc2WindowEnd: null,
+      readyToUploadAt: null,
       items: [item],
     });
 
     expect(report.files[0]?.allocatedQc1Minutes).toBe(22);
+    expect(report.summary.averageQc1Minutes).toBe(22);
+  });
+
+  it("falls back to inQcAt for QC1 when qcInProgressAt is missing", () => {
+    const inQcAt = new Date("2026-01-01T23:50:00.000Z");
+    const completedAt = new Date("2026-01-02T00:00:00.000Z");
+    const item = {
+      id: "img1",
+      baseName: "test_image_1",
+      rawFileName: "test_image_1.tif",
+      designerName: "test_designer_ID",
+      qcName: "test_qc_ID",
+      editDurationSeconds: 10 * 60,
+      qcDurationSeconds: null,
+      qcInProgressAt: null,
+      inQcAt,
+      needQcAt: new Date("2026-01-01T23:20:00.000Z"),
+      completedAt,
+      finalQcAt: null,
+      durationInferred: false,
+      status: "completed",
+      hasFinalQc: false,
+    };
+
+    expect(resolveEffectiveQc1DurationSeconds(item)).toBe(10 * 60);
+  });
+
+  it("exposes QC2 per-file minutes only after Ready to Upload and Final QC", () => {
+    const finalQcAt = new Date("2026-01-01T22:00:00.000Z");
+    const readyToUploadAt = new Date("2026-01-02T00:00:00.000Z");
+    const item = {
+      id: "img1",
+      baseName: "test_image_1",
+      rawFileName: "test_image_1.tif",
+      designerName: "test_designer_ID",
+      qcName: "test_qc_ID",
+      editDurationSeconds: 10 * 60,
+      qcDurationSeconds: 5 * 60,
+      qcInProgressAt: new Date("2026-01-01T21:00:00.000Z"),
+      inQcAt: null,
+      needQcAt: new Date("2026-01-01T20:00:00.000Z"),
+      completedAt: new Date("2026-01-01T21:05:00.000Z"),
+      finalQcAt,
+      durationInferred: false,
+      status: "completed",
+      hasFinalQc: true,
+    };
+
+    const beforeReady = buildCategoryTimeReport({
+      orderId: "order-1",
+      folderName: "Order A - Retouch",
+      imageCategory: "Retouch",
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt: null,
+      items: [item],
+    });
+    expect(beforeReady.files[0]?.allocatedQc2Minutes).toBeNull();
+    expect(beforeReady.summary.averageQc2Minutes).toBeNull();
+
+    const afterReady = buildCategoryTimeReport({
+      orderId: "order-1",
+      folderName: "Order A - Retouch",
+      imageCategory: "Retouch",
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt,
+      items: [item],
+    });
+    expect(afterReady.files[0]?.allocatedQc2Minutes).toBe(120);
+    expect(afterReady.summary.averageQc2Minutes).toBe(120);
   });
 
   it("builds file variance using batch averages and client target", () => {
     const needQcAt = new Date("2026-01-01T23:20:00.000Z");
     const completedAt = new Date("2026-01-02T00:10:00.000Z");
+    const readyToUploadAt = new Date("2026-01-02T00:30:00.000Z");
     const report = buildCategoryTimeReport({
       orderId: "order-1",
       folderName: "Order A - Retouch",
       imageCategory: "Retouch",
-      totalImageCount: 120,
+      totalImageCount: 2,
       target: {
         productionMinutesPerImage: 11,
         qcMinutesPerImage: 4,
         targetMinutesPerImage: 15,
       },
-      qc2MinutesPerFile: 1.25,
-      qc2WindowStart: new Date("2026-01-01T22:00:00.000Z"),
-      qc2WindowEnd: new Date("2026-01-02T00:30:00.000Z"),
+      readyToUploadAt,
       items: [
         {
           id: "img2",
@@ -546,11 +613,15 @@ describe("time tracking batches and variance", () => {
     const img2 = report.files.find((file) => file.workflowItemId === "img2");
     expect(img2?.allocatedProductionMinutes).toBe(14);
     expect(img2?.allocatedQc1Minutes).toBe(2.5);
-    expect(img2?.totalActualMinutes).toBe(17.75);
-    expect(img2?.gapTotalMinutes).toBe(2.75);
+    expect(img2?.allocatedQc2Minutes).toBe(150);
+    expect(img2?.totalActualMinutes).toBe(166.5);
+    expect(img2?.gapTotalMinutes).toBe(151.5);
     expect(report.summary.averageProductionMinutes).toBe(13);
-    expect(report.summary.averageQcMinutes).toBe(3.75);
-    expect(report.summary.averageActualMinutes).toBe(16.75);
+    expect(report.summary.averageQc1Minutes).toBe(2.5);
+    expect(report.summary.averageQc2Minutes).toBe(150);
+    // Per-file QC stage = QC1 + QC2; average across files.
+    expect(report.summary.averageQcMinutes).toBe(152.5);
+    expect(report.summary.averageActualMinutes).toBe(165.5);
   });
 });
 

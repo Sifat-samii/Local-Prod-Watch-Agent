@@ -77,6 +77,8 @@ interface CategoryReport {
   summary: {
     averageActualMinutes: number | null;
     averageProductionMinutes: number | null;
+    averageQc1Minutes: number | null;
+    averageQc2Minutes: number | null;
     averageQcMinutes: number | null;
     averageTargetMinutes: number | null;
     averageGapMinutes: number | null;
@@ -388,11 +390,16 @@ function CombinedCategoryDetail({
       ) : null}
 
       {detailTab === "qc_timing" ? (
-        qcBatches.length === 0 ? (
-          <EmptyState message="No QC batch timing for this main order." />
-        ) : (
-          <BatchTable batches={qcBatches} />
-        )
+        <div className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            QC1 = QC In Progress → QC Completed · QC2 = Final Done → Ready to Upload
+          </p>
+          {qcBatches.length === 0 ? (
+            <EmptyState message="No QC1 batch timing for this main order." />
+          ) : (
+            <BatchTable batches={qcBatches} />
+          )}
+        </div>
       ) : null}
     </div>
   );
@@ -433,17 +440,17 @@ function CategoryQcTimingPanel({ category }: { category: CategoryReport }) {
   return (
     <div className="space-y-4 border-t border-border/50 pt-4">
       <CategorySectionHeader category={category} />
-      {qcTarget != null || category.qc2MinutesPerFile != null ? (
-        <p className="text-xs text-muted-foreground">
-          {qcTarget != null ? `QC1 target: ${formatMinutes(qcTarget)} per file` : null}
-          {qcTarget != null && category.qc2MinutesPerFile != null ? " · " : null}
-          {category.qc2MinutesPerFile != null
-            ? `QC2 target: ${formatMinutes(category.qc2MinutesPerFile)} per file`
-            : null}
-        </p>
-      ) : null}
+      <p className="text-xs text-muted-foreground">
+        QC1 = QC In Progress → QC Completed
+        {qcTarget != null ? ` · target ${formatMinutes(qcTarget)}/file` : ""}
+        {" · "}
+        QC2 = Final Done → Ready to Upload
+        {category.qc2MinutesPerFile != null
+          ? ` · avg ${formatMinutes(category.qc2MinutesPerFile)}/file`
+          : " · awaiting Ready to Upload"}
+      </p>
       {category.qc1Batches.length === 0 ? (
-        <EmptyState message="No QC batch timing for this category." />
+        <EmptyState message="No QC1 batch timing for this category yet." />
       ) : (
         <BatchTable batches={category.qc1Batches} />
       )}
@@ -767,10 +774,10 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                 ) : null}
               </CardHeader>
 
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
                 <StatCard
                   label="Avg edit time"
-                  sub="Designer through Final QC"
+                  sub="Prod + QC1 + QC2 (when Ready)"
                   value={
                     displaySummary.averageActualMinutes != null
                       ? formatMinutes(displaySummary.averageActualMinutes)
@@ -798,7 +805,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                 />
                 <StatCard
                   label="Avg production time"
-                  sub="Designer stage only"
+                  sub="Designer → Need QC"
                   value={
                     displaySummary.averageProductionMinutes != null
                       ? formatMinutes(displaySummary.averageProductionMinutes)
@@ -806,12 +813,23 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                   }
                 />
                 <StatCard
-                  label="Avg QC time"
-                  sub="QC1 through Final QC"
+                  label="Avg QC1 time"
+                  sub="QC In Progress → QC Completed"
                   value={
-                    displaySummary.averageQcMinutes != null
-                      ? formatMinutes(displaySummary.averageQcMinutes)
+                    displaySummary.averageQc1Minutes != null
+                      ? formatMinutes(displaySummary.averageQc1Minutes)
                       : "—"
+                  }
+                />
+                <StatCard
+                  label="Avg QC2 time"
+                  sub="Final Done → Ready to Upload"
+                  value={
+                    displaySummary.averageQc2Minutes != null
+                      ? formatMinutes(displaySummary.averageQc2Minutes)
+                      : report.readyToUploadAt
+                        ? "—"
+                        : "Awaiting Ready"
                   }
                 />
               </div>

@@ -776,7 +776,9 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           filePath: path.join(orderPath, loc.relativePath),
         });
         if (recovered?.recoveredFromRevert && recovered.item.id === item.id) {
-          const qcDurationSeconds = computeQcDurationSeconds(recovered.qcInProgressAt, occurredAt);
+          const qcStartAt =
+            recovered.qcInProgressAt ?? item.qcInProgressAt ?? item.inQcAt;
+          const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt);
           await prisma.workflowItem.update({
             where: { id: item.id },
             data: buildCompletedPatch({
@@ -803,7 +805,11 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         changed = true;
       }
       if (item.status !== "completed" || item.completedFileName !== loc.fileName) {
-        const qcDurationSeconds = computeQcDurationSeconds(item.qcInProgressAt, item.completedAt ?? occurredAt);
+        const qcStartAt = item.qcInProgressAt ?? item.inQcAt;
+        const qcDurationSeconds = computeQcDurationSeconds(
+          qcStartAt,
+          item.completedAt ?? occurredAt
+        );
         await prisma.workflowItem.update({
           where: { id: item.id },
           data: buildCompletedPatch({

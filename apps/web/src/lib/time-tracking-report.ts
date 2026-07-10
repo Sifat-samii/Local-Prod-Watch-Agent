@@ -1,8 +1,8 @@
 import { prisma } from "./db";
+import { backfillMissingQcDurationSecondsForOrder } from "./workflow-transitions";
 import {
   buildCategoryTimeReport,
   buildMainOrderTimeReport,
-  computeQc2MinutesPerFile,
   resolveOrderTargetTimes,
   type CategoryTimeReport,
   type MainOrderTimeReport,
@@ -17,6 +17,8 @@ const workflowItemSelect = {
   qcName: true,
   editDurationSeconds: true,
   qcDurationSeconds: true,
+  qcInProgressAt: true,
+  inQcAt: true,
   needQcAt: true,
   completedAt: true,
   finalQcAt: true,
@@ -33,6 +35,8 @@ function mapWorkflowItem(item: {
   qcName: string | null;
   editDurationSeconds: number | null;
   qcDurationSeconds: number | null;
+  qcInProgressAt: Date | null;
+  inQcAt: Date | null;
   needQcAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
@@ -62,13 +66,6 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
         select: {
           id: true,
           readyToUploadAt: true,
-          categoryOrders: {
-            select: {
-              id: true,
-              totalImageCount: true,
-              workflowItems: { select: workflowItemSelect },
-            },
-          },
         },
       },
     },
@@ -76,34 +73,23 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
 
   if (!order) return null;
 
-  const items = order.workflowItems.map(mapWorkflowItem);
+  // Persist missing QC1 durations, then reload so the report uses fresh values.
+  await backfillMissingQcDurationSecondsForOrder(orderId);
+  const workflowItems = await prisma.workflowItem.findMany({
+    where: { orderId },
+    select: workflowItemSelect,
+    orderBy: { baseName: "asc" },
+  });
+
+  const items = workflowItems.map(mapWorkflowItem);
   const target = await resolveOrderTarget({
     avgEditMinutes: order.avgEditMinutes,
     productionMinutesPerImage: order.productionMinutesPerImage,
     qcMinutesPerImage: order.qcMinutesPerImage,
   });
 
-  let qc2MinutesPerFile: number | null = null;
-  let qc2WindowStart: Date | null = null;
-  let qc2WindowEnd: Date | null = null;
-
-  if (order.mainOrder) {
-    const allItems = order.mainOrder.categoryOrders.flatMap((category) =>
-      category.workflowItems.map(mapWorkflowItem)
-    );
-    const totalImageCount = order.mainOrder.categoryOrders.reduce(
-      (sum, category) => sum + Math.max(category.totalImageCount, category.workflowItems.length),
-      0
-    );
-    const qc2 = computeQc2MinutesPerFile({
-      items: allItems,
-      totalImageCount,
-      readyToUploadAt: order.mainOrder.readyToUploadAt,
-    });
-    qc2MinutesPerFile = qc2.minutesPerFile;
-    qc2WindowStart = qc2.windowStart;
-    qc2WindowEnd = qc2.windowEnd;
-  }
+  // Prefer main-order Ready to Upload; fall back to orphan category Ready.
+  const readyToUploadAt = order.mainOrder?.readyToUploadAt ?? order.readyToUploadAt ?? null;
 
   return buildCategoryTimeReport({
     orderId: order.id,
@@ -115,9 +101,7 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
     assignedQcCount: order.assignedQcs.length,
     target,
     items,
-    qc2MinutesPerFile,
-    qc2WindowStart,
-    qc2WindowEnd,
+    readyToUploadAt,
   });
 }
 
@@ -138,8 +122,23 @@ export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainO
 
   if (!mainOrder) return null;
 
+  await Promise.all(
+    mainOrder.categoryOrders.map((order) => backfillMissingQcDurationSecondsForOrder(order.id))
+  );
+
+  // Reload workflow items after backfill so QC1 durations are not stale.
+  const refreshedOrders = await prisma.order.findMany({
+    where: { mainOrderId },
+    include: {
+      assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
+      assignedQcs: { select: { id: true } },
+      workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
+    },
+    orderBy: { orderCategoryName: "asc" },
+  });
+
   const categories = await Promise.all(
-    mainOrder.categoryOrders.map(async (order) => ({
+    refreshedOrders.map(async (order) => ({
       orderId: order.id,
       folderName: order.folderName,
       imageCategory: order.imageCategory,

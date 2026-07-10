@@ -61,6 +61,7 @@ import {
   buildNeedQcTouchPatch,
   buildQcInProgressPatch,
   buildQcRevertPatch,
+  computeQcDurationSeconds,
   latestImageFileData,
 } from "./workflow-transitions";
 import { ensureFinalDoneDeliveryFolders } from "./designer-folders";
@@ -1519,17 +1520,15 @@ export async function processReadyToDeliverPaste(
   }
 
   const { item: matchItem, qcName, qcInProgressAt, recoveredFromRevert } = match;
-  let qcDurationSeconds: number | null = null;
-  if (qcInProgressAt) {
-    qcDurationSeconds = Math.max(0, Math.floor((occurredAt.getTime() - qcInProgressAt.getTime()) / 1000));
-  }
+  const qcStartAt = qcInProgressAt ?? matchItem.qcInProgressAt ?? matchItem.inQcAt;
+  const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt);
 
   await prisma.workflowItem.update({
     where: { id: matchItem.id },
     data: buildCompletedPatch({
       fileName,
       occurredAt,
-      qcDurationSeconds,
+      ...(qcDurationSeconds != null ? { qcDurationSeconds } : {}),
     }),
   });
 

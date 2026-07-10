@@ -29,6 +29,7 @@ interface ScanResult {
   imageCount: number;
   files: { fileName: string; relativePath: string }[];
   truncated?: boolean;
+  folderName?: string;
 }
 
 interface TreeEntry {
@@ -159,6 +160,25 @@ export default function OrdersPage() {
     setScan(null);
   }
 
+  // Auto-scan when the category path looks complete (user finished pasting / editing).
+  useEffect(() => {
+    const path = orderCategoryPath.trim();
+    if (!path || !categoryFormOpen) return;
+
+    const timer = setTimeout(() => {
+      void (async () => {
+        setScanning(true);
+        setError("");
+        await scanCategoryFolder(path);
+        setScanning(false);
+      })();
+    }, 600);
+
+    return () => clearTimeout(timer);
+    // Intentionally only re-run when the path changes while the form is open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderCategoryPath, categoryFormOpen]);
+
   async function loadMainTree() {
     setTreeLoading(true);
     setError("");
@@ -191,25 +211,55 @@ export default function OrdersPage() {
     });
   }
 
-  async function handleScanCategory() {
-    setScanning(true);
-    setError("");
+  async function scanCategoryFolder(folderPath: string): Promise<ScanResult | null> {
     const res = await fetch("/api/orders/scan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ folderPath: orderCategoryPath }),
+      body: JSON.stringify({ folderPath }),
     });
     const data = await res.json();
-    setScanning(false);
     if (!res.ok) {
-      setError(data.error);
-      return;
+      setError(typeof data.error === "string" ? data.error : "Failed to scan folder");
+      return null;
     }
     setScan(data);
     if (data.folderName) {
       setOrderCategoryName(data.folderName);
     }
+    return data as ScanResult;
   }
+
+  async function handleScanCategory() {
+    if (!orderCategoryPath.trim()) return;
+    setScanning(true);
+    setError("");
+    await scanCategoryFolder(orderCategoryPath.trim());
+    setScanning(false);
+  }
+
+  const pushBlockers = useMemo(() => {
+    const blockers: string[] = [];
+    if (!mainFolderPath.trim()) blockers.push("Main order folder path");
+    if (!mainFolderName.trim()) blockers.push("Main order name");
+    if (!finalDonePath.trim()) blockers.push("_Final Done folder path");
+    if (!clientName.trim()) blockers.push("Client");
+    if (!orderCategoryPath.trim()) blockers.push("Order category path");
+    if (!orderCategoryName.trim()) blockers.push("Order category folder name");
+    if (!imageCategory.trim()) blockers.push("Order category (image type)");
+    if (clientAverageMinutes <= 0) blockers.push("Average edit time must be greater than 0");
+    return blockers;
+  }, [
+    mainFolderPath,
+    mainFolderName,
+    finalDonePath,
+    clientName,
+    orderCategoryPath,
+    orderCategoryName,
+    imageCategory,
+    clientAverageMinutes,
+  ]);
+
+  const canPush = pushBlockers.length === 0 && !pushing && !scanning;
 
   function handleClientChange(nextClientName: string) {
     setClientName(nextClientName);
@@ -232,21 +282,40 @@ export default function OrdersPage() {
   }
 
   async function handlePush() {
+    if (pushBlockers.length > 0) {
+      setError(`Complete required fields before pushing: ${pushBlockers.join(", ")}`);
+      return;
+    }
+
     setPushing(true);
     setError("");
     setSuccess("");
+
+    // Scan automatically if the user skipped "Scan Folder".
+    let activeScan = scan;
+    if (!activeScan) {
+      activeScan = await scanCategoryFolder(orderCategoryPath.trim());
+      if (!activeScan) {
+        setPushing(false);
+        return;
+      }
+    }
+
+    const resolvedCategoryName =
+      orderCategoryName.trim() || activeScan.folderName || orderCategoryPath.split(/[/\\]/).filter(Boolean).pop() || "";
+
     const res = await fetch("/api/orders", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        mainFolderPath,
-        mainFolderName,
-        finalDonePath,
-        orderCategoryPath,
-        orderCategoryName,
-        folderName: `${mainFolderName} - ${orderCategoryName}`,
-        clientName,
-        imageCategory,
+        mainFolderPath: mainFolderPath.trim(),
+        mainFolderName: mainFolderName.trim(),
+        finalDonePath: finalDonePath.trim(),
+        orderCategoryPath: orderCategoryPath.trim(),
+        orderCategoryName: resolvedCategoryName,
+        folderName: `${mainFolderName.trim()} - ${resolvedCategoryName}`,
+        clientName: clientName.trim(),
+        imageCategory: imageCategory.trim(),
         avgEditMinutes: clientAverageMinutes,
         productionMinutes,
         qcMinutes,
@@ -258,7 +327,7 @@ export default function OrdersPage() {
     const data = await res.json();
     setPushing(false);
     if (!res.ok) {
-      setError(data.error);
+      setError(typeof data.error === "string" ? data.error : "Failed to push order to production");
       return;
     }
     setSuccess(`Order "${data.order.folderName}" pushed to production`);
@@ -458,20 +527,44 @@ export default function OrdersPage() {
                   <FormSectionLabel>Category & target times</FormSectionLabel>
                   <div className="space-y-3 rounded-lg border border-border/60 bg-background/40 p-3">
                     <div>
-                      <Label hint="Loaded from the selected client's target-time categories">Order category</Label>
-                      <select
-                        className="input-base"
+                      <Label hint="Select a saved client category, or type a new one">Order category</Label>
+                      {categoryOptions.length > 0 ? (
+                        <select
+                          className="input-base"
+                          value={
+                            categoryOptions.some((c) => c.imageCategory === imageCategory)
+                              ? imageCategory
+                              : ""
+                          }
+                          onChange={(e) => handleCategoryChange(e.target.value)}
+                          disabled={!clientName}
+                        >
+                          <option value="">Select category</option>
+                          {categoryOptions.map((category) => (
+                            <option key={category.id} value={category.imageCategory}>
+                              {category.imageCategory}
+                            </option>
+                          ))}
+                        </select>
+                      ) : null}
+                      <Input
+                        className={categoryOptions.length > 0 ? "mt-2" : undefined}
                         value={imageCategory}
                         onChange={(e) => handleCategoryChange(e.target.value)}
+                        placeholder={
+                          clientName
+                            ? categoryOptions.length > 0
+                              ? "Or type a category name"
+                              : "Enter image category (e.g. Retouch)"
+                            : "Select a client first"
+                        }
                         disabled={!clientName}
-                      >
-                        <option value="">Select category</option>
-                        {categoryOptions.map((category) => (
-                          <option key={category.id} value={category.imageCategory}>
-                            {category.imageCategory}
-                          </option>
-                        ))}
-                      </select>
+                      />
+                      {clientName && categoryOptions.length === 0 ? (
+                        <p className="text-xs text-muted-foreground mt-1.5">
+                          No saved target times for this client — enter the category name manually.
+                        </p>
+                      ) : null}
                     </div>
                     <div className="grid gap-3 sm:grid-cols-3">
                       <StepperInput label="Production" value={productionMinutes} onChange={setProductionMinutes} />
@@ -493,18 +586,22 @@ export default function OrdersPage() {
               </div>
             </section>
 
-            <div className="px-5 py-4 flex justify-end bg-muted/5">
+            <div className="px-5 py-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between bg-muted/5">
+              {pushBlockers.length > 0 ? (
+                <p className="text-xs text-muted-foreground sm:max-w-[60%]">
+                  Required before push: {pushBlockers.join(" · ")}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {scan
+                    ? `Ready — ${scan.imageCount} image${scan.imageCount === 1 ? "" : "s"} scanned`
+                    : "Ready — folder will be scanned on push"}
+                </p>
+              )}
               <Button
                 className="w-full sm:w-auto sm:min-w-[200px]"
                 onClick={handlePush}
-                disabled={
-                  !orderCategoryPath ||
-                  !orderCategoryName.trim() ||
-                  !clientName ||
-                  !imageCategory ||
-                  !scan ||
-                  !finalDonePath.trim()
-                }
+                disabled={!canPush}
                 loading={pushing}
               >
                 {pushing ? "Pushing..." : "Push to Production"}

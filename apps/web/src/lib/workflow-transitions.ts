@@ -46,23 +46,31 @@ export async function backfillMissingQcDurationSecondsForOrder(orderId: string):
     where: {
       orderId,
       qcDurationSeconds: null,
-      qcInProgressAt: { not: null },
       completedAt: { not: null },
+      OR: [{ qcInProgressAt: { not: null } }, { inQcAt: { not: null } }],
     },
     select: {
       id: true,
       qcInProgressAt: true,
+      inQcAt: true,
       completedAt: true,
     },
   });
 
   let updated = 0;
   for (const item of items) {
-    const qcDurationSeconds = computeQcDurationSeconds(item.qcInProgressAt, item.completedAt);
+    const startedAt = item.qcInProgressAt ?? item.inQcAt;
+    const qcDurationSeconds = computeQcDurationSeconds(startedAt, item.completedAt);
     if (qcDurationSeconds == null) continue;
     await prisma.workflowItem.update({
       where: { id: item.id },
-      data: { qcDurationSeconds },
+      data: {
+        qcDurationSeconds,
+        // Persist the start stamp when only inQcAt existed.
+        ...(item.qcInProgressAt == null && item.inQcAt
+          ? { qcInProgressAt: item.inQcAt }
+          : {}),
+      },
     });
     updated++;
   }
