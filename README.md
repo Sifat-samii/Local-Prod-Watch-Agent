@@ -10,11 +10,11 @@ Each main client order can contain multiple category orders. Progress is measure
 
 | Package | Tech | Role |
 |---------|------|------|
-| `apps/web` | Next.js 15 + Prisma + SQLite | Dashboards, API routes, auth, state engine |
+| `apps/web` | Next.js 15 + Prisma + Supabase PostgreSQL | Dashboards, API routes, auth, state engine |
 | `apps/watch-agent` | Node.js + chokidar | Order-folder filesystem watcher and reconciliation trigger |
 | `packages/shared-types` | TypeScript | Shared workflow/event types |
 
-The original plan mentioned a .NET watch service and PostgreSQL. The current MVP uses a Node watch-agent and SQLite.
+The original plan mentioned a .NET watch service. The current MVP uses a Node watch-agent and Supabase PostgreSQL through Prisma.
 
 ## Main Routes
 
@@ -44,10 +44,12 @@ Legacy redirect: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`.
 
 ```bash
 pnpm install
-pnpm db:push
+pnpm db:migrate:deploy
 pnpm db:seed
 pnpm dev
 ```
+
+Copy `apps/web/.env.example` to `apps/web/.env.local` and set Supabase connection strings before running migrations. See [docs/SUPABASE-SETUP.md](docs/SUPABASE-SETUP.md).
 
 Run the watch agent in a second terminal:
 

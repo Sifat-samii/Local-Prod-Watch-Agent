@@ -27,19 +27,43 @@ AGENT_API_KEY
 NEXT_PUBLIC_APP_URL
 ```
 
-Use the session-mode Supabase pooler through `DIRECT_URL` for migration operations.
+Not used (do not add unless adopting Supabase client + RLS):
+
+```text
+NEXT_PUBLIC_SUPABASE_URL
+NEXT_PUBLIC_SUPABASE_ANON_KEY
+```
+
+Use the session-mode Supabase pooler through `DIRECT_URL` for migration operations. Both `DATABASE_URL` and `DIRECT_URL` must be set in every environment, including Vercel Production.
 
 ## Allowed Migration Flow
 
 Use Prisma Migrate only. Do not run `prisma db push` against Supabase production.
 
+From the repository root:
+
+```bash
+pnpm db:migrate:status
+pnpm db:migrate:deploy
+pnpm db:generate
+```
+
+From `apps/web` (loads `apps/web/.env.local`):
+
+```bash
+pnpm db:migrate:status
+pnpm db:migrate:deploy
+pnpm db:generate
+```
+
+Optional diff check:
+
 ```bash
 cd apps/web
-pnpm exec -- dotenv -e .env.local -- prisma migrate status
 pnpm exec -- dotenv -e .env.local -- prisma migrate diff --from-schema-datasource=prisma/schema.prisma --to-schema-datamodel=prisma/schema.prisma --script
-pnpm exec -- dotenv -e .env.local -- prisma migrate deploy
-pnpm exec prisma generate
 ```
+
+Migrations are **not** run automatically during Vercel builds. Apply them manually before or after deploy when schema changes are intentional.
 
 Before adding a unique constraint to live data, run a duplicate-check SQL query first and record the result in the migration notes or related documentation.
 
@@ -219,10 +243,9 @@ Production data today: one row with `scheduledShiftId = 'B'`. Do not apply witho
 For database hardening changes, run:
 
 ```bash
-cd apps/web
-pnpm exec -- dotenv -e .env.local -- prisma migrate status
-pnpm exec -- dotenv -e .env.local -- prisma migrate diff --from-schema-datasource=prisma/schema.prisma --to-schema-datamodel=prisma/schema.prisma --script
-pnpm exec prisma generate
+pnpm db:migrate:status
+pnpm db:migrate:deploy
+pnpm db:generate
 pnpm exec tsc --noEmit
 pnpm lint
 pnpm build

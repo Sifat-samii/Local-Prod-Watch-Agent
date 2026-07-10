@@ -17,6 +17,7 @@ type LoginEmployee = {
 export default function LoginPage() {
   const [employeeId, setEmployeeId] = useState("");
   const [employee, setEmployee] = useState<LoginEmployee | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [password, setPassword] = useState("password");
   const [error, setError] = useState("");
@@ -26,6 +27,7 @@ export default function LoginPage() {
   useEffect(() => {
     const id = employeeId.trim();
     setError("");
+    setLookupError(null);
     if (!id) {
       setEmployee(null);
       setLookupLoading(false);
@@ -40,9 +42,23 @@ export default function LoginPage() {
           signal: controller.signal,
         });
         const data = await res.json();
+        if (!res.ok) {
+          setEmployee(null);
+          setLookupError(
+            res.status >= 500
+              ? "Unable to connect to the employee database. Please try again or contact an administrator."
+              : "Unable to look up employee. Please try again."
+          );
+          return;
+        }
         setEmployee(data.employee ?? null);
-      } catch (lookupError) {
-        if ((lookupError as Error).name !== "AbortError") setEmployee(null);
+      } catch (fetchError) {
+        if ((fetchError as Error).name !== "AbortError") {
+          setEmployee(null);
+          setLookupError(
+            "Unable to connect to the employee database. Please try again or contact an administrator."
+          );
+        }
       } finally {
         if (!controller.signal.aborted) setLookupLoading(false);
       }
@@ -113,10 +129,11 @@ export default function LoginPage() {
             <div>
               <Label htmlFor="designation">Designation</Label>
               <Input id="designation" value={employee?.designation ?? ""} readOnly />
+              {lookupError && <p className="mt-2 text-xs text-danger">{lookupError}</p>}
               {employee?.restrictedReason && (
                 <p className="mt-2 text-xs text-danger">{employee.restrictedReason}</p>
               )}
-              {employeeId.trim() && !lookupLoading && !employee && (
+              {employeeId.trim() && !lookupLoading && !employee && !lookupError && (
                 <p className="mt-2 text-xs text-danger">Employee ID not found</p>
               )}
             </div>

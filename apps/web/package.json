@@ -9,6 +9,8 @@
     "lint": "next lint",
     "test": "dotenv -e .env.local -- vitest run",
     "db:generate": "prisma generate",
+    "db:migrate:status": "dotenv -e .env.local -- prisma migrate status",
+    "db:migrate:deploy": "dotenv -e .env.local -- prisma migrate deploy",
     "db:push": "dotenv -e .env.local -- prisma db push",
     "db:seed": "dotenv -e .env.local -- tsx prisma/seed.ts",
     "db:import-shifts": "dotenv -e .env.local -- tsx prisma/import-weekly-shifts.ts",

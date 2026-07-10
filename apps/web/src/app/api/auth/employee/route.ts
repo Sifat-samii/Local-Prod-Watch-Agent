@@ -12,15 +12,28 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ employee: null });
   }
 
-  const employee =
-    (await prisma.employee.findUnique({
+  let dbEmployee;
+  try {
+    dbEmployee = await prisma.employee.findUnique({
       where: { employeeId },
       select: {
         employeeId: true,
         name: true,
         designation: true,
       },
-    })) ?? findSeedEmployeeById(employeeId);
+    });
+  } catch (error) {
+    console.error("Employee lookup database error:", error);
+    return NextResponse.json(
+      {
+        error:
+          "Unable to connect to the employee database. Please try again or contact an administrator.",
+      },
+      { status: 500 }
+    );
+  }
+
+  const employee = dbEmployee ?? findSeedEmployeeById(employeeId);
 
   if (!employee) {
     return NextResponse.json({ employee: null });

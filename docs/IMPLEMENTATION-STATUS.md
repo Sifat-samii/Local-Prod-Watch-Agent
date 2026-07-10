@@ -8,7 +8,7 @@ Last updated: 2026-07-08.
 |------|-------|
 | Web app | Next.js 15 |
 | Watch agent | Node.js + chokidar |
-| Database | SQLite via Prisma |
+| Database | Supabase PostgreSQL via Prisma |
 | ORM | Prisma |
 | UI | Tailwind + custom components |
 | Monorepo | pnpm workspaces |
