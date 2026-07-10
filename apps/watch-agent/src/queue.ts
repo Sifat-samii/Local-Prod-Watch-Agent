@@ -38,9 +38,9 @@ export interface QueueStats {
  * built-in `node:sqlite` module — no native build step required.
  *
  * Ordering guarantee: events for the same order are delivered in `sequence`
- * order. `claimBatch` only returns the lowest-sequence deliverable event per
- * order (the "frontier"), so a later event is never delivered before an
- * earlier one for the same order succeeds.
+ * order. `claimBatch` returns the contiguous deliverable prefix for each order,
+ * so bursts from one order share an HTTP request without allowing an event to
+ * jump over an earlier event that is waiting for retry.
  */
 export class EventQueue {
   private db: DatabaseSync;
@@ -122,11 +122,7 @@ export class EventQueue {
     });
   }
 
-  /**
-   * Returns up to `limit` deliverable events. Only the oldest not-yet-delivered
-   * event per order is eligible (per-order FIFO), and only if its retry time
-   * has arrived.
-   */
+  /** Return up to `limit` events while preserving each order's FIFO prefix. */
   claimBatch(limit: number, now: Date = new Date()): ClaimedEvent[] {
     const nowIso = now.toISOString();
     const rows = this.db
@@ -139,11 +135,13 @@ export class EventQueue {
              WHERE b.order_id = e.order_id
                AND b.status = 'pending'
                AND b.sequence < e.sequence
+               AND b.next_retry_at IS NOT NULL
+               AND b.next_retry_at > ?
            )
-         ORDER BY e.created_at ASC
+         ORDER BY e.created_at ASC, e.sequence ASC
          LIMIT ?`
       )
-      .all(nowIso, limit) as unknown as QueuedEventRow[];
+      .all(nowIso, nowIso, limit) as unknown as QueuedEventRow[];
 
     return rows.map((row) => ({
       id: row.id,

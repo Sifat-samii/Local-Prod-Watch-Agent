@@ -33,7 +33,7 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Live Workflow | Done | Separate `/shift-incharge/production` page with QC Completed / QC Completed + Final QC labels |
 | Registered order management | Done | Separate `/shift-incharge/orders` page |
 | Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_QC_Done`, `_CH_<Name>_<ID>_QC` QC folders inside `_Need_QC` |
-| Auto-create Final Done folders | Done | `_Final Done/<main order>/<category>` per registered category |
+| Auto-create Final Done folders | Done | `_Final Done/<main order>/Tiff/<category>` per registered category; source parent folders are not mirrored |
 | Assign designers | Done | Creates/removes designer folders |
 | Assign QC | Done | Creates/removes QC folders inside `_Need_QC` |
 | Manual matching QC folder discovery | Done | Valid manually-created QC folders are accepted by folder naming rules |
@@ -43,7 +43,7 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | QC In Progress state | Done | `_Need_QC/_CH_<Name>_<ID>_QC` entry -> `qc_in_progress`; clears `qc_revert` |
 | Need Correction state | Done | Only current `qc_in_progress` files can become `need_correction` |
 | QC Completed state | Done | `_QC_Done` full filename match; UI label **QC Completed** |
-| Final QC overlay | Done | Reconciliation sets `hasFinalQc: true` from saved `_Final Done/<main order>/<category>` path, only when the file sits in the correct client subfolder |
+| Final QC overlay | Done | Reconciliation sets `hasFinalQc: true` from saved `_Final Done/<main order>/Tiff/<category>` path, only when the file sits in the correct client subfolder |
 | QC2 Final Delivery panel | Done | `/shift-incharge/qc2` and `/admin/qc2`; per-category Preview (dry run) + Arrange to Final Done; delivery folder tree; pending-arrange badge |
 | QC2 arrange engine | Done | `qc2-arrange.ts` moves `_QC_Done` files into `_Final Done` preserving client subfolders; idempotent, cross-volume safe, preflight-gated, logged to `Qc2ArrangeRun` |
 | QC2 category `final_qc` status | Done | Category `Order.status` becomes `final_qc` once every item has `hasFinalQc`; main order becomes `final_qc` when all categories are arranged |
@@ -114,7 +114,7 @@ ready_to_upload
 
 - `MainOrder` groups category orders from one main client folder; `Order.mainOrderId` and `Order.orderCategoryName` link categories.
 - `WorkflowItem.hasFinalQc`, `finalQcAt`, `finalQcFileName`, and `finalQcRelativePath` track the Final QC overlay (delivered file name + path in `_Final Done`) without replacing `status: completed`. `deliveryFileName` mirrors the current delivery file name after a QC2 rename.
-- `Order.finalDonePath` stores the per-category `_Final Done/<main order>/<category>` path used during reconciliation and QC2 arrangement.
+- `Order.finalDonePath` stores the per-category `_Final Done/<main order>/Tiff/<category>` path used during reconciliation and QC2 arrangement.
 - `Order.finalQcArrangedAt` / `finalQcArrangedById` record when a category's QC2 arrangement ran; `Order.deliveryFolderMapJson` snapshots the category's delivery subfolder prefixes at registration.
 - `MainOrder.finalDoneRootPath` stores the shared `_Final Done` root entered at registration; `MainOrder.deliveryTreeJson` / `deliveryTreeCapturedAt` snapshot the client's original main-folder tree at registration.
 - `Qc2ArrangeRun` logs each arrange execution (moved/skipped/failed counts + JSON detail); `Qc2RenameLog` logs each delivery rename (from/to path + file name).
@@ -140,7 +140,7 @@ Current refactor opportunities:
 2. Generalize weekly shift roster import and remove static fallback once enough roster periods are DB-backed.
 3. Remove or migrate legacy local-file-open columns after confirming no reports depend on them.
 4. Add a one-time backfill script to link existing orphan category orders to `MainOrder` records.
-5. Add watch-agent unit tests and UI smoke tests.
+5. Add browser UI smoke tests for the production workflow.
 
 ## Verification Commands
 
@@ -150,4 +150,4 @@ pnpm lint
 pnpm build
 ```
 
-Current test count: 189 tests across core, security, workflow integration, API idempotency, and QC2 (delivery/arrange/rename) suites.
+Current test count: 220 web tests plus 57 watch-agent tests across workflow, security, ingest/idempotency, queue/delivery, resilience, reconciliation, and QC2 suites.

@@ -83,18 +83,14 @@ describe("DeliveryLoop.flushOnce", () => {
     queue.enqueue(a1);
     queue.enqueue(a2);
 
-    // First flush: A1 is the frontier; POST fails -> stays pending.
+    // First flush: the ordered A1/A2 batch fails and stays pending.
     let result = await loop.flushOnce();
-    expect(result.failed).toBe(1);
+    expect(result.failed).toBe(2);
     expect(queue.stats().pending).toBe(2);
 
-    // Second flush: A1 retried and delivered first.
+    // Second flush retries the same ordered batch.
     result = await loop.flushOnce();
-    expect(result.delivered).toBe(1);
-
-    // Third flush: now A2 becomes deliverable.
-    result = await loop.flushOnce();
-    expect(result.delivered).toBe(1);
+    expect(result.delivered).toBe(2);
     expect(queue.stats().pending).toBe(0);
 
     const deliveredIds = api.posted.flat().map((e) => e.eventId);

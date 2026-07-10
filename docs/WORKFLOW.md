@@ -17,7 +17,7 @@
 13. Designers submit corrected files to `_Need_QC` using the normal In Progress rule: `in_progress` -> `need_qc` (basename match; extension may change).
 14. QC can accept by moving a QC In Progress file into `_QC_Done`: `qc_in_progress` -> `completed` (displayed as **QC Completed**).
 15. When all category files are `completed`, the category order becomes `qc_done` (**QC Completed**) — the green flag for QC2.
-16. QC2 (Final Delivery) begins from the QC2 panel (`/shift-incharge/qc2`, `/admin/qc2`). For each QC-Completed category, QC presses **Arrange to Final Done**, which moves every `_QC_Done` file into `_Final Done/<main order>/<category>/...`, recreating the client's original subfolder structure (matched by basename; extension may differ). Preview (dry run) shows the planned moves first. The operation is preflight-gated, idempotent, and logged to `Qc2ArrangeRun`.
+16. QC2 (Final Delivery) begins from the QC2 panel (`/shift-incharge/qc2`, `/admin/qc2`). For each QC-Completed category, QC presses **Arrange to Final Done**, which moves every `_QC_Done` file into `_Final Done/<main order>/Tiff/<category>/...`, recreating the client's original subfolder structure (matched by basename; extension may differ). Preview (dry run) shows the planned moves first. The operation is preflight-gated, idempotent, and logged to `Qc2ArrangeRun`.
 17. Each arranged file keeps `WorkflowItem.status: completed` and gains `hasFinalQc: true` with `finalQcRelativePath` recorded. When every file in a category has Final QC, the category `Order.status` becomes `final_qc`. When every category is arranged, the `MainOrder.status` becomes `final_qc`. Progress stays at 100% and never changes after this point.
 18. Optional renaming: from the QC2 delivery tree, QC can rename delivered files in place (`_Final Done`). Renaming preserves the workflow `baseName` (so reconciliation never clears Final QC), updates `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName`, and is logged to `Qc2RenameLog`.
 19. Ready to Upload is a manual **main-order** action after every file in every category has Final QC; only the main order status becomes `ready_to_upload`.
@@ -37,7 +37,8 @@ CategoryFolder/
 
 _Final Done/
 `-- Main Order Name/
-    `-- Category Name/
+    `-- Tiff/
+        `-- Category Name/
 ```
 
 Folder name matching is case-insensitive and accepts spaces/underscores for system folders:
@@ -48,7 +49,7 @@ Folder name matching is case-insensitive and accepts spaces/underscores for syst
 - Need QC: `_Need_QC` or legacy `Need_QC` / `Need QC`.
 - Need Correction: `_Need_Correction` or legacy `Need_Correction` / `Need Correction`.
 - QC Done: `_QC_Done`; legacy `_Done` is still parsed but new registrations create `_QC_Done`.
-- Final Done: `_Final Done/<main order name>/<category name>` (per category order).
+- Final Done: `_Final Done/<main order name>/Tiff/<category name>` (per category order). Only the main-order folder name is placed directly under `_Final Done`; source parent folders are not mirrored.
 
 Files anywhere under `_Need_QC` are `need_qc` unless they are inside a QC-owned `_CH_<Name>_<ID>_QC` folder. Designers may organize submissions in any subfolder under `_Need_QC`; only QC folders are excluded from Need QC status.
 
@@ -105,7 +106,7 @@ stateDiagram-v2
 | `qc_in_progress` -> `need_qc` + `qc_revert` | QC file returns anywhere under `_Need_QC` (except QC folders) | Adds `qc_revert` flag and QC revert log |
 | `qc_in_progress` -> `need_correction` | QC file appears in `_Need_Correction` | Adds correction flag/log |
 | `qc_in_progress` -> `completed` | Final first-QC file appears in `_QC_Done` | Requires filename consistency with the QC file; UI shows **QC Completed** |
-| `completed` + `hasFinalQc: true` | QC2 **Arrange** moves the file into the correct `_Final Done/<main order>/<category>` subfolder (or reconciliation detects it there) | Status stays `completed`; only set when the file is in the correct client subfolder |
+| `completed` + `hasFinalQc: true` | QC2 **Arrange** moves the file into the correct `_Final Done/<main order>/Tiff/<category>` subfolder (or reconciliation detects it there) | Status stays `completed`; only set when the file is in the correct client subfolder |
 
 Invalid destination moves keep the last correct primary status and add secondary `wrong_folder`.
 
@@ -131,7 +132,7 @@ On Push to Production:
 3. Create one `WorkflowItem` per raw basename with `not_started`.
 4. Save `orders.total_image_count`.
 5. Create system and assignment folders.
-6. Create `_Final Done/<main order>/<category>` inside the supplied final-done root, and pre-create the client's delivery subfolders from the captured `deliveryFolderMapJson` prefixes.
+6. Create `_Final Done/<main order>/Tiff/<category>` inside the supplied final-done root, and pre-create the client's delivery subfolders from the captured `deliveryFolderMapJson` prefixes.
 
 Progress is based on **QC Completed** only:
 
@@ -147,7 +148,7 @@ If a later supported image file has the same basename but a different extension,
 
 ## Reconciliation
 
-Disk is authoritative during reconciliation. The category folder is watched live by the agent. The saved `_Final Done/<main order>/<category>` folder is currently checked during reconciliation; adding multi-path live watches for final-done folders remains a follow-up task.
+Disk is authoritative during reconciliation. The category folder and its saved `_Final Done/<main order>/Tiff/<category>` folder are watched live by the agent. Final Done bursts are coalesced into a scoped reconciliation.
 
 | Physical Location | Result |
 |-------------------|--------|
@@ -165,7 +166,7 @@ Opening local files in Photos, Paint, or Photoshop is not part of the active wor
 
 QC2 turns QC-Completed categories into a client-ready delivery under `_Final Done`.
 
-- **Capture at registration.** Each category stores its delivery subfolder prefixes in `Order.deliveryFolderMapJson`, the matching subfolders are pre-created under `_Final Done/<main order>/<category>`, and the main folder's original tree is snapshotted once into `MainOrder.deliveryTreeJson`.
+- **Capture at registration.** Each category stores its delivery subfolder prefixes in `Order.deliveryFolderMapJson`, the matching subfolders are pre-created under `_Final Done/<main order>/Tiff/<category>`, and the main folder's original tree is snapshotted once into `MainOrder.deliveryTreeJson`.
 - **Arrange (`qc2-arrange.ts`).** For a QC-Completed category, `_QC_Done` files are moved into `_Final Done`, recreating the client's subfolder structure. Files are matched to workflow items by basename and disambiguated by inventory subfolder when basenames repeat. Preflight blocks arrangement on missing `_Final Done` path, incomplete QC, missing source files, or ambiguous duplicate basenames. Moves are idempotent (skip if the target already exists / source already moved) and cross-volume safe (rename with copy+unlink fallback). Every run is recorded in `Qc2ArrangeRun`.
 - **Status.** After arrange, each item is `completed` + `hasFinalQc: true`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged.
 - **Rename (`qc2-rename.ts`).** Delivered files can be renamed in place from the QC2 delivery tree. Renames stay within the file's current subfolder, validate the new name (no separators, illegal or reserved names), preserve the original extension when none is given, and reject conflicts. The workflow `baseName` is never changed, so reconciliation continues to recognize the file and never clears Final QC. Each rename is recorded in `Qc2RenameLog`.

@@ -114,6 +114,7 @@ export async function resetWorkflowItemToNotStarted(
     targetEditMinutes?: number | null;
     reverted?: boolean;
     revertedStatus?: "not_started_reverted";
+    deferStatusRecalculation?: boolean;
   }
 ) {
   await prisma.fileInstance.deleteMany({ where: { workflowItemId: itemId } });
@@ -130,5 +131,7 @@ export async function resetWorkflowItemToNotStarted(
       isReverted: options?.reverted ?? false,
     },
   });
-  await recalculateOrderStatus(orderId);
+  if (!options?.deferStatusRecalculation) {
+    await recalculateOrderStatus(orderId);
+  }
 }

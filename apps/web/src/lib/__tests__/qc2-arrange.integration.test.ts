@@ -240,7 +240,7 @@ describe("qc2 arrange integration", () => {
     expect(main?.status).toBe("final_qc");
   });
 
-  it("arranges into Tiff-mirrored nested category paths", async () => {
+  it("arranges nested category paths beneath the flat main-order folder", async () => {
     const finalRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pt-qc2-tiff-final-"));
     cleanupDirs.push(finalRoot);
 
@@ -293,7 +293,7 @@ describe("qc2 arrange integration", () => {
       "folder/Category2"
     );
     expect(finalDoneCat).toBe(
-      path.join(finalRoot, "2026", "ClientA", "Main order folder", "Tiff", "folder", "Category2")
+      path.join(finalRoot, "Main order folder", "Tiff", "folder", "Category2")
     );
     await expect(fs.access(finalDoneCat!)).resolves.toBeUndefined();
     await expect(

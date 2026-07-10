@@ -3,7 +3,7 @@ import path from "path";
 import { prisma } from "./db";
 import { isClientInventoryRelativePath, shouldIncludeInClientDeliveryTree } from "./folder-utils";
 
-/** Delivery wrapper folder inside the mirrored main-order path under `_Final Done`. */
+/** Delivery wrapper folder inside the main-order path under `_Final Done`. */
 export const FINAL_DONE_TIFF_FOLDER = "Tiff";
 
 export type DeliveryTreeNode = {
@@ -39,31 +39,16 @@ function isPathInside(parent: string, child: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-/**
- * Mirror the client's main-order location under `_Final Done` using the same
- * drive-relative path (e.g. `2026/ClientA/Main order folder`).
- */
+/** Main-order folder name directly beneath `_Final Done`. */
 export function resolveMainOrderMirrorRelativePath(
-  finalDoneRootPath: string,
+  _finalDoneRootPath: string,
   mainFolderPath: string
 ): string {
-  const finalRoot = path.resolve(finalDoneRootPath.trim());
   const mainResolved = path.resolve(mainFolderPath.trim());
-  const driveRoot = path.parse(finalRoot).root || path.parse(mainResolved).root;
-
-  if (driveRoot && path.parse(mainResolved).root === driveRoot) {
-    const rel = path.relative(driveRoot, mainResolved);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel) && rel.length > 0) {
-      return normalizeRelativeFolderPath(rel.split(path.sep).join("/"));
-    }
-  }
-
   return normalizeRelativeFolderPath(path.basename(mainResolved));
 }
 
-/**
- * `_Final Done/.../<mirrored main order folder>/` (without `Tiff`).
- */
+/** `_Final Done/<main order folder>/` (without `Tiff`). */
 export function resolveMainOrderFinalDoneBase(
   finalDoneRootPath: string,
   mainFolderPath: string
@@ -80,7 +65,7 @@ export function resolveMainOrderFinalDoneBase(
   return base;
 }
 
-/** `_Final Done/.../<mirrored main order>/Tiff/`. */
+/** `_Final Done/<main order>/Tiff/`. */
 export function resolveTiffRoot(finalDoneRootPath: string, mainFolderPath: string): string | null {
   const base = resolveMainOrderFinalDoneBase(finalDoneRootPath, mainFolderPath);
   if (!base) return null;
@@ -104,7 +89,7 @@ export function resolveCategoryRelativePath(
 
 /**
  * Full per-category `_Final Done` folder:
- * `<finalDoneRoot>/<mirrored main>/<Tiff>/<category path under main>/`
+ * `<finalDoneRoot>/<main>/<Tiff>/<category path under main>/`
  */
 export function resolveCategoryFinalDonePath(
   finalDoneRootPath: string,
@@ -123,7 +108,7 @@ export function resolveCategoryFinalDonePath(
   return categoryFolderPath;
 }
 
-/** Create the mirrored main-order folder under `_Final Done` if needed. */
+/** Create the main-order folder directly under `_Final Done` if needed. */
 export async function ensureFinalDoneOrderFolder(
   finalDoneRootPath: string,
   mainFolderPath: string
@@ -134,7 +119,7 @@ export async function ensureFinalDoneOrderFolder(
   return orderFolderPath;
 }
 
-/** Create the `Tiff` delivery root under the mirrored main-order folder. */
+/** Create the `Tiff` delivery root under the main-order folder. */
 export async function ensureFinalDoneTiffFolder(
   finalDoneRootPath: string,
   mainFolderPath: string
@@ -163,7 +148,7 @@ export async function ensureFinalDoneCategoryFolder(
 }
 
 /**
- * Mirror the client's main-order directory tree under `_Final Done/.../Tiff/`.
+ * Recreate the client's inner directory tree under `_Final Done/<main>/Tiff/`.
  * Directories only; pipeline folders are excluded via `filterClientDeliveryTree`.
  */
 export async function ensureFinalDoneMainOrderTree(

@@ -32,6 +32,10 @@ import {
   resetWorkflowItemToNotStarted,
   shouldRevertAtOrderRoot,
 } from "./workflow-reset";
+
+type StatusRecalculationOptions = {
+  deferStatusRecalculation?: boolean;
+};
 import { recordFileRevert } from "./revert-log";
 import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
 import {
@@ -361,8 +365,9 @@ async function discoverDesigner(orderId: string, folderName: string) {
   const existing = await prisma.orderDiscoveredDesigner.findMany({ where: { orderId } });
   if (existing.some((e) => designerKeysMatch(e.folderName, folderName))) return;
 
-  await prisma.orderDiscoveredDesigner.create({
-    data: { orderId, folderName },
+  await prisma.orderDiscoveredDesigner.createMany({
+    data: [{ orderId, folderName }],
+    skipDuplicates: true,
   });
 }
 
@@ -644,7 +649,8 @@ async function promoteItemToDesignerInProgress(
   filePath: string,
   fileName: string,
   rel: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options: StatusRecalculationOptions = {}
 ): Promise<boolean> {
   const nextInProgressAt = item.inProgressAt ?? occurredAt;
   const needsStatusUpdate =
@@ -685,7 +691,9 @@ async function promoteItemToDesignerInProgress(
     await logEvent(orderId, shiftId, "in_progress", filePath, fileName, item.id);
   }
   await markLatestRevertReclaimed(item.id, "designer", designerLabel, occurredAt);
-  await recalculateOrderStatus(orderId);
+  if (!options.deferStatusRecalculation) {
+    await recalculateOrderStatus(orderId);
+  }
   return true;
 }
 
@@ -696,7 +704,11 @@ export async function processFileAtOrderRoot(
   filePath: string,
   fileName: string,
   occurredAt: Date,
-  options?: { ignorePipelineCopies?: boolean; fromPath?: string }
+  options?: {
+    ignorePipelineCopies?: boolean;
+    fromPath?: string;
+    deferStatusRecalculation?: boolean;
+  }
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rel = getRelativePathFromOrder(orderPath, filePath);
@@ -732,6 +744,7 @@ export async function processFileAtOrderRoot(
         imageCategory,
         targetEditMinutes,
         reverted: true,
+        deferStatusRecalculation: options?.deferStatusRecalculation,
       });
       return;
     }
@@ -747,6 +760,7 @@ export async function processFileAtOrderRoot(
         extension,
         imageCategory,
         targetEditMinutes,
+        deferStatusRecalculation: options?.deferStatusRecalculation,
       });
       await logEvent(orderId, shiftId, "returned_to_root", filePath, fileName, existing.id, undefined, filePath, {
         resetTo: "not_started",
@@ -819,7 +833,8 @@ export async function processFileDeleted(
   orderPath: string,
   filePath: string,
   fileName: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options: StatusRecalculationOptions = {}
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rootSub = getRootSubfolder(orderPath, filePath);
@@ -870,7 +885,9 @@ export async function processFileDeleted(
         qcDurationSeconds: null,
       },
     });
-    await recalculateOrderStatus(orderId);
+    if (!options.deferStatusRecalculation) {
+      await recalculateOrderStatus(orderId);
+    }
     await logEvent(orderId, shiftId, "reverted_from_qc_done", filePath, fileName, item.id, filePath);
   }
 }
@@ -886,12 +903,14 @@ export async function processFileMoved(
   fromPath: string,
   toPath: string,
   fileName: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options: StatusRecalculationOptions = {}
 ) {
   if (isOrderRootFile(orderPath, toPath) || isInventorySourcePath(orderPath, toPath)) {
     await processFileAtOrderRoot(orderId, orderPath, toPath, fileName, occurredAt, {
       ignorePipelineCopies: movedFromPipelineFolder(orderPath, fromPath),
       fromPath,
+      deferStatusRecalculation: options.deferStatusRecalculation,
     });
     return;
   }
@@ -970,18 +989,32 @@ export async function processFileMoved(
   }
 
   if (isNeedCorrectionFolder(toSub)) {
-    await processNeedCorrectionPaste(orderId, orderPath, toPath, fileName, occurredAt, { fromPath });
+    await processNeedCorrectionPaste(orderId, orderPath, toPath, fileName, occurredAt, {
+      fromPath,
+      deferStatusRecalculation: options.deferStatusRecalculation,
+    });
     return;
   }
 
   if (isReadyToDeliverFolder(toSub)) {
-    await processReadyToDeliverPaste(orderId, orderPath, toPath, fileName, occurredAt, { fromPath });
+    await processReadyToDeliverPaste(orderId, orderPath, toPath, fileName, occurredAt, {
+      fromPath,
+      deferStatusRecalculation: options.deferStatusRecalculation,
+    });
     return;
   }
 
   const employeeRole = await resolveEmployeeFolderRole(orderId, toSub, fileName);
   if (employeeRole === "designer") {
-    await processFileInDesignerFolder(orderId, orderPath, toPath, fileName, toSub, occurredAt);
+    await processFileInDesignerFolder(
+      orderId,
+      orderPath,
+      toPath,
+      fileName,
+      toSub,
+      occurredAt,
+      options
+    );
     return;
   }
 
@@ -996,7 +1029,8 @@ export async function processFileInDesignerFolder(
   filePath: string,
   fileName: string,
   designerFolderName: string,
-  occurredAt: Date
+  occurredAt: Date,
+  options: StatusRecalculationOptions = {}
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const parsed = parseDesignerFolder(designerFolderName);
@@ -1051,7 +1085,9 @@ export async function processFileInDesignerFolder(
         },
       });
     }
-    await recalculateOrderStatus(orderId);
+    if (!options.deferStatusRecalculation) {
+      await recalculateOrderStatus(orderId);
+    }
     await logEvent(orderId, shiftId, "in_progress", filePath, fileName, item.id);
     return;
   }
@@ -1101,7 +1137,8 @@ export async function processFileInDesignerFolder(
     filePath,
     fileName,
     rel,
-    occurredAt
+    occurredAt,
+    options
   );
 }
 
@@ -1394,7 +1431,7 @@ export async function processNeedCorrectionPaste(
   filePath: string,
   fileName: string,
   occurredAt: Date,
-  options?: { fromPath?: string }
+  options?: { fromPath?: string; deferStatusRecalculation?: boolean }
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rel = getRelativePathFromOrder(orderPath, filePath);
@@ -1413,7 +1450,9 @@ export async function processNeedCorrectionPaste(
       occurredAt,
     });
     if (applied) {
-      await recalculateOrderStatus(orderId);
+      if (!options?.deferStatusRecalculation) {
+        await recalculateOrderStatus(orderId);
+      }
       await logEvent(orderId, shiftId, "need_correction", filePath, fileName, matchItem.id);
     }
     return;
@@ -1440,7 +1479,9 @@ export async function processNeedCorrectionPaste(
       occurredAt,
     });
     if (applied) {
-      await recalculateOrderStatus(orderId);
+      if (!options?.deferStatusRecalculation) {
+        await recalculateOrderStatus(orderId);
+      }
       await logEvent(orderId, shiftId, "need_correction", filePath, fileName, existing.id);
     }
     return;
@@ -1475,7 +1516,7 @@ export async function processReadyToDeliverPaste(
   filePath: string,
   fileName: string,
   occurredAt: Date,
-  options?: { fromPath?: string }
+  options?: { fromPath?: string; deferStatusRecalculation?: boolean }
 ) {
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rel = getRelativePathFromOrder(orderPath, filePath);
@@ -1558,7 +1599,9 @@ export async function processReadyToDeliverPaste(
   }
 
   await logEvent(orderId, shiftId, "completed", filePath, fileName, matchItem.id);
-  await validateOrderCompletion(orderId);
+  if (!options?.deferStatusRecalculation) {
+    await validateOrderCompletion(orderId);
+  }
   try {
     const { processOvertimeForWorkflowItem } = await import("./overtime-tracking");
     await processOvertimeForWorkflowItem(matchItem.id);

@@ -8,14 +8,31 @@ export class NoShiftConfiguredError extends Error {
   }
 }
 
+const SHIFT_CACHE_MS = 5_000;
+let cachedShifts: { expiresAt: number; value: ShiftInfo[] } | null = null;
+let shiftsInFlight: Promise<ShiftInfo[]> | null = null;
+
 export async function getShiftsFromDb(): Promise<ShiftInfo[]> {
-  const shifts = await prisma.shift.findMany({ orderBy: { startHour: "asc" } });
-  return shifts.map((s) => ({
-    id: s.id,
-    name: s.name,
-    startHour: s.startHour,
-    endHour: s.endHour,
-  }));
+  const now = Date.now();
+  if (cachedShifts && cachedShifts.expiresAt > now) return cachedShifts.value;
+  if (shiftsInFlight) return shiftsInFlight;
+
+  shiftsInFlight = prisma.shift
+    .findMany({ orderBy: { startHour: "asc" } })
+    .then((shifts) => {
+      const value = shifts.map((shift) => ({
+        id: shift.id,
+        name: shift.name,
+        startHour: shift.startHour,
+        endHour: shift.endHour,
+      }));
+      cachedShifts = { expiresAt: Date.now() + SHIFT_CACHE_MS, value };
+      return value;
+    })
+    .finally(() => {
+      shiftsInFlight = null;
+    });
+  return shiftsInFlight;
 }
 
 export async function resolveShiftIdForTimestamp(occurredAt: Date): Promise<string | null> {

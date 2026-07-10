@@ -106,7 +106,7 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 - Each main client folder registers as a `MainOrder` with one or more linked category `Order` rows.
 - `completed` is displayed as **QC Completed**. Final QC is additive via `WorkflowItem.hasFinalQc` (displayed as **QC Completed + Final QC**); `WorkflowItem.status` stays `completed`.
 - `final_qc` is an active status at the **category `Order`** and **`MainOrder`** level (set by QC2 arrangement), not a `WorkflowItem` status.
-- QC2 (Final Delivery) is a manual per-category action on `/…/qc2`: **Arrange** moves `_QC_Done` files into `_Final Done/<main order>/<category>/...` (client subfolders preserved), sets `hasFinalQc`, and moves the category to `final_qc`. It is preflight-gated, idempotent, cross-volume safe, and logged to `Qc2ArrangeRun`.
+- QC2 (Final Delivery) is a manual per-category action on `/…/qc2`: **Arrange** moves `_QC_Done` files into `_Final Done/<main order>/Tiff/<category>/...` (client subfolders preserved), sets `hasFinalQc`, and moves the category to `final_qc`. It is preflight-gated, idempotent, cross-volume safe, and logged to `Qc2ArrangeRun`.
 - Final QC on a file is only set when it sits in the correct client subfolder under `_Final Done` (inventory-path aware), whether placed by QC2 Arrange or detected by reconciliation.
 - QC2 **Rename** edits delivered file names in place; it keeps `baseName` (so reconcile never clears Final QC), updates `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName`, and logs to `Qc2RenameLog`.
 - Ready to Upload is a manual **main-order** action after every file in every category has Final QC.
@@ -115,10 +115,10 @@ Do not assume .NET, PostgreSQL, shadcn/ui, or an offline agent queue exist in th
 
 ## Known Gaps
 
-- No dedicated test suite for `apps/watch-agent`.
+- Browser rendering still has no automated smoke-test suite.
 - UI rendering has no automated browser tests.
 - Weekly shift details have a Week 28_2026 DB import path; the frontend helper remains as fallback.
-- The final-done folder is reconciled and populated by QC2 Arrange, but is not yet a separate live watch path (arrange/rename update state directly; disk changes made outside the app are picked up on the next reconcile).
+- The watch-agent watches each saved per-category Final Done path and coalesces disk bursts into a scoped Final Done reconciliation.
 - Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered or backfilled.
 - Legacy columns for abandoned local-file-open detection remain in the Prisma model but are not part of the active state flow.
 

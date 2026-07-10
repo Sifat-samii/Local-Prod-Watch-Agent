@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { AgentEventPayload } from "@production-tracker/shared-types";
-import { getActiveWatches, routeAgentEvent } from "@/lib/event-router";
+import {
+  getActiveWatches,
+  routeAgentEvent,
+  type AgentEventOrder,
+  type RouteAgentEventResult,
+} from "@/lib/event-router";
 import { publishEvent } from "@/lib/realtime";
 import { prisma } from "@/lib/db";
 import { designerKeysMatch } from "@/lib/folder-utils";
+import { recalculateOrderStatus } from "@/lib/workflow-reset";
 
 function debugEnabled() {
   const value = process.env.DEBUG_LOCAL_OPEN_FLOW;
@@ -11,6 +17,39 @@ function debugEnabled() {
 }
 
 const PROCESSED_EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const INGEST_CONCURRENCY = 8;
+
+type IngestResult = RouteAgentEventResult & { duplicate?: boolean };
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const output = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      output[index] = await fn(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return output;
+}
+
+function canProcessConcurrently(events: AgentEventPayload[]): boolean {
+  const supported = new Set(["file_created", "file_moved", "file_deleted"]);
+  const fileKeys = new Set<string>();
+  for (const event of events) {
+    if (!supported.has(event.eventType) || !event.orderId || !event.fileName) return false;
+    const baseName = event.fileName.replace(/\.[^.]+$/, "").toLowerCase();
+    const key = `${event.orderId}:${baseName}`;
+    if (fileKeys.has(key)) return false;
+    fileKeys.add(key);
+  }
+  return true;
+}
 
 /** Best-effort, low-frequency cleanup of the idempotency ledger. */
 async function pruneProcessedEvents() {
@@ -32,50 +71,102 @@ export async function POST(req: NextRequest) {
   const body = (await req.json()) as AgentEventPayload | { events: AgentEventPayload[] };
   const events = "events" in body ? body.events : [body];
 
-  const results = [];
+  const results = new Array<IngestResult>(events.length);
   const instantOrderIds = new Set<string>();
   const deferredOrderIds = new Set<string>();
+  const affectedOrderIds = new Set<string>();
+  const processedLedgerRows: Array<{
+    eventId: string;
+    eventType: string;
+    orderId: string | null;
+  }> = [];
+  const deferStatusRecalculation = events.length > 1;
+  const eventIds = [
+    ...new Set(events.flatMap((event) => (event.eventId ? [event.eventId] : []))),
+  ];
+  const orderIds = [
+    ...new Set(events.flatMap((event) => (event.orderId ? [event.orderId] : []))),
+  ];
+  const [processedEvents, eventOrders] = await Promise.all([
+    eventIds.length > 0
+      ? prisma.processedAgentEvent.findMany({
+          where: { eventId: { in: eventIds } },
+          select: { eventId: true },
+        })
+      : Promise.resolve([]),
+    orderIds.length > 0
+      ? prisma.order.findMany({
+          where: { id: { in: orderIds } },
+          select: { id: true, folderPath: true },
+        })
+      : Promise.resolve([]),
+  ]);
+  const processedEventIds = new Set(processedEvents.map((event) => event.eventId));
+  const ordersById = new Map<string, AgentEventOrder>(
+    eventOrders.map((order) => [order.id, order])
+  );
 
-  for (const event of events) {
+  const queuedEvents: Array<{ event: AgentEventPayload; index: number }> = [];
+  for (const [index, event] of events.entries()) {
     if (debugEnabled()) {
       console.log(JSON.stringify({ event: "api_ingest_payload_received", payload: event }));
     }
 
-    // Idempotency: skip events already processed (safe agent retries).
-    if (event.eventId) {
-      const seen = await prisma.processedAgentEvent.findUnique({
-        where: { eventId: event.eventId },
-        select: { eventId: true },
-      });
-      if (seen) {
-        results.push({ ok: true, duplicate: true, skipped: true, refreshTier: "none" as const });
-        continue;
-      }
+    // Idempotency is loaded once for the entire HTTP batch. Adding new IDs to
+    // this set also deduplicates repeated IDs inside the same request.
+    if (event.eventId && processedEventIds.has(event.eventId)) {
+      results[index] = {
+        ok: true,
+        duplicate: true,
+        skipped: true,
+        refreshTier: "none" as const,
+      };
+      continue;
     }
+    if (event.eventId) processedEventIds.add(event.eventId);
+    queuedEvents.push({ event, index });
+  }
 
-    const result = await routeAgentEvent(event);
-    results.push(result);
+  const routeQueuedEvent = async ({ event }: { event: AgentEventPayload }) => {
+    const prefetchedOrder = event.orderId ? ordersById.get(event.orderId) ?? null : undefined;
+    return routeAgentEvent(event, prefetchedOrder, { deferStatusRecalculation });
+  };
+  const routedResults = canProcessConcurrently(queuedEvents.map(({ event }) => event))
+    ? await mapWithConcurrency(queuedEvents, INGEST_CONCURRENCY, routeQueuedEvent)
+    : await mapWithConcurrency(queuedEvents, 1, routeQueuedEvent);
+
+  for (const [queuedIndex, { event, index }] of queuedEvents.entries()) {
+    const result = routedResults[queuedIndex]!;
+    results[index] = result;
 
     if (event.eventId && result.ok) {
-      await prisma.processedAgentEvent.upsert({
-        where: { eventId: event.eventId },
-        create: {
-          eventId: event.eventId,
-          eventType: event.eventType,
-          orderId: result.orderId ?? event.orderId ?? null,
-        },
-        update: {},
+      processedLedgerRows.push({
+        eventId: event.eventId,
+        eventType: event.eventType,
+        orderId: result.orderId ?? event.orderId ?? null,
       });
     }
 
     const refreshOrderId = result.orderId ?? event.orderId;
     if (result.ok && !result.skipped && refreshOrderId) {
+      affectedOrderIds.add(refreshOrderId);
       if (result.refreshTier === "instant") {
         instantOrderIds.add(refreshOrderId);
       } else {
         deferredOrderIds.add(refreshOrderId);
       }
     }
+  }
+
+  if (deferStatusRecalculation && affectedOrderIds.size > 0) {
+    await Promise.all([...affectedOrderIds].map((orderId) => recalculateOrderStatus(orderId)));
+  }
+
+  if (processedLedgerRows.length > 0) {
+    await prisma.processedAgentEvent.createMany({
+      data: processedLedgerRows,
+      skipDuplicates: true,
+    });
   }
 
   void pruneProcessedEvents();

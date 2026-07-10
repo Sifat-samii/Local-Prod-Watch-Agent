@@ -2,16 +2,57 @@ import { prisma } from "./db";
 import { recalculateMainOrderStatus } from "./main-order";
 
 export async function deleteOrderById(orderId: string) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
+  const order = await prisma.$transaction(async (tx) => {
+    const existingOrder = await tx.order.findUnique({
+      where: { id: orderId },
+    });
+
+    if (!existingOrder) return null;
+
+    const overtimeSessionIds = (
+      await tx.overtimeActivity.findMany({
+        where: { orderId },
+        select: { overtimeSessionId: true },
+        distinct: ["overtimeSessionId"],
+      })
+    ).map((activity) => activity.overtimeSessionId);
+
+    // Overtime activities intentionally use ON DELETE RESTRICT so they cannot
+    // disappear accidentally. An explicitly confirmed order deletion owns the
+    // cleanup, and the transaction prevents a partially deleted order.
+    await tx.overtimeActivity.deleteMany({ where: { orderId } });
+    await tx.agentWatch.deleteMany({ where: { orderId } });
+    await tx.order.delete({ where: { id: orderId } });
+
+    // Session totals are denormalized, so keep them in sync when an order's
+    // activities are removed. Live activities do not contribute to totals.
+    for (const overtimeSessionId of overtimeSessionIds) {
+      const totals = await tx.overtimeActivity.groupBy({
+        by: ["activityType"],
+        where: { overtimeSessionId, isLive: false },
+        _sum: { durationSeconds: true },
+      });
+      const productionSeconds =
+        totals.find((row) => row.activityType === "production")?._sum.durationSeconds ?? 0;
+      const qcSeconds =
+        totals.find((row) => row.activityType === "qc")?._sum.durationSeconds ?? 0;
+
+      await tx.overtimeSession.update({
+        where: { id: overtimeSessionId },
+        data: {
+          totalProductionSeconds: productionSeconds,
+          totalQcSeconds: qcSeconds,
+          totalOvertimeSeconds: productionSeconds + qcSeconds,
+        },
+      });
+    }
+
+    return existingOrder;
   });
 
   if (!order) return null;
 
   const mainOrderId = order.mainOrderId;
-
-  await prisma.agentWatch.deleteMany({ where: { orderId } });
-  await prisma.order.delete({ where: { id: orderId } });
 
   if (mainOrderId) {
     const remaining = await prisma.order.count({ where: { mainOrderId } });

@@ -57,25 +57,30 @@ describe("EventQueue.enqueue", () => {
 });
 
 describe("EventQueue.claimBatch", () => {
-  it("returns only the frontier (lowest sequence) event per order", () => {
+  it("returns a same-order burst in one FIFO batch", () => {
     queue = makeQueue();
-    queue.enqueue(event("A"));
-    queue.enqueue(event("A"));
+    const first = event("A");
+    const second = event("A");
+    queue.enqueue(first);
+    queue.enqueue(second);
     queue.enqueue(event("B"));
 
     const batch = queue.claimBatch(10);
-    const orderIds = batch.map((e) => e.orderId).sort();
-    expect(orderIds).toEqual(["A", "B"]);
+    expect(batch).toHaveLength(3);
+    expect(batch.filter((entry) => entry.orderId === "A").map((entry) => entry.id)).toEqual([
+      first.eventId,
+      second.eventId,
+    ]);
   });
 
-  it("advances the frontier after delivery", () => {
+  it("advances to the next chunk after a batch limit", () => {
     queue = makeQueue();
     const first = event("A");
     const second = event("A");
     queue.enqueue(first);
     queue.enqueue(second);
 
-    let batch = queue.claimBatch(10);
+    let batch = queue.claimBatch(1);
     expect(batch).toHaveLength(1);
     expect(batch[0]!.id).toBe(first.eventId);
 
@@ -120,9 +125,10 @@ describe("EventQueue.markFailed", () => {
     const now = new Date("2026-01-01T00:00:00Z");
     queue.markFailed([first.eventId!], "boom", now);
 
+    expect(queue.claimBatch(10, new Date(now.getTime() + 500))).toHaveLength(0);
+
     const batch = queue.claimBatch(10, new Date(now.getTime() + 2_000));
-    expect(batch).toHaveLength(1);
-    expect(batch[0]!.id).toBe(first.eventId);
+    expect(batch.map((entry) => entry.id)).toEqual([first.eventId, second.eventId]);
   });
 
   it("moves events to dead-letter after maxAttempts", () => {

@@ -19,7 +19,7 @@ pnpm lint
 pnpm build
 ```
 
-Expected result: tests pass (189 tests), lint passes, build succeeds.
+Expected result: web tests pass (220), watch-agent tests pass (57), lint passes, and build succeeds.
 
 ## Performance Checks
 
@@ -50,7 +50,7 @@ See [Performance Notes](PERFORMANCE.md) for the latest shift-dashboard findings.
 7. Open **Orders**.
 5. Paste a main client order folder path, load its tree, select the client, and enter the `_Final Done` root path.
 6. Add an order category from the tree, scan it, select client/category target time, and assign designers/QC.
-7. Push to Production and confirm system folders plus `_Final Done/<main order>/<category>`.
+7. Push to Production and confirm system folders plus `_Final Done/<main order>/Tiff/<category>`.
 8. Optionally register a second category under the same main folder and confirm the nested Registered Orders panel shows both categories under one main order.
 9. Open **Live Workflow**.
 10. Move/copy a raw image into `Abul Kalam_1474`.
@@ -70,7 +70,7 @@ See [Performance Notes](PERFORMANCE.md) for the latest shift-dashboard findings.
 24. Complete all files and confirm category status becomes `qc_done`; progress bar should reach 100%.
 25. Open **QC2 Final Delivery**; confirm the QC-Completed category appears with a pending-arrange count.
 26. Press **Preview** and confirm the planned moves list the correct `_Final Done` subfolder targets without touching disk.
-27. Press **Arrange to Final Done**; confirm files move from `_QC_Done` into the correct `_Final Done/<main order>/<category>/...` subfolders, files show **QC Completed + Final QC**, `hasFinalQc` is true, and the category becomes `final_qc`.
+27. Press **Arrange to Final Done**; confirm files move from `_QC_Done` into the correct `_Final Done/<main order>/Tiff/<category>/...` subfolders, files show **QC Completed + Final QC**, `hasFinalQc` is true, and the category becomes `final_qc`.
 28. Expand the delivery folder tree, hover a file, and rename it; confirm the file is renamed on disk, `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName` update, and Final QC is preserved after a reconcile.
 29. Repeat arrange for all categories under the main order and confirm the main order becomes `final_qc`, then use **Ready to Upload** on the main order panel.
 30. Confirm main order status becomes `ready_to_upload`.
@@ -145,7 +145,7 @@ See [Performance Notes](PERFORMANCE.md) for the latest shift-dashboard findings.
 
 ## Known Gaps
 
-- Watch-agent runtime behavior has no dedicated unit tests.
+- Browser rendering has no automated smoke-test suite.
 - API route handlers are mostly covered through integration behavior, not isolated HTTP tests.
 - React dashboard rendering is not covered by automated tests.
 - Employee master data has a stored CSV import path, although Admin upload/active-status management is still missing.

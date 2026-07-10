@@ -93,7 +93,7 @@ Login uses Employee ID, then auto-fills name and designation from the employee t
 10. Assign designers and QC from searchable employee selectors.
 11. Push to Production, then add the next category from the same main folder if needed.
 
-Each category is linked to a `MainOrder` record. The app creates per-category Final Done folders at `_Final Done/<main order name>/<category name>`.
+Each category is linked to a `MainOrder` record. The app creates per-category Final Done folders at `_Final Done/<main order name>/Tiff/<category name>`.
 
 On registration, the app creates:
 
@@ -135,7 +135,7 @@ Key rules:
 - Moving a QC In Progress file into `_Need_Correction` changes it to `need_correction`.
 - Moving a Need Correction file back to a designer folder changes it to `in_progress`.
 - Moving a QC In Progress file into `_QC_Done` changes it to `completed` (displayed as **QC Completed**); the category order becomes `qc_done` when all files are complete.
-- QC2 (Final Delivery): from the **QC2** page, pressing **Arrange to Final Done** on a QC-Completed category moves its `_QC_Done` files into `_Final Done/<main order>/<category>/...`, recreating the client's original subfolder structure. Each arranged file gets `hasFinalQc: true` (displayed as **QC Completed + Final QC**) while `status` stays `completed`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged. Delivered files can be renamed in place from the delivery tree.
+- QC2 (Final Delivery): from the **QC2** page, pressing **Arrange to Final Done** on a QC-Completed category moves its `_QC_Done` files into `_Final Done/<main order>/Tiff/<category>/...`, recreating the client's original subfolder structure. Each arranged file gets `hasFinalQc: true` (displayed as **QC Completed + Final QC**) while `status` stays `completed`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged. Delivered files can be renamed in place from the delivery tree.
 - Ready to Upload is a manual **main-order** action on the Registered Orders page after all categories have every file at Final QC.
 - Invalid folder moves keep the last correct primary status and add secondary `wrong_folder`.
 - Same-basename supported image replacements update the displayed filename/extension without creating a duplicate workflow item.

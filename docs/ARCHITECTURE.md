@@ -10,7 +10,7 @@ flowchart LR
   Router[event-router.ts]
   Engine[state-engine.ts]
   Reconcile[order-reconcile.ts]
-  DB[(SQLite / Prisma)]
+  DB[(Supabase PostgreSQL / Prisma)]
   SSE[SSE /api/sse]
   UI[Next.js dashboards]
 
@@ -59,7 +59,7 @@ not_started -> in_progress -> need_qc -> qc_in_progress -> completed
                                       \-> need_correction -> in_progress
 ```
 
-Final QC is additive: `WorkflowItem.status` stays `completed` and `hasFinalQc: true` is set when a file is detected in `_Final Done/<main order>/<category>`. The UI shows **QC Completed + Final QC**.
+Final QC is additive: `WorkflowItem.status` stays `completed` and `hasFinalQc: true` is set when a file is detected in `_Final Done/<main order>/Tiff/<category>`. The UI shows **QC Completed + Final QC**.
 
 Designer folder entry writes `in_progress`. `in_qc` is a legacy concept only; active QC status uses `qc_in_progress`.
 
@@ -130,7 +130,7 @@ Current master-data sources:
 | File enters `_Need_QC/_CH_<Name>_<ID>_QC` | `processQcFolderPaste` | `qc_in_progress`, clears `qc_revert` |
 | File enters Need Correction | `processNeedCorrectionPaste` | `need_correction` |
 | File enters `_QC_Done` | `processReadyToDeliverPaste` | `completed` |
-| File appears in the correct `_Final Done/<main order>/<category>` subfolder | `reconcileFinalDoneFromDisk` | `hasFinalQc: true` (status stays `completed`) |
+| File appears in the correct `_Final Done/<main order>/Tiff/<category>` subfolder | `reconcileFinalDoneFromDisk` | `hasFinalQc: true` (status stays `completed`) |
 | QC2 **Arrange** pressed for a QC-Completed category | `arrangeOrderToFinalDone` | Moves `_QC_Done` files into `_Final Done`; sets `hasFinalQc`; category → `final_qc` |
 | QC2 **Rename** on a delivered file | `renameFinalDoneFiles` | Renames in place; updates delivery fields; keeps `baseName` and `hasFinalQc` |
 | Disk sync runs | `reconcileOrderFromDisk` | Aligns DB with disk; recalculates category and main order status |
@@ -177,12 +177,13 @@ The ingest and reconciliation paths publish SSE events. UI pages subscribe throu
 | `src/lib/__tests__/shift-employee-rows.test.ts` | Shift dashboard employee row grouping |
 | `src/lib/__tests__/security.test.ts` | Session and request-security helpers |
 | `src/app/api/events/ingest/__tests__/ingest-idempotency.test.ts` | Agent ingest idempotency |
+| `src/lib/__tests__/delete-order.integration.test.ts` | Order deletion with restricted overtime activities |
 | `src/app/api/events/agent-heartbeat/__tests__/heartbeat.test.ts` | Agent heartbeat API |
 | `src/lib/__tests__/qc2-delivery.test.ts` | QC2 pure helpers: path resolution, matching, preflight |
 | `src/lib/__tests__/qc2-arrange.integration.test.ts` | QC2 arrange end-to-end: moves, idempotency, path-aware Final QC, main-order promotion |
 | `src/lib/__tests__/qc2-rename.test.ts` | QC2 rename validation and target building |
 | `src/lib/__tests__/qc2-rename.integration.test.ts` | QC2 rename end-to-end: disk rename, delivery-field updates, reconcile safety, conflicts |
 
-Current total: 189 tests.
+Current total: 220 web tests and 57 watch-agent tests.
 
-Known gap: `apps/watch-agent` has no dedicated unit tests.
+The watch-agent queue, delivery, path filtering, move pairing, reconciliation scheduling, resilience, dead-letter behavior, and load behavior have dedicated unit tests. Browser rendering remains the primary automated-test gap.

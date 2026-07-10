@@ -8,7 +8,10 @@ export async function clientFetchJson<T>(
   init?: RequestInit
 ): Promise<ClientFetchResult<T>> {
   try {
-    const res = await fetch(url, init);
+    const res = await fetch(url, {
+      ...init,
+      cache: init?.cache ?? "no-store",
+    });
     let data: T;
     try {
       data = (await res.json()) as T;

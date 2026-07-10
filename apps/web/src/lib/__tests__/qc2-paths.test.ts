@@ -28,9 +28,9 @@ describe("qc2-paths", () => {
   const category1 = path.resolve(mainRoot, "Category1");
   const category2 = path.resolve(mainRoot, "folder", "Category2");
 
-  it("resolves drive-relative mirror path for nested main order location", () => {
+  it("places only the main order folder name beneath Final Done", () => {
     expect(resolveMainOrderMirrorRelativePath(finalDoneRoot, mainRoot)).toBe(
-      "2026/ClientA/Main order folder"
+      "Main order folder"
     );
   });
 
@@ -43,9 +43,9 @@ describe("qc2-paths", () => {
     expect(normalizeRelativeFolderPath(".\\ClientA\\Season\\")).toBe("ClientA/Season");
   });
 
-  it("builds Tiff root under mirrored main order path", () => {
+  it("builds Tiff root directly under the main order folder", () => {
     expect(resolveTiffRoot(finalDoneRoot, mainRoot)).toBe(
-      path.resolve("D:/_Final Done/2026/ClientA/Main order folder/Tiff")
+      path.resolve("D:/_Final Done/Main order folder/Tiff")
     );
   });
 
@@ -53,13 +53,13 @@ describe("qc2-paths", () => {
     expect(
       resolveCategoryFinalDonePath(finalDoneRoot, mainRoot, "Category1")
     ).toBe(
-      path.resolve("D:/_Final Done/2026/ClientA/Main order folder/Tiff/Category1")
+      path.resolve("D:/_Final Done/Main order folder/Tiff/Category1")
     );
     expect(
       resolveCategoryFinalDonePath(finalDoneRoot, mainRoot, "folder/Category2")
     ).toBe(
       path.resolve(
-        "D:/_Final Done/2026/ClientA/Main order folder/Tiff/folder/Category2"
+        "D:/_Final Done/Main order folder/Tiff/folder/Category2"
       )
     );
   });

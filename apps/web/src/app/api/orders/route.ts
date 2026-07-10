@@ -394,7 +394,7 @@ export async function POST(req: NextRequest) {
       registeredById: session.id,
     });
 
-    // Snapshot and mirror the client's folder tree under _Final Done/.../Tiff/.
+    // Snapshot the client's inner folder tree under _Final Done/<main order>/Tiff/.
     await captureMainOrderDeliveryTree(mainOrder.id).catch(() => {});
 
     let finalDoneOrderPath: string | null = null;

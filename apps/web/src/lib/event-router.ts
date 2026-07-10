@@ -71,6 +71,15 @@ export interface RouteAgentEventResult {
   reason?: string;
 }
 
+export type AgentEventOrder = {
+  id: string;
+  folderPath: string;
+};
+
+export type AgentEventRoutingOptions = {
+  deferStatusRecalculation?: boolean;
+};
+
 
 
 export function classifyAgentEventRefreshTier(
@@ -161,7 +170,8 @@ async function routeFileAtDestination(
 
   fileName: string,
 
-  occurredAt: Date
+  occurredAt: Date,
+  options: AgentEventRoutingOptions = {}
 
 ): Promise<RefreshTier | null> {
 
@@ -192,7 +202,15 @@ async function routeFileAtDestination(
 
   if (employeeRole === "designer") {
 
-    await processFileInDesignerFolder(orderId, orderPath, filePath, fileName, rootSub, occurredAt);
+    await processFileInDesignerFolder(
+      orderId,
+      orderPath,
+      filePath,
+      fileName,
+      rootSub,
+      occurredAt,
+      options
+    );
 
     return "instant";
 
@@ -208,7 +226,7 @@ async function routeFileAtDestination(
 
   if (isNeedCorrectionFolder(rootSub)) {
 
-    await processNeedCorrectionPaste(orderId, orderPath, filePath, fileName, occurredAt);
+    await processNeedCorrectionPaste(orderId, orderPath, filePath, fileName, occurredAt, options);
 
     return "deferred";
 
@@ -224,7 +242,7 @@ async function routeFileAtDestination(
 
   if (isReadyToDeliverFolder(rootSub)) {
 
-    await processReadyToDeliverPaste(orderId, orderPath, filePath, fileName, occurredAt);
+    await processReadyToDeliverPaste(orderId, orderPath, filePath, fileName, occurredAt, options);
 
     return "deferred";
 
@@ -236,13 +254,17 @@ async function routeFileAtDestination(
 
 
 
-export async function routeAgentEvent(payload: AgentEventPayload): Promise<RouteAgentEventResult> {
+export async function routeAgentEvent(
+  payload: AgentEventPayload,
+  prefetchedOrder?: AgentEventOrder | null,
+  options: AgentEventRoutingOptions = {}
+): Promise<RouteAgentEventResult> {
   if (!payload.orderId) {
     return { ok: false, error: "Order id required", refreshTier: "none" as RefreshTier };
   }
 
   try {
-    return await routeAgentEventInner(payload);
+    return await routeAgentEventInner(payload, prefetchedOrder, options);
   } catch (error) {
     if (error instanceof NoShiftConfiguredError) {
       return { ok: false, error: "No shift configured in database", refreshTier: "none" as RefreshTier };
@@ -251,12 +273,22 @@ export async function routeAgentEvent(payload: AgentEventPayload): Promise<Route
   }
 }
 
-async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAgentEventResult> {
+async function routeAgentEventInner(
+  payload: AgentEventPayload,
+  prefetchedOrder?: AgentEventOrder | null,
+  options: AgentEventRoutingOptions = {}
+): Promise<RouteAgentEventResult> {
   if (!payload.orderId) {
     return { ok: false, error: "Order id required", refreshTier: "none" as RefreshTier };
   }
 
-  const order = await prisma.order.findUnique({ where: { id: payload.orderId } });
+  const order =
+    prefetchedOrder === undefined
+      ? await prisma.order.findUnique({
+          where: { id: payload.orderId },
+          select: { id: true, folderPath: true },
+        })
+      : prefetchedOrder;
 
   if (!order) return { ok: false, error: "Order not found", refreshTier: "none" as RefreshTier };
 
@@ -392,7 +424,7 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
     const deletedPath = payload.fromPath ?? filePath;
 
-    await processFileDeleted(order.id, orderPath, deletedPath, fileName, occurredAt);
+    await processFileDeleted(order.id, orderPath, deletedPath, fileName, occurredAt, options);
 
     return { ok: true, refreshTier: "instant" as RefreshTier };
 
@@ -414,7 +446,8 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
       fileName,
 
-      occurredAt
+      occurredAt,
+      options
 
     );
 
@@ -433,7 +466,7 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
     if (isOrderRootFile(orderPath, destPath) || isInventorySourcePath(orderPath, destPath)) {
 
-      await processFileAtOrderRoot(order.id, orderPath, destPath, fileName, occurredAt);
+      await processFileAtOrderRoot(order.id, orderPath, destPath, fileName, occurredAt, options);
 
       return { ok: true, refreshTier: "instant" as RefreshTier };
 
@@ -441,7 +474,14 @@ async function routeAgentEventInner(payload: AgentEventPayload): Promise<RouteAg
 
 
 
-    const tier = await routeFileAtDestination(order.id, orderPath, destPath, fileName, occurredAt);
+    const tier = await routeFileAtDestination(
+      order.id,
+      orderPath,
+      destPath,
+      fileName,
+      occurredAt,
+      options
+    );
 
     if (tier) {
 
