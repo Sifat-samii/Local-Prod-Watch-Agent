@@ -685,6 +685,7 @@ describe("time tracking batches and variance", () => {
     expect(report.summary.averageQc2Minutes).toBe(150);
     // Per-file QC stage = QC1 + QC2; average across files.
     expect(report.summary.averageQcMinutes).toBe(152.5);
+    expect(report.summary.averageQcGapMinutes).toBe(148.5);
     expect(report.summary.averageActualMinutes).toBe(165.5);
   });
 

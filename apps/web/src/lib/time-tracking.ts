@@ -87,6 +87,7 @@ export type CategoryTimeReport = {
     averageQc1Minutes: number | null;
     averageQc2Minutes: number | null;
     averageQcMinutes: number | null;
+    averageQcGapMinutes: number | null;
     averageTargetMinutes: number | null;
     averageGapMinutes: number | null;
     slowFileCount: number;
@@ -508,6 +509,7 @@ export function buildCategoryTimeReport(input: {
   const averageQc1Minutes = averageAllocatedMinutes(sortedFiles, (file) => file.allocatedQc1Minutes);
   const averageQc2Minutes = qc2.minutesPerFile;
   const averageQcMinutes = averageQcStageMinutes(sortedFiles);
+  const averageQcGapMinutes = averageAllocatedMinutes(sortedFiles, (file) => file.gapQcMinutes);
   const averageTargetMinutes = input.target?.targetMinutesPerImage ?? null;
   const averageGapMinutes =
     averageActualMinutes != null && averageTargetMinutes != null
@@ -545,6 +547,7 @@ export function buildCategoryTimeReport(input: {
       averageQc1Minutes,
       averageQc2Minutes,
       averageQcMinutes,
+      averageQcGapMinutes,
       averageTargetMinutes,
       averageGapMinutes,
       slowFileCount: sortedFiles.filter((file) => (file.gapTotalMinutes ?? 0) > 0.01).length,
@@ -633,6 +636,7 @@ export function buildMainOrderTimeReport(input: {
       averageQc1Minutes: averageAllocatedMinutes(allFiles, (file) => file.allocatedQc1Minutes),
       averageQc2Minutes: qc2.minutesPerFile,
       averageQcMinutes: averageQcStageMinutes(allFiles),
+      averageQcGapMinutes: averageAllocatedMinutes(allFiles, (file) => file.gapQcMinutes),
       averageTargetMinutes:
         categories.find((category) => category.target)?.target?.targetMinutesPerImage ?? null,
       averageGapMinutes: null,

@@ -57,6 +57,7 @@ interface FileTimeBreakdown {
   targetTotalMinutes: number | null;
   gapTotalMinutes: number | null;
   gapProductionMinutes: number | null;
+  gapQcMinutes: number | null;
   productionBatchSize: number;
   qc1BatchSize: number;
   reliable: boolean;
@@ -84,6 +85,7 @@ interface CategoryReport {
     averageQc1Minutes: number | null;
     averageQc2Minutes: number | null;
     averageQcMinutes: number | null;
+    averageQcGapMinutes: number | null;
     averageTargetMinutes: number | null;
     averageGapMinutes: number | null;
     slowFileCount: number;
@@ -134,6 +136,17 @@ function gapLabel(minutes: number | null) {
   if (minutes == null) return "—";
   const sign = minutes > 0 ? "+" : "";
   return `${sign}${minutes.toFixed(2)} min`;
+}
+
+function qcStageSub(summary: CategoryReport["summary"]) {
+  const parts = ["QC1 + QC2 vs client QC"];
+  if (summary.averageQc2Minutes != null) {
+    parts.push(`final-only ${formatMinutes(summary.averageQc2Minutes)}`);
+  }
+  if (summary.averageQcGapMinutes != null) {
+    parts.push(`gap ${gapLabel(summary.averageQcGapMinutes)}`);
+  }
+  return parts.join(" - ");
 }
 
 function fileProductionMinutes(file: FileTimeBreakdown): number | null {
@@ -513,6 +526,15 @@ function CategoryQcTimingPanel({ category }: { category: CategoryReport }) {
         {category.qc2MinutesPerFile != null
           ? ` · avg ${formatMinutes(category.qc2MinutesPerFile)}/file`
           : " · awaiting Complete QC2"}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        Client QC comparison uses QC1 + QC2
+        {category.summary.averageQcMinutes != null
+          ? `: ${formatMinutes(category.summary.averageQcMinutes)}/file`
+          : ""}
+        {category.summary.averageQcGapMinutes != null
+          ? ` - gap ${gapLabel(category.summary.averageQcGapMinutes)}`
+          : ""}
       </p>
       {category.qc1Batches.length === 0 ? (
         <EmptyState message="No QC1 batch timing for this category yet." />
@@ -896,11 +918,18 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                 />
                 <StatCard
                   label="Avg QC2 time"
-                  sub="Final Done to Complete QC2"
+                  sub={qcStageSub(displaySummary)}
                   value={
-                    displaySummary.averageQc2Minutes != null
-                      ? formatMinutes(displaySummary.averageQc2Minutes)
-                      : "Awaiting Complete"
+                    displaySummary.averageQcMinutes != null
+                      ? formatMinutes(displaySummary.averageQcMinutes)
+                      : "â€”"
+                  }
+                  accent={
+                    (displaySummary.averageQcGapMinutes ?? 0) > 0.01
+                      ? "danger"
+                      : (displaySummary.averageQcGapMinutes ?? 0) < -0.01
+                        ? "success"
+                        : undefined
                   }
                 />
               </div>
