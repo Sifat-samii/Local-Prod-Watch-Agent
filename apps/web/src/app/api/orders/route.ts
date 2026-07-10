@@ -27,6 +27,15 @@ import {
 } from "@/lib/qc2-paths";
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
+import {
+  fetchAllLiveMainOrders,
+  fetchLiveCategoryOrderRefresh,
+  fetchLiveMainOrderById,
+  liveCategoryOrderInclude,
+  liveWorkflowItemSelect,
+  normalizeCategoryOrderRelations,
+  normalizeMainOrderRelations,
+} from "@/lib/live-orders-query";
 
 async function resolveAssignments(rawNames: string[], role: AssignmentRole): Promise<string[]> {
   const employees = (await prisma.employee.findMany()) as EmployeeRecord[];
@@ -46,41 +55,9 @@ async function resolveAssignments(rawNames: string[], role: AssignmentRole): Pro
 }
 
 const workflowItemSelect = {
-  id: true,
-  baseName: true,
-  rawFileName: true,
-  rawRelativePath: true,
-  inventoryRelativePath: true,
-  status: true,
-  hasFinalQc: true,
-  imageCategory: true,
-  targetEditMinutes: true,
-  designerName: true,
-  qcName: true,
-  isReverted: true,
-  // Timestamps for "age in status" calculation on the Live Workflow page
-  claimedAt: true,
-  inProgressAt: true,
-  needQcAt: true,
-  qcInProgressAt: true,
-  completedAt: true,
+  ...liveWorkflowItemSelect,
   editDurationSeconds: true,
   qcDurationSeconds: true,
-  fileFlags: {
-    select: {
-      id: true,
-      flagType: true,
-      details: true,
-      fileName: true,
-      createdAt: true,
-    },
-  },
-  revertLogs: {
-    select: {
-      revertedByDesigner: true,
-      occurredAt: true,
-    },
-  },
 };
 
 const registeredWorkflowItemSelect = {
@@ -106,37 +83,16 @@ type WorkflowItemQueryRow = {
   }>;
 };
 
-/** Prisma panics on nested orderBy/take at scale; sort in JS instead. */
-function normalizeWorkflowItemRelations<T extends WorkflowItemQueryRow>(item: T): T {
-  return {
-    ...item,
-    fileFlags: item.fileFlags
-      ? [...item.fileFlags].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-      : item.fileFlags,
-    revertLogs: item.revertLogs
-      ? [...item.revertLogs]
-          .sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime())
-          .slice(0, 1)
-      : item.revertLogs,
-  };
-}
-
-function normalizeCategoryOrderRelations<T extends { workflowItems: WorkflowItemQueryRow[] }>(
+function normalizeCategoryOrderRelationsLocal<T extends { workflowItems: WorkflowItemQueryRow[] }>(
   order: T
 ): T {
-  return {
-    ...order,
-    workflowItems: order.workflowItems.map(normalizeWorkflowItemRelations),
-  };
+  return normalizeCategoryOrderRelations(order);
 }
 
-function normalizeMainOrderRelations<
+function normalizeMainOrderRelationsLocal<
   T extends { categoryOrders: Array<{ workflowItems: WorkflowItemQueryRow[] }> },
 >(main: T): T {
-  return {
-    ...main,
-    categoryOrders: main.categoryOrders.map(normalizeCategoryOrderRelations),
-  };
+  return normalizeMainOrderRelations(main);
 }
 
 const categoryOrderInclude = {
@@ -149,20 +105,6 @@ const categoryOrderInclude = {
   },
   fileRevertLogs: { orderBy: { occurredAt: "desc" as const } },
   correctionLogs: { orderBy: { occurredAt: "desc" as const } },
-};
-
-const liveCategoryOrderInclude = {
-  shift: { select: { id: true, name: true } },
-  assignedDesigners: true,
-  assignedQcs: true,
-  workflowItems: {
-    select: workflowItemSelect,
-    orderBy: { baseName: "asc" as const },
-  },
-  fileRevertLogs: {
-    select: { reclaimedAt: true },
-    orderBy: { occurredAt: "desc" as const },
-  },
 };
 
 const registeredCategoryOrderInclude = {
@@ -254,6 +196,30 @@ export async function GET(req: NextRequest) {
           ? liveCategoryOrderInclude
           : categoryOrderInclude;
 
+    const refreshOrderId = req.nextUrl.searchParams.get("orderId");
+    const refreshMainOrderId = req.nextUrl.searchParams.get("mainOrderId");
+
+    if (mainOrdersOnly && view === "live" && refreshOrderId) {
+      const refresh = await fetchLiveCategoryOrderRefresh(refreshOrderId);
+      if (!refresh) {
+        return NextResponse.json({ error: "Order not found" }, { status: 404 });
+      }
+      return NextResponse.json({ refresh: "category", ...refresh });
+    }
+
+    if (mainOrdersOnly && view === "live" && refreshMainOrderId) {
+      const mainOrder = await fetchLiveMainOrderById(refreshMainOrderId);
+      if (!mainOrder) {
+        return NextResponse.json({ error: "Main order not found" }, { status: 404 });
+      }
+      return NextResponse.json({ refresh: "mainOrder", mainOrder });
+    }
+
+    if (mainOrdersOnly && view === "live" && !refreshOrderId && !refreshMainOrderId) {
+      const mainOrders = await fetchAllLiveMainOrders();
+      return NextResponse.json({ mainOrders });
+    }
+
     const mainOrdersRaw = await prisma.mainOrder.findMany({
       where: filteredStatusWhere,
       include: {
@@ -267,7 +233,7 @@ export async function GET(req: NextRequest) {
     });
 
     const mainOrders = mainOrdersRaw.map((m) =>
-      enrichMainOrder(normalizeMainOrderRelations(m))
+      enrichMainOrder(normalizeMainOrderRelationsLocal(m))
     );
 
     const orphanOrders = await prisma.order.findMany({
@@ -280,7 +246,7 @@ export async function GET(req: NextRequest) {
     });
 
     const orphanMainOrders = orphanOrders.map((order) => {
-      const normalized = normalizeCategoryOrderRelations(order);
+      const normalized = normalizeCategoryOrderRelationsLocal(order);
       return enrichMainOrder({
         id: `orphan-${order.id}`,
         mainFolderName: order.folderName.split(" - ")[0] ?? order.folderName,
@@ -301,7 +267,7 @@ export async function GET(req: NextRequest) {
             include,
             orderBy: { registeredAt: "desc" },
           })
-        ).map(normalizeCategoryOrderRelations);
+        ).map(normalizeCategoryOrderRelationsLocal);
 
     return NextResponse.json({
       mainOrders: [...mainOrders, ...orphanMainOrders],

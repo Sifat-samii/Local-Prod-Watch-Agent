@@ -1,5 +1,6 @@
 import path from "path";
 import { formatWorkflowStatusLabel } from "./order-progress";
+import { getWorkflowItemDisplayFileName } from "./workflow-item-display";
 
 export type TimelineEntry = {
   state: string;
@@ -55,6 +56,8 @@ export type WorkflowItemTimelineInput = {
   id: string;
   baseName: string;
   rawFileName: string;
+  needQcFileName: string | null;
+  completedFileName: string | null;
   rawRelativePath: string;
   status: string;
   hasFinalQc: boolean;
@@ -288,7 +291,7 @@ export function buildWorkflowItemTimeline(input: WorkflowItemTimelineInput): Wor
 
   return {
     workflowItemId: input.id,
-    fileName: input.rawFileName,
+    fileName: getWorkflowItemDisplayFileName(input),
     baseName: input.baseName,
     currentStatus: formatWorkflowStatusLabel(input.status, input.hasFinalQc),
     hasFinalQc: input.hasFinalQc,

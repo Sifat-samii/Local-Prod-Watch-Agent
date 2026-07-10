@@ -17,6 +17,8 @@ export async function GET(
         id: true,
         baseName: true,
         rawFileName: true,
+        needQcFileName: true,
+        completedFileName: true,
         rawRelativePath: true,
         status: true,
         hasFinalQc: true,

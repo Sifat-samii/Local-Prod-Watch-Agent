@@ -42,9 +42,15 @@ class EventBus {
 
 export const realtimeBus = new EventBus();
 
+export type RealtimeEvent = {
+  type: string;
+  payload?: unknown;
+  at?: string;
+};
+
 export function publishEvent(type: string, payload: unknown) {
   try {
-    realtimeBus.publish({ type, payload, at: new Date().toISOString() });
+    realtimeBus.publish({ type, payload, at: new Date().toISOString() } satisfies RealtimeEvent);
   } catch {
     // Realtime is best-effort; never fail API requests
   }

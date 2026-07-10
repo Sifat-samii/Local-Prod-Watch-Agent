@@ -44,8 +44,12 @@ interface BatchSummary {
 interface FileTimeBreakdown {
   workflowItemId: string;
   rawFileName: string;
+  status?: string;
   designerName: string | null;
   qcName: string | null;
+  rawProductionMinutes?: number | null;
+  rawQc1Minutes?: number | null;
+  rawQc2Minutes?: number | null;
   allocatedProductionMinutes: number | null;
   allocatedQc1Minutes: number | null;
   allocatedQc2Minutes: number | null;
@@ -130,6 +134,45 @@ function gapLabel(minutes: number | null) {
   if (minutes == null) return "—";
   const sign = minutes > 0 ? "+" : "";
   return `${sign}${minutes.toFixed(2)} min`;
+}
+
+function fileProductionMinutes(file: FileTimeBreakdown): number | null {
+  return file.allocatedProductionMinutes ?? file.rawProductionMinutes ?? null;
+}
+
+function fileQc1Minutes(file: FileTimeBreakdown): number | null {
+  return file.allocatedQc1Minutes ?? file.rawQc1Minutes ?? null;
+}
+
+function fileQc2Minutes(file: FileTimeBreakdown): number | null {
+  return file.allocatedQc2Minutes ?? file.rawQc2Minutes ?? null;
+}
+
+function fileTotalMinutes(file: FileTimeBreakdown): number | null {
+  if (file.totalActualMinutes != null) return file.totalActualMinutes;
+  const prod = fileProductionMinutes(file);
+  const qc1 = fileQc1Minutes(file);
+  const qc2 = fileQc2Minutes(file);
+  if (prod == null && qc1 == null && qc2 == null) return null;
+  return Math.round(((prod ?? 0) + (qc1 ?? 0) + (qc2 ?? 0)) * 100) / 100;
+}
+
+function fileGapMinutes(file: FileTimeBreakdown): number | null {
+  if (file.gapTotalMinutes != null) return file.gapTotalMinutes;
+  const total = fileTotalMinutes(file);
+  if (total != null && file.targetTotalMinutes != null) {
+    return Math.round((total - file.targetTotalMinutes) * 100) / 100;
+  }
+  return file.gapProductionMinutes ?? null;
+}
+
+function filesWithRecordedTiming(files: FileTimeBreakdown[]): number {
+  return files.filter(
+    (file) =>
+      fileProductionMinutes(file) != null ||
+      fileQc1Minutes(file) != null ||
+      fileQc2Minutes(file) != null
+  ).length;
 }
 
 type FileTimeRow = FileTimeBreakdown & { categoryLabel?: string };
@@ -264,13 +307,23 @@ function FileTimeTable({
     return <EmptyState message="No file timing data for this selection." />;
   }
 
+  const timedCount = filesWithRecordedTiming(files);
+
   return (
-    <div className="overflow-auto max-h-[28rem] rounded-lg border border-border/60">
+    <div className="space-y-2">
+      <p className="text-xs text-muted-foreground">
+        {timedCount} of {files.length} file{files.length === 1 ? "" : "s"} with recorded timing
+        {timedCount < files.length
+          ? " · Files still in progress show timing after Need QC submit"
+          : ""}
+      </p>
+      <div className="overflow-auto max-h-[28rem] rounded-lg border border-border/60">
       <table className="table-base text-xs">
         <thead className="sticky top-0 bg-card z-10 shadow-[0_1px_0_0_var(--border)]">
           <tr>
             {showCategory ? <th>Category</th> : null}
             <th>File</th>
+            <th>Status</th>
             <th>Designer</th>
             <th>Prod</th>
             <th>QC1</th>
@@ -281,7 +334,14 @@ function FileTimeTable({
           </tr>
         </thead>
         <tbody>
-          {files.map((file) => (
+          {files.map((file) => {
+            const prodMinutes = fileProductionMinutes(file);
+            const qc1Minutes = fileQc1Minutes(file);
+            const qc2Minutes = fileQc2Minutes(file);
+            const totalMinutes = fileTotalMinutes(file);
+            const gapMinutes = fileGapMinutes(file);
+
+            return (
             <tr key={file.workflowItemId}>
               {showCategory ? (
                 <td className="max-w-[120px] truncate" title={file.categoryLabel}>
@@ -291,22 +351,25 @@ function FileTimeTable({
               <td className="font-mono max-w-[220px] truncate" title={file.rawFileName}>
                 {file.rawFileName}
               </td>
+              <td className="max-w-[120px] truncate">
+                <StatusBadge status={file.status ?? "not_started"} />
+              </td>
               <td className="max-w-[140px] truncate">{file.designerName ?? "—"}</td>
               <td className="tabular-nums">
-                {file.allocatedProductionMinutes != null
-                  ? `${formatMinutes(file.allocatedProductionMinutes)}${file.productionBatchSize > 1 ? ` (×${file.productionBatchSize})` : ""}`
+                {prodMinutes != null
+                  ? `${formatMinutes(prodMinutes)}${file.productionBatchSize > 1 ? ` (×${file.productionBatchSize})` : ""}`
                   : "—"}
               </td>
               <td className="tabular-nums">
-                {file.allocatedQc1Minutes != null
-                  ? `${formatMinutes(file.allocatedQc1Minutes)}${file.qc1BatchSize > 1 ? ` (×${file.qc1BatchSize})` : ""}`
+                {qc1Minutes != null
+                  ? `${formatMinutes(qc1Minutes)}${file.qc1BatchSize > 1 ? ` (×${file.qc1BatchSize})` : ""}`
                   : "—"}
               </td>
               <td className="tabular-nums">
-                {file.allocatedQc2Minutes != null ? formatMinutes(file.allocatedQc2Minutes) : "—"}
+                {qc2Minutes != null ? formatMinutes(qc2Minutes) : "—"}
               </td>
               <td className="tabular-nums font-medium">
-                {file.totalActualMinutes != null ? formatMinutes(file.totalActualMinutes) : "—"}
+                {totalMinutes != null ? formatMinutes(totalMinutes) : "—"}
               </td>
               <td className="tabular-nums">
                 {file.targetTotalMinutes != null ? formatMinutes(file.targetTotalMinutes) : "—"}
@@ -314,19 +377,21 @@ function FileTimeTable({
               <td
                 className={cn(
                   "tabular-nums font-medium",
-                  (file.gapTotalMinutes ?? 0) > 0.01
+                  (gapMinutes ?? 0) > 0.01
                     ? "text-danger"
-                    : (file.gapTotalMinutes ?? 0) < -0.01
+                    : (gapMinutes ?? 0) < -0.01
                       ? "text-success"
                       : ""
                 )}
               >
-                {gapLabel(file.gapTotalMinutes)}
+                {gapLabel(gapMinutes)}
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

@@ -68,9 +68,11 @@ import { validateCreateClientInput } from "@/lib/clients";
 import {
   buildCategoryTimeReport,
   computeBatchAverageMinutes,
+  computeFileTotalActualMinutes,
   computeQc2MinutesPerFile,
   productionBatchKey,
   resolveEffectiveQc1DurationSeconds,
+  sortFileTimeBreakdowns,
 } from "@/lib/time-tracking";
 import {
   computeIssueSummary,
@@ -623,6 +625,81 @@ describe("time tracking batches and variance", () => {
     expect(report.summary.averageQcMinutes).toBe(152.5);
     expect(report.summary.averageActualMinutes).toBe(165.5);
   });
+
+  it("sums partial stage minutes into total when QC stages are incomplete", () => {
+    expect(
+      computeFileTotalActualMinutes({
+        allocatedProductionMinutes: 12,
+        allocatedQc1Minutes: null,
+        allocatedQc2Minutes: null,
+      })
+    ).toBe(12);
+    expect(
+      computeFileTotalActualMinutes({
+        allocatedProductionMinutes: 12,
+        allocatedQc1Minutes: 5,
+        allocatedQc2Minutes: null,
+      })
+    ).toBe(17);
+  });
+
+  it("sorts timed files before files without recorded timing", () => {
+    const sorted = sortFileTimeBreakdowns([
+      {
+        workflowItemId: "a",
+        baseName: "alpha",
+        rawFileName: "alpha.jpg",
+        status: "in_progress",
+        designerName: null,
+        qcName: null,
+        reliable: true,
+        productionBatchKey: null,
+        productionBatchSize: 0,
+        qc1BatchKey: null,
+        qc1BatchSize: 0,
+        rawProductionMinutes: null,
+        rawQc1Minutes: null,
+        rawQc2Minutes: null,
+        allocatedProductionMinutes: null,
+        allocatedQc1Minutes: null,
+        allocatedQc2Minutes: null,
+        totalActualMinutes: null,
+        targetProductionMinutes: null,
+        targetQcMinutes: null,
+        targetTotalMinutes: null,
+        gapProductionMinutes: null,
+        gapQcMinutes: null,
+        gapTotalMinutes: null,
+      },
+      {
+        workflowItemId: "b",
+        baseName: "beta",
+        rawFileName: "beta.jpg",
+        status: "completed",
+        designerName: "d",
+        qcName: "q",
+        reliable: true,
+        productionBatchKey: null,
+        productionBatchSize: 1,
+        qc1BatchKey: null,
+        qc1BatchSize: 1,
+        rawProductionMinutes: 10,
+        rawQc1Minutes: 4,
+        rawQc2Minutes: null,
+        allocatedProductionMinutes: 10,
+        allocatedQc1Minutes: 4,
+        allocatedQc2Minutes: null,
+        totalActualMinutes: 14,
+        targetProductionMinutes: 11,
+        targetQcMinutes: 4,
+        targetTotalMinutes: 15,
+        gapProductionMinutes: -1,
+        gapQcMinutes: 0,
+        gapTotalMinutes: -1,
+      },
+    ]);
+    expect(sorted[0]?.workflowItemId).toBe("b");
+  });
 });
 
 describe("file-location", () => {
@@ -1010,6 +1087,8 @@ describe("workflow-item-timeline", () => {
     id: "item-1",
     baseName: "photo",
     rawFileName: "photo.jpg",
+    needQcFileName: null,
+    completedFileName: null,
     rawRelativePath: "photo.jpg",
     status: "in_progress",
     hasFinalQc: false,

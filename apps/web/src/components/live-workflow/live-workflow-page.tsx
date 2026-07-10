@@ -34,6 +34,7 @@ import {
   WorkflowStatusBadge,
   StatusBadge,
   useRealtime,
+  type RealtimeEvent,
 } from "@/components/ui";
 import { OrderTargetBadges } from "@/components/order-target-badges";
 import { clientFetchJson } from "@/lib/client-fetch";
@@ -51,7 +52,20 @@ import {
   statusAgeMs,
 } from "@/lib/live-workflow-priority";
 import { hasEffectiveWrongFolderStatus } from "@/lib/wrong-folder-recovery";
+import {
+  getWorkflowItemDisplayFileName,
+  getWorkflowItemDisplayPath,
+} from "@/lib/workflow-item-display";
 import { cn } from "@/lib/utils";
+import {
+  extractRealtimeMainOrderId,
+  extractRealtimeOrderId,
+  mergeLiveCategoryOrder,
+  mergeLiveMainOrder,
+  removeLiveCategoryOrder,
+  type LiveWorkflowCategory,
+  type LiveWorkflowMainOrder,
+} from "@/lib/live-workflow-merge";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,6 +75,9 @@ interface WorkflowItem {
   id: string;
   baseName: string;
   rawFileName: string;
+  needQcFileName?: string | null;
+  completedFileName?: string | null;
+  finalQcFileName?: string | null;
   rawRelativePath?: string | null;
   inventoryRelativePath?: string | null;
   status: string;
@@ -249,6 +266,7 @@ function itemMatchesSearch(item: WorkflowItem, query: string): boolean {
   if (!q) return true;
   const revertedBy = latestRevertedByDesigner(item);
   const parts = [
+    getWorkflowItemDisplayFileName(item),
     item.rawFileName,
     item.baseName,
     item.designerName,
@@ -302,7 +320,7 @@ function itemAgeMs(item: WorkflowItem): number | null {
 }
 
 function resolveItemCopyPath(item: WorkflowItem, orderFolderPath: string): string {
-  const rel = (item.inventoryRelativePath ?? item.rawRelativePath ?? "").trim();
+  const rel = getWorkflowItemDisplayPath(item).trim();
   if (!rel) return "";
   if (/^[a-zA-Z]:[\\/]/.test(rel) || rel.startsWith("\\\\")) return rel;
   const sep = orderFolderPath.includes("\\") ? "\\" : "/";
@@ -434,7 +452,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
   }, []);
 
   // Fetch
-  const fetchOrders = useCallback(async () => {
+  const fetchAllOrders = useCallback(async () => {
     const result = await clientFetchJson<{ mainOrders?: MainOrder[] }>(
       "/api/orders?shape=main-orders&scope=active&view=live"
     );
@@ -442,9 +460,55 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
       setMainOrders(result.data.mainOrders ?? []);
       setLoadWarning("");
       setLastSyncedAt(Date.now());
-    } else {
-      setLoadWarning(result.error);
+      return true;
     }
+    setLoadWarning(result.error);
+    return false;
+  }, []);
+
+  const refreshCategoryOrder = useCallback(async (orderId: string) => {
+    const result = await clientFetchJson<{
+      refresh?: string;
+      mainOrderId?: string | null;
+      orphanMainOrderId?: string | null;
+      category?: LiveWorkflowCategory;
+    }>(`/api/orders?shape=main-orders&scope=active&view=live&orderId=${encodeURIComponent(orderId)}`);
+
+    if (!result.ok || result.data.refresh !== "category" || !result.data.category) {
+      return false;
+    }
+
+    const category = result.data.category;
+    setMainOrders((current) =>
+      mergeLiveCategoryOrder(current as LiveWorkflowMainOrder[], {
+        mainOrderId: result.data.mainOrderId ?? null,
+        orphanMainOrderId: result.data.orphanMainOrderId ?? null,
+        category,
+      }) as MainOrder[]
+    );
+    setLoadWarning("");
+    setLastSyncedAt(Date.now());
+    return true;
+  }, []);
+
+  const refreshMainOrder = useCallback(async (mainOrderId: string) => {
+    const result = await clientFetchJson<{
+      refresh?: string;
+      mainOrder?: LiveWorkflowMainOrder;
+    }>(
+      `/api/orders?shape=main-orders&scope=active&view=live&mainOrderId=${encodeURIComponent(mainOrderId)}`
+    );
+
+    if (!result.ok || result.data.refresh !== "mainOrder" || !result.data.mainOrder) {
+      return false;
+    }
+
+    setMainOrders((current) =>
+      mergeLiveMainOrder(current as LiveWorkflowMainOrder[], result.data.mainOrder!) as MainOrder[]
+    );
+    setLoadWarning("");
+    setLastSyncedAt(Date.now());
+    return true;
   }, []);
 
   const reloadFromDisk = useCallback(
@@ -473,12 +537,12 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
           if (!result.ok) setLoadWarning(result.error);
           else setLoadWarning("");
         }
-        await fetchOrders();
+        await fetchAllOrders();
       } finally {
         setRefreshing(false);
       }
     },
-    [fetchOrders]
+    [fetchAllOrders]
   );
 
   const reloadMainOrder = useCallback(
@@ -488,17 +552,60 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   useEffect(() => {
     setLoading(true);
-    fetchOrders().finally(() => setLoading(false));
-  }, [fetchOrders]);
+    fetchAllOrders().finally(() => setLoading(false));
+  }, [fetchAllOrders]);
 
-  const loadOrdersLive = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      await fetchOrders();
-    } finally {
-      setRefreshing(false);
-    }
-  }, [fetchOrders]);
+  const loadOrdersLive = useCallback(
+    async (event?: RealtimeEvent) => {
+      const liveEventTypes = new Set([
+        "activity_instant",
+        "activity_deferred",
+        "order_created",
+        "order_updated",
+        "order_deleted",
+        "qc2_arranged",
+        "qc2_renamed",
+      ]);
+      if (event?.type && !liveEventTypes.has(event.type)) {
+        return;
+      }
+
+      setRefreshing(true);
+      try {
+        const type = event?.type;
+        const payload = event?.payload;
+
+        if (type === "order_deleted") {
+          const orderId = extractRealtimeOrderId(payload);
+          if (orderId) {
+            setMainOrders((current) => removeLiveCategoryOrder(current as LiveWorkflowMainOrder[], orderId) as MainOrder[]);
+            setLastSyncedAt(Date.now());
+            return;
+          }
+        }
+
+        if (type === "order_created") {
+          await fetchAllOrders();
+          return;
+        }
+
+        const orderId = extractRealtimeOrderId(payload);
+        if (orderId && (await refreshCategoryOrder(orderId))) {
+          return;
+        }
+
+        const mainOrderId = extractRealtimeMainOrderId(payload);
+        if (mainOrderId && (await refreshMainOrder(mainOrderId))) {
+          return;
+        }
+
+        await fetchAllOrders();
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [fetchAllOrders, refreshCategoryOrder, refreshMainOrder]
+  );
 
   useRealtime(loadOrdersLive);
 
@@ -1365,6 +1472,8 @@ function LiveOrderWorkflow({
                   const isSelected = selectedItem?.id === item.id;
                   const isPreviewOpen = previewItem?.id === item.id;
                   const ageMs = itemAgeMs(item);
+                  const displayFileName = getWorkflowItemDisplayFileName(item);
+                  const displayPath = getWorkflowItemDisplayPath(item);
 
                   return (
                     <tr
@@ -1399,11 +1508,7 @@ function LiveOrderWorkflow({
                       {/* File cell */}
                       <td
                         className="lw-file-cell"
-                        title={
-                          item.inventoryRelativePath ??
-                          item.rawRelativePath ??
-                          item.rawFileName
-                        }
+                        title={displayPath}
                       >
                         <div className="flex flex-wrap items-center gap-1">
                           <button
@@ -1426,7 +1531,7 @@ function LiveOrderWorkflow({
                           >
                             <Eye className="h-3.5 w-3.5" />
                           </button>
-                          <span className="max-w-[180px] truncate">{item.rawFileName}</span>
+                          <span className="max-w-[180px] truncate">{displayFileName}</span>
                           {itemHasFlag(item, "newly_added") && (
                             <StatusBadge status="newly_added" />
                           )}
@@ -1554,7 +1659,7 @@ function LiveOrderWorkflow({
       {showFullTimeline && selectedItem && (
         <FileTimelineModal
           itemId={selectedItem.id}
-          fileName={selectedItem.rawFileName}
+          fileName={getWorkflowItemDisplayFileName(selectedItem)}
           status={selectedItem.status}
           hasFinalQc={selectedItem.hasFinalQc}
           onClose={() => setShowFullTimeline(false)}
@@ -1676,15 +1781,17 @@ function LiveFilePreviewDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, onNavigate]);
 
+  const displayFileName = getWorkflowItemDisplayFileName(item);
+
   return (
     <div className="lw-file-preview-drawer">
       <div className="lw-drawer-header">
         <div className="min-w-0 flex-1">
           <p
             className="truncate text-[13px] font-semibold text-[var(--lw-text)]"
-            title={item.rawFileName}
+            title={displayFileName}
           >
-            {item.rawFileName}
+            {displayFileName}
           </p>
           <p className="mt-0.5 text-[11px] text-[var(--lw-text-muted)]">Image preview</p>
         </div>
@@ -1719,7 +1826,7 @@ function LiveFilePreviewDrawer({
         <img
           key={item.id}
           src={previewUrl}
-          alt={item.rawFileName}
+          alt={displayFileName}
           className={cn(
             "lw-preview-image",
             imgState !== "loaded" && "hidden"
@@ -1807,8 +1914,10 @@ function LiveFileDetailDrawer({
   }, [onClose, onNavigate]);
 
   const ageMs = itemAgeMs(item);
+  const displayFileName = getWorkflowItemDisplayFileName(item);
   const filePath =
     timeline?.currentPath ??
+    getWorkflowItemDisplayPath(item) ??
     item.inventoryRelativePath ??
     item.rawRelativePath ??
     null;
@@ -1821,9 +1930,9 @@ function LiveFileDetailDrawer({
         <div className="min-w-0 flex-1">
           <p
             className="truncate text-[13px] font-semibold text-[var(--lw-text)]"
-            title={item.rawFileName}
+            title={displayFileName}
           >
-            {item.rawFileName}
+            {displayFileName}
           </p>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <WorkflowStatusBadge status={item.status} hasFinalQc={item.hasFinalQc} />

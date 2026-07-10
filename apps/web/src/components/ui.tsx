@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import { AlertCircle, Inbox, Lock } from "lucide-react";
-import { REALTIME_EVENT_TYPES } from "@/lib/realtime";
+import { REALTIME_EVENT_TYPES, type RealtimeEvent } from "@/lib/realtime";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 import { cn } from "@/lib/utils";
 import { Spinner } from "./ui-primitives";
@@ -21,16 +21,19 @@ export {
 } from "./ui-primitives";
 export { CopyPathButton, PathWithCopy } from "./copy-path-button";
 
-export { REALTIME_EVENT_TYPES } from "@/lib/realtime";
+export { REALTIME_EVENT_TYPES, type RealtimeEvent } from "@/lib/realtime";
 
 const REALTIME_EVENT_SET = new Set<string>(REALTIME_EVENT_TYPES);
 
 const INSTANT_REFRESH_DEBOUNCE_MS = 150;
-const DEFERRED_REFRESH_DEBOUNCE_MS = 450;
+const DEFERRED_REFRESH_DEBOUNCE_MS = 300;
 const SSE_RECONNECT_MS = 1500;
 const DEFAULT_REALTIME_POLL_MS = 0;
 
-function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: number) {
+function useDebouncedRefresh(
+  onRefresh: (event?: RealtimeEvent) => void | Promise<void>,
+  debounceMs: number
+) {
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -43,7 +46,10 @@ function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: 
     };
   }, []);
 
-  return useCallback(() => {
+  const pendingEventRef = useRef<RealtimeEvent | undefined>(undefined);
+
+  return useCallback((event?: RealtimeEvent) => {
+    if (event) pendingEventRef.current = event;
     if (timerRef.current) clearTimeout(timerRef.current);
 
     const run = async () => {
@@ -52,8 +58,10 @@ function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: 
         return;
       }
       inFlightRef.current = true;
+      const eventToHandle = pendingEventRef.current;
+      pendingEventRef.current = undefined;
       try {
-        await onRefreshRef.current();
+        await onRefreshRef.current(eventToHandle);
       } catch {
         /* background refresh failures are non-fatal */
       } finally {
@@ -74,7 +82,7 @@ function useDebouncedRefresh(onRefresh: () => void | Promise<void>, debounceMs: 
 }
 
 function useSseRefresh(
-  onRefresh: () => void | Promise<void>,
+  onRefresh: (event?: RealtimeEvent) => void | Promise<void>,
   eventTypes: Set<string>,
   pollMs: number
 ) {
@@ -94,12 +102,17 @@ function useSseRefresh(
       es = new EventSource("/api/sse");
       es.onmessage = (e) => {
         try {
-          const data = JSON.parse(e.data) as { type?: string };
+          const data = JSON.parse(e.data) as RealtimeEvent;
           if (!data.type || !eventTypes.has(data.type)) return;
+          const event: RealtimeEvent = {
+            type: data.type,
+            payload: data.payload,
+            at: data.at,
+          };
           if (data.type === "activity_deferred") {
-            scheduleDeferred();
+            scheduleDeferred(event);
           } else {
-            scheduleInstant();
+            scheduleInstant(event);
           }
         } catch {
           /* ignore malformed SSE payloads */
@@ -145,7 +158,7 @@ export type UseRealtimeOptions = {
 
 /** SSE + optional polling for live dashboard updates across the app. */
 export function useRealtime(
-  onRefresh: () => void | Promise<void>,
+  onRefresh: (event?: RealtimeEvent) => void | Promise<void>,
   options: UseRealtimeOptions = {}
 ) {
   const { pollMs = DEFAULT_REALTIME_POLL_MS, timeRefreshMs = 0 } = options;
@@ -164,7 +177,7 @@ export function useRealtime(
 }
 
 /** @deprecated Use useRealtime — all stages update instantly via SSE. */
-export function useInstantRealtime(onRefresh: () => void | Promise<void>) {
+export function useInstantRealtime(onRefresh: (event?: RealtimeEvent) => void | Promise<void>) {
   useRealtime(onRefresh);
 }
 
