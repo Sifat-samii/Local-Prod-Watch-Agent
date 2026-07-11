@@ -54,6 +54,7 @@ model Shift {
   assignedQcs       OrderAssignedQc[]
   fileEvents        FileEvent[]
   hourlyPerformance HourlyPerformance[]
+  overtimeSessions  OvertimeSession[]
 }
 
 model WeeklyShiftAssignment {
@@ -75,6 +76,7 @@ model WeeklyShiftAssignment {
   @@unique([weekLabel, shiftStartAt, employeeId])
   @@index([employeeId, shiftStartAt, shiftEndAt])
   @@index([weekLabel, shiftCode])
+  @@index([shiftCode, shiftStartAt, shiftEndAt])
   @@map("weekly_shift_assignments")
 }
 
@@ -113,6 +115,8 @@ model MainOrder {
   @@index([registeredAt])
   @@index([status, registeredAt])
   @@index([clientName])
+  @@index([registeredById])
+  @@index([readyToUploadById])
 }
 
 model Order {
@@ -174,6 +178,10 @@ model Order {
   @@index([registeredAt])
   @@index([finalQcCompletedAt])
   @@index([isPriority, status])
+  @@index([registeredById])
+  @@index([readyToUploadById])
+  @@index([finalQcArrangedById])
+  @@index([finalQcCompletedById])
 }
 
 model Client {
@@ -226,6 +234,7 @@ model OrderAssignedDesigner {
 
   @@unique([orderId, designerName])
   @@index([orderId])
+  @@index([shiftId])
 }
 
 model OrderAssignedQc {
@@ -239,6 +248,7 @@ model OrderAssignedQc {
 
   @@unique([orderId, qcName])
   @@index([orderId])
+  @@index([shiftId])
 }
 
 model OrderDiscoveredDesigner {
@@ -311,6 +321,7 @@ model WorkflowItem {
   @@index([needQcAt])
   @@index([qcInProgressAt])
   @@index([completedAt])
+  @@index([finalQcAt])
   @@index([finalQcCompletedAt])
 }
 
@@ -408,6 +419,7 @@ model FileRevertLog {
   @@index([workflowItemId])
   @@index([workflowItemId, revertType])
   @@index([revertType, occurredAt])
+  @@index([occurredAt])
   @@index([reviewed])
   @@index([reviewed, occurredAt])
 }
@@ -432,6 +444,7 @@ model CorrectionLog {
   @@unique([workflowItemId, correctionNumber])
   @@index([orderId, occurredAt])
   @@index([workflowItemId, occurredAt])
+  @@index([occurredAt])
 }
 
 model HourlyPerformance {
@@ -463,6 +476,7 @@ model OvertimeSession {
   employeeName           String
   workDate               String
   scheduledShiftId       String?
+  scheduledShift         Shift?    @relation(fields: [scheduledShiftId], references: [id], onDelete: SetNull)
   scheduledStartAt       DateTime
   scheduledEndAt         DateTime
   overtimeStartedAt      DateTime
@@ -485,6 +499,8 @@ model OvertimeSession {
   @@index([status])
   @@index([workDate, status])
   @@index([workDate])
+  @@index([approvedById])
+  @@index([scheduledShiftId])
   @@map("overtime_sessions")
 }
 
@@ -509,6 +525,8 @@ model OvertimeActivity {
   @@unique([overtimeSessionId, workflowItemId, activityType, isLive])
   @@index([overtimeSessionId])
   @@index([orderId])
+  @@index([mainOrderId])
+  @@index([workflowItemId])
   @@map("overtime_activities")
 }
 
@@ -531,6 +549,7 @@ model Qc2ArrangeRun {
 
   @@index([orderId, startedAt])
   @@index([mainOrderId, startedAt])
+  @@index([triggeredById])
 }
 
 model Qc2RenameLog {
@@ -552,6 +571,7 @@ model Qc2RenameLog {
   @@index([orderId, createdAt])
   @@index([mainOrderId, createdAt])
   @@index([workflowItemId])
+  @@index([triggeredById])
 }
 
 model AgentWatch {

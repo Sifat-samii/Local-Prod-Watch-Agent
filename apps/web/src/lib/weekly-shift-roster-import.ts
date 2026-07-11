@@ -40,6 +40,25 @@ function normalizeCell(value: string | undefined): string {
   return (value ?? "").trim();
 }
 
+function parseRosterRows(csv: string): string[][] {
+  const rows = csv
+    .split(/\r?\n/)
+    .map((line) => line.split(",").map(normalizeCell))
+    .filter((row) => row.some(Boolean));
+
+  const commonLeadingEmptyCells = rows.reduce((min, row) => {
+    let count = 0;
+    while (count < row.length && !row[count]) count++;
+    return Math.min(min, count);
+  }, Number.POSITIVE_INFINITY);
+
+  if (!Number.isFinite(commonLeadingEmptyCells) || commonLeadingEmptyCells <= 0) {
+    return rows;
+  }
+
+  return rows.map((row) => row.slice(commonLeadingEmptyCells));
+}
+
 function parseRosterDate(text: string): Date {
   const parsed = new Date(text.trim());
   if (!Number.isNaN(parsed.getTime())) return parsed;
@@ -78,7 +97,7 @@ export function weekdaysBetween(start: Date, end: Date): string[] {
 }
 
 export function parseWeekMetaFromCsv(csv: string): ParsedWeekMeta {
-  const firstLine = csv.split(/\r?\n/).find((line) => line.trim())?.trim() ?? "";
+  const firstLine = parseRosterRows(csv)[0]?.join(",").trim() ?? "";
   const match = firstLine.match(
     /^Week\s+([^,(]+?)\s*\(\s*(\d{1,2}\s+\w+\s+\d{4})\s+to\s+(\d{1,2}\s+\w+\s+\d{4})\s*\)/i
   );
@@ -104,10 +123,7 @@ export function parseWeekMetaFromCsv(csv: string): ParsedWeekMeta {
 }
 
 export function parseRosterCsv(csv: string): RosterEmployee[] {
-  const rows = csv
-    .split(/\r?\n/)
-    .map((line) => line.split(",").map(normalizeCell))
-    .filter((row) => row.some(Boolean));
+  const rows = parseRosterRows(csv);
 
   const byEmployeeId = new Map<string, RosterEmployee>();
   let pendingNote: string | undefined;

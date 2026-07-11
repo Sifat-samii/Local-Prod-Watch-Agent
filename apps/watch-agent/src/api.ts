@@ -30,21 +30,30 @@ export interface HeartbeatPayload {
 export class ApiClient {
   private readonly apiUrl: string;
   private readonly agentKey: string;
+  private readonly requestTimeoutMs: number;
 
-  constructor(config: Pick<AgentConfig, "apiUrl" | "agentKey">) {
-    this.apiUrl = config.apiUrl;
+  constructor(config: Pick<AgentConfig, "apiUrl" | "agentKey" | "requestTimeoutMs">) {
+    this.apiUrl = config.apiUrl.replace(/\/+$/, "");
     this.agentKey = config.agentKey;
+    this.requestTimeoutMs = config.requestTimeoutMs;
   }
 
   private get ingestUrl() {
     return `${this.apiUrl}/api/events/ingest`;
   }
 
+  private request(input: string, init?: RequestInit) {
+    return fetch(input, {
+      ...init,
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+  }
+
   /** Deliver a batch of events. Only transport-level success (2xx) is `ok`. */
   async postEvents(events: AgentEventPayload[]): Promise<PostResult> {
     if (events.length === 0) return { ok: true, status: 200 };
     try {
-      const res = await fetch(this.ingestUrl, {
+      const res = await this.request(this.ingestUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -65,7 +74,7 @@ export class ApiClient {
   /** Report agent health. Best-effort; failures are swallowed by the caller. */
   async sendHeartbeat(payload: HeartbeatPayload): Promise<PostResult> {
     try {
-      const res = await fetch(`${this.apiUrl}/api/events/agent-heartbeat`, {
+      const res = await this.request(`${this.apiUrl}/api/events/agent-heartbeat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -83,7 +92,7 @@ export class ApiClient {
   /** Fetch the active watch list. Returns null on failure so callers can skip. */
   async fetchWatches(): Promise<WatchListEntry[] | null> {
     try {
-      const res = await fetch(this.ingestUrl, {
+      const res = await this.request(this.ingestUrl, {
         headers: { "x-agent-key": this.agentKey },
       });
       if (!res.ok) return null;

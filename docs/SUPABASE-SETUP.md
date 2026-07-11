@@ -181,7 +181,7 @@ Restore guidance:
 
 ## Current Known Limitations
 
-- `overtime_sessions.scheduledShiftId` stores mixed shift codes and `Shift.id` values. Normalize before adding an FK.
+- `overtime_sessions.scheduledShiftId` is normalized to `Shift.id` and enforced by migration `20260711100000_overtime_shift_relation`.
 - `AuditEvent` exists but does not yet cover every workflow transition.
 - JSON-like fields remain text until the JSONB cleanup phase.
 - Status fields remain text until enum/status cleanup.

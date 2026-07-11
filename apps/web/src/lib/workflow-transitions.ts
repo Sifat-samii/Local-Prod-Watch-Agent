@@ -41,10 +41,13 @@ export function computeQcDurationSeconds(
   return Math.max(0, Math.floor((completedAt.getTime() - qcInProgressAt.getTime()) / 1000));
 }
 
-export async function backfillMissingQcDurationSecondsForOrder(orderId: string): Promise<number> {
+export async function backfillMissingQcDurationSecondsForOrders(orderIds: string[]): Promise<number> {
+  const uniqueOrderIds = [...new Set(orderIds.filter(Boolean))];
+  if (uniqueOrderIds.length === 0) return 0;
+
   const items = await prisma.workflowItem.findMany({
     where: {
-      orderId,
+      orderId: { in: uniqueOrderIds },
       qcDurationSeconds: null,
       OR: [{ qcInProgressAt: { not: null } }, { inQcAt: { not: null } }],
       AND: [
@@ -73,7 +76,7 @@ export async function backfillMissingQcDurationSecondsForOrder(orderId: string):
       ? []
       : await prisma.fileEvent.findMany({
           where: {
-            orderId,
+            orderId: { in: uniqueOrderIds },
             eventType: "completed",
             workflowItemId: { in: items.map((item) => item.id) },
           },
@@ -113,6 +116,10 @@ export async function backfillMissingQcDurationSecondsForOrder(orderId: string):
     updated++;
   }
   return updated;
+}
+
+export async function backfillMissingQcDurationSecondsForOrder(orderId: string): Promise<number> {
+  return backfillMissingQcDurationSecondsForOrders([orderId]);
 }
 
 export function buildInProgressPatch(options: {

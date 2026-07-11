@@ -47,10 +47,18 @@ delivery.onRecovered = () => {
 
 const heartbeat = new Heartbeat({ config, agentId, api, queue, delivery, watchManager, logger });
 
+let syncInFlight = false;
+
 async function syncWatches() {
-  const list = await api.fetchWatches();
-  if (!list) return;
-  watchManager.sync(list);
+  if (syncInFlight) return;
+  syncInFlight = true;
+  try {
+    const list = await api.fetchWatches();
+    if (!list) return;
+    watchManager.sync(list);
+  } finally {
+    syncInFlight = false;
+  }
 }
 
 let shuttingDown = false;

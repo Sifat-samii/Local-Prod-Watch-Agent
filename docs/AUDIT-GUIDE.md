@@ -17,9 +17,11 @@ pnpm db:seed
 pnpm test
 pnpm lint
 pnpm build
+pnpm db:audit
 ```
 
-Expected result: web tests pass (220), watch-agent tests pass (57), lint passes, and build succeeds.
+Expected result: web tests pass (263), watch-agent tests pass (62), lint and build pass,
+and the database audit reports zero failed integrity checks.
 
 ## Performance Checks
 
@@ -150,7 +152,7 @@ See [Performance Notes](PERFORMANCE.md) for the latest shift-dashboard findings.
 - React dashboard rendering is not covered by automated tests.
 - Employee master data has a stored CSV import path, although Admin upload/active-status management is still missing.
 - Weekly shift roster import exists for Week 28_2026, but the generic upload/import workflow is not complete and static fallback data remains.
-- There is no Prisma migration baseline yet.
+- Browser rendering still needs an automated Playwright smoke suite.
 
 ## CSV/Data Verification
 

@@ -184,6 +184,6 @@ The ingest and reconciliation paths publish SSE events. UI pages subscribe throu
 | `src/lib/__tests__/qc2-rename.test.ts` | QC2 rename validation and target building |
 | `src/lib/__tests__/qc2-rename.integration.test.ts` | QC2 rename end-to-end: disk rename, delivery-field updates, reconcile safety, conflicts |
 
-Current total: 220 web tests and 57 watch-agent tests.
+Current total: 263 web tests and 62 watch-agent tests.
 
 The watch-agent queue, delivery, path filtering, move pairing, reconciliation scheduling, resilience, dead-letter behavior, and load behavior have dedicated unit tests. Browser rendering remains the primary automated-test gap.

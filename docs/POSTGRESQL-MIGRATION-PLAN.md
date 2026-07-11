@@ -108,7 +108,7 @@ All listed candidates were checked before migration. Results:
 | `ProcessedAgentEvent.orderId -> Order.id` | 0 | Yes |
 | `overtime_sessions.employeeId -> Employee.employeeId` | 0 | Yes |
 | `overtime_sessions.approvedById -> User.id` | 0 | Yes |
-| `overtime_sessions.scheduledShiftId -> Shift.id` | 1 | No |
+| `overtime_sessions.scheduledShiftId -> Shift.id` | 0 after normalization | Yes |
 | `overtime_activities.orderId -> Order.id` | 0 | Yes |
 | `overtime_activities.mainOrderId -> MainOrder.id` | 0 | Yes |
 | `overtime_activities.workflowItemId -> WorkflowItem.id` | 0 | Yes |
@@ -119,9 +119,9 @@ All listed candidates were checked before migration. Results:
 | `Qc2RenameLog.triggeredById -> User.id` | 0 | Yes |
 | `weekly_shift_assignments.employeeId -> Employee.employeeId` | 0 | Yes |
 
-Skipped orphan example:
+Resolved orphan example:
 
-- `overtime_sessions.scheduledShiftId = 'B'` stores a roster shift code, not `Shift.id`. Normalization is required before an FK can be added.
+- Legacy `scheduledShiftId = 'B'` was normalized to `evening` before the FK was added.
 
 ## Phase 2 Applied Changes
 
@@ -152,7 +152,7 @@ Not applied in Phase 2:
 
 - `User -> Employee` link: login users and floor employees are separate concepts today; no shared column exists.
 - Assignment tables using `employeeId` instead of folder/name strings: designer and QC assignment labels are folder names, not employee IDs.
-- `overtime_sessions.scheduledShiftId -> Shift.id`: mixed semantics (`shiftCode` vs `Shift.id`) require a normalization migration first.
+- `overtime_sessions.scheduledShiftId -> Shift.id`: completed by migration `20260711100000_overtime_shift_relation`.
 
 Before Phase 3, decide `onDelete` behavior for any new relations added to audit tables. Historical event tables should usually preserve records with `SetNull` where the column can be nullable; ownership tables can use `Cascade` only when deleting the parent should delete the dependent record.
 

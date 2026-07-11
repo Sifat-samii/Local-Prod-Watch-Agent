@@ -37,9 +37,9 @@ Applied migration:
 apps/web/prisma/migrations/20260710010000_phase_2_foreign_keys
 ```
 
-Deferred within Phase 2:
+Deferred within Phase 2 and completed on 2026-07-11:
 
-- `overtime_sessions.scheduledShiftId -> Shift.id` until shift code vs shift ID semantics are normalized.
+- `overtime_sessions.scheduledShiftId -> Shift.id` was normalized and enforced by migration `20260711100000_overtime_shift_relation`.
 - `User -> Employee` identity link.
 - Assignment tables keyed by employee ID instead of folder/name labels.
 
@@ -51,7 +51,7 @@ Remaining identity risks after Phase 2:
 
 ## Phase 2 Follow-Up: Test Cleanup And Shift Normalization
 
-Status: cleanup applied (2026-07-10); normalization planned only.
+Status: cleanup applied (2026-07-10); normalization applied (2026-07-11).
 
 Cleanup changes:
 
@@ -63,12 +63,11 @@ Cleanup changes:
 
 Test outcome: integration hang resolved; full web suite passed with **212/212 tests** after Phase 3. Runtime remains high against remote Supabase (~23 minutes for the full web suite).
 
-Scheduled shift normalization plan:
+Scheduled shift normalization was completed by `20260711100000_overtime_shift_relation`.
 
-- `overtime_sessions.scheduledShiftId` currently mixes roster shift codes (`A`, `B`, `C`) and `Shift.id` values (`morning`, `evening`, `night`).
-- One production orphan row uses `B` instead of `evening`.
-- Additive column + backfill + FK — see `docs/DATABASE-OPERATIONS.md` Scheduled Shift Normalization.
-- Do not apply inside Phase 3 unless explicitly approved as a separate migration.
+- Legacy roster codes were mapped to canonical `Shift.id` values, including `B` to `evening`.
+- Migration details are recorded in `docs/DATABASE-OPERATIONS.md` under Scheduled Shift Normalization.
+- Runtime writes now store canonical IDs and the indexed FK uses `ON DELETE SET NULL`.
 
 ## Phase 3: AuditEvent Model
 
@@ -124,13 +123,13 @@ Verified:
 - Prisma migration history is clean with 4 migrations applied.
 - Prisma diff is empty; no schema drift found.
 - Expected tables, Phase 1 indexes, Phase 1 unique constraints, Phase 2 FKs, and Phase 3 `AuditEvent` indexes/FKs exist.
-- Read-only integrity checks returned zero issues except the known `overtime_sessions.scheduledShiftId` normalization gap.
+- The 2026-07-11 read-only integrity audit returned zero failed checks after shift normalization.
 - Web runtime and watch-agent runtime both started and communicated through the web API to Supabase.
 - Final validation passed: generate, migrate status, migrate diff, typecheck, lint, build, and full web tests (212/212).
 
 Freeze backlog:
 
-- Normalize `overtime_sessions.scheduledShiftId`, then add its FK.
+- Keep `pnpm db:audit` in every migration verification window.
 - Remove or hard-restrict production access to `prisma db push`.
 - Rotate away from seeded/default credentials in production.
 - Expand `AuditEvent` coverage to watch-agent workflow transitions.

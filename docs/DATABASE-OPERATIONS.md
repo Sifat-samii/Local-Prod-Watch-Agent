@@ -244,13 +244,14 @@ pnpm exec -- dotenv -e .env.local -- vitest run \
 
 ## Scheduled Shift Normalization
 
-`overtime_sessions.scheduledShiftId` is not ready for a foreign key. The field currently stores mixed identifiers:
+`overtime_sessions.scheduledShiftId` now stores canonical `Shift.id` values and has an indexed
+foreign key to `Shift.id` with `ON DELETE SET NULL`.
 
-- Roster-backed overtime sessions store weekly roster shift codes such as `A`, `B`, or `C`.
-- Fallback shift-window sessions store `Shift.id` values such as `morning`, `evening`, or `night`.
-- Reports currently tolerate both forms while filtering overtime by shift.
+- Roster codes `A`, `B`, and `C` map to `morning`, `evening`, and `night`.
+- New roster-backed and fallback overtime sessions both store canonical `Shift.id` values.
+- Reports retain read compatibility with legacy codes during staged deployments.
 
-Recommended normalization plan (requires explicit approval before migration):
+Normalization implemented by migration `20260711100000_overtime_shift_relation`:
 
 | Shift.id | Shift.name | Roster code |
 |----------|------------|-------------|
@@ -258,16 +259,12 @@ Recommended normalization plan (requires explicit approval before migration):
 | `evening` | Evening | B |
 | `night` | Night | C |
 
-Steps:
+The migration backfilled `A` to `morning`, `B` to `evening`, and `C` to `night`, then
+added the relation. `resolveScheduledEndForEmployee` now writes canonical IDs. The admin
+report keeps compatibility with legacy codes during staged deployments.
 
-1. Add nullable `scheduledShiftCode` text column for roster code display/filter compatibility.
-2. Backfill `scheduledShiftCode` from existing `A`/`B`/`C` values; map known `Shift.id` rows to their code.
-3. Backfill `scheduledShiftId` to canonical `Shift.id` (`A`→`morning`, `B`→`evening`, `C`→`night`; leave valid IDs unchanged).
-4. Update `resolveScheduledEndForEmployee` in `overtime-tracking.ts` to always write `Shift.id` plus optional `scheduledShiftCode`.
-5. Run orphan checks; add FK `overtime_sessions.scheduledShiftId -> Shift.id` with `onDelete: SetNull`.
-6. Keep `admin-overtime.ts` filter compatibility until all readers use normalized IDs.
-
-Production data today: one row with `scheduledShiftId = 'B'`. Do not apply without approval.
+Legacy `A`/`B`/`C` values were normalized during migration, and runtime writes now use canonical IDs.
+Run `pnpm db:audit` after deployment to verify all foreign keys remain validated and indexed.
 
 ## Validation Checklist
 

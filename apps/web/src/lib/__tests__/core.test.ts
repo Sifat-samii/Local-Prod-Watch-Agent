@@ -1132,6 +1132,30 @@ describe("weekly-shift-roster-import", () => {
     expect(roster.find((e) => e.employeeId === "1003")?.shiftCode).toBe("C");
   });
 
+  it("parses exported roster CSVs with a leading blank column", () => {
+    const shiftedCsv =
+      ",Week 29_2026 (13 July 2026 to 19 July 2026),,,,,\n" +
+      ",Shift - A,,Shift - B,,Shift - C,\n" +
+      ",Name,ID No,Name,ID No,Name,ID No\n" +
+      ",Md. Imran Shikdar Niloy,1086,Sakil Khan,1003,Md. Mizanur Rahman Riyad,1032\n";
+
+    const meta = parseWeekMetaFromCsv(shiftedCsv);
+    const roster = parseRosterCsv(shiftedCsv);
+
+    expect(meta.weekLabel).toBe("29_2026");
+    expect(meta.weekDates).toEqual([
+      "2026-07-13",
+      "2026-07-14",
+      "2026-07-15",
+      "2026-07-16",
+      "2026-07-17",
+    ]);
+    expect(roster).toHaveLength(3);
+    expect(roster.find((e) => e.employeeId === "1086")?.shiftCode).toBe("A");
+    expect(roster.find((e) => e.employeeId === "1003")?.shiftCode).toBe("B");
+    expect(roster.find((e) => e.employeeId === "1032")?.shiftCode).toBe("C");
+  });
+
   it("maps wall-clock hour to shift code", () => {
     expect(shiftCodeFromHour(8)).toBe("A");
     expect(shiftCodeFromHour(16)).toBe("B");

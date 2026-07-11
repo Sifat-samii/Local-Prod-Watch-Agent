@@ -11,6 +11,11 @@ import { getCurrentShiftFromHour } from "./performance";
 import { publishEvent } from "./realtime";
 
 const LIVE_OVERTIME_REFRESH_MIN_INTERVAL_MS = 30_000;
+const SHIFT_ID_BY_CODE: Record<string, string> = {
+  A: "morning",
+  B: "evening",
+  C: "night",
+};
 let lastLiveOvertimeRefreshAt = 0;
 let liveOvertimeRefreshPromise: Promise<void> | null = null;
 
@@ -43,7 +48,7 @@ export async function resolveScheduledEndForEmployee(
       employeeId,
       employeeName,
       workDate: formatWorkDate(roster.shiftStartAt),
-      scheduledShiftId: roster.shiftCode,
+      scheduledShiftId: SHIFT_ID_BY_CODE[roster.shiftCode] ?? null,
       scheduledStartAt: roster.shiftStartAt,
       scheduledEndAt: roster.shiftEndAt,
     };

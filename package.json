@@ -11,6 +11,7 @@
     "db:generate": "pnpm --filter @production-tracker/web db:generate",
     "db:migrate:status": "pnpm --filter @production-tracker/web db:migrate:status",
     "db:migrate:deploy": "pnpm --filter @production-tracker/web db:migrate:deploy",
+    "db:audit": "pnpm --filter @production-tracker/web db:audit",
     "db:push": "pnpm --filter @production-tracker/web db:push",
     "db:import-shifts": "pnpm --filter @production-tracker/web db:import-shifts",
     "db:import-employees": "pnpm --filter @production-tracker/web db:import-employees",

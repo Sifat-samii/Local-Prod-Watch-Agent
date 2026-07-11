@@ -128,6 +128,7 @@ export interface AgentConfig {
   isWindows: boolean;
   syncMs: number;
   heartbeatMs: number;
+  requestTimeoutMs: number;
   logLevel: LogLevel;
   logPath: string | null;
   logMaxBytes: number;
@@ -187,6 +188,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     isWindows: process.platform === "win32",
     syncMs: parseIntEnv(env.SYNC_MS, 3_000),
     heartbeatMs: parseIntEnv(env.HEARTBEAT_MS, 15_000),
+    requestTimeoutMs: parseIntEnv(env.API_REQUEST_TIMEOUT_MS, 30_000),
     logLevel: parseLogLevel(env.LOG_LEVEL),
     logPath: env.LOG_PATH?.trim() || null,
     logMaxBytes: parseIntEnv(env.LOG_MAX_BYTES, 5 * 1024 * 1024),

@@ -19,6 +19,7 @@ export class Heartbeat {
   private readonly logger: Logger;
   private readonly startedAt = new Date().toISOString();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private running = false;
 
   constructor(deps: {
     config: AgentConfig;
@@ -39,23 +40,29 @@ export class Heartbeat {
   }
 
   async send(): Promise<void> {
-    const stats = this.queue.stats();
-    const result = await this.api.sendHeartbeat({
-      agentId: this.agentId,
-      hostname: this.config.hostname,
-      version: this.config.version,
-      profile: this.config.profile,
-      startedAt: this.startedAt,
-      watchedOrderCount: this.watchManager.activeOrderIds().length,
-      queueDepth: stats.pending,
-      deadLetterCount: stats.dead,
-      lastSuccessfulIngestAt: this.delivery.lastSuccessfulIngestAt,
-      lastError: null,
-    });
-    if (!result.ok) {
-      this.logger.warn("heartbeat_failed", { status: result.status, error: result.error });
-    } else if (stats.dead > 0) {
-      this.logger.warn("dead_letters_present", { deadLetterCount: stats.dead });
+    if (this.running) return;
+    this.running = true;
+    try {
+      const stats = this.queue.stats();
+      const result = await this.api.sendHeartbeat({
+        agentId: this.agentId,
+        hostname: this.config.hostname,
+        version: this.config.version,
+        profile: this.config.profile,
+        startedAt: this.startedAt,
+        watchedOrderCount: this.watchManager.activeOrderIds().length,
+        queueDepth: stats.pending,
+        deadLetterCount: stats.dead,
+        lastSuccessfulIngestAt: this.delivery.lastSuccessfulIngestAt,
+        lastError: null,
+      });
+      if (!result.ok) {
+        this.logger.warn("heartbeat_failed", { status: result.status, error: result.error });
+      } else if (stats.dead > 0) {
+        this.logger.warn("dead_letters_present", { deadLetterCount: stats.dead });
+      }
+    } finally {
+      this.running = false;
     }
   }
 

@@ -224,6 +224,9 @@ export function ClientsPage({ showAnalytics = false }: { showAnalytics?: boolean
   const [saving, setSaving] = useState(false);
   const hasLoadedListRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
+  const listRequestRef = useRef<AbortController | null>(null);
+  const detailRequestRef = useRef<AbortController | null>(null);
+  const analyticsRequestRef = useRef<AbortController | null>(null);
   selectedIdRef.current = selectedId;
 
   const computedAverage = useMemo(() => {
@@ -236,42 +239,93 @@ export function ClientsPage({ showAnalytics = false }: { showAnalytics?: boolean
   const loadList = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
     setError("");
-    const q = search ? `?search=${encodeURIComponent(search)}` : "";
-    const res = await fetch(`/api/clients${q}`);
-    const data = await res.json();
-    if (!res.ok) {
-      setError(data.error ?? "Failed to load clients");
-      setClients([]);
-      setSummary(null);
-    } else {
-      setClients(data.clients ?? []);
-      setSummary(data.summary ?? null);
+    listRequestRef.current?.abort();
+    const controller = new AbortController();
+    listRequestRef.current = controller;
+    try {
+      const q = search ? `?search=${encodeURIComponent(search)}` : "";
+      const res = await fetch(`/api/clients${q}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok) {
+        setError(data.error ?? "Failed to load clients");
+        setClients([]);
+        setSummary(null);
+      } else {
+        setClients(data.clients ?? []);
+        setSummary(data.summary ?? null);
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        setError("Failed to load clients");
+      }
+    } finally {
+      if (listRequestRef.current === controller) {
+        listRequestRef.current = null;
+        setLoading(false);
+      }
     }
-    if (!opts?.silent) setLoading(false);
   }, [search]);
 
   const loadDetail = useCallback(async (clientId: string, opts?: { silent?: boolean }) => {
     if (!opts?.silent) setDetailLoading(true);
-    const res = await fetch(`/api/clients/${clientId}`);
-    const data = await res.json();
-    if (res.ok) {
-      setDetail(data.client ?? null);
-      setDetailTab("overview");
-      setAnalytics(null);
-    } else {
-      setDetail(null);
-      setError(data.error ?? "Failed to load client details");
+    detailRequestRef.current?.abort();
+    const controller = new AbortController();
+    detailRequestRef.current = controller;
+    try {
+      const res = await fetch(`/api/clients/${clientId}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (controller.signal.aborted || selectedIdRef.current !== clientId) return;
+      if (res.ok) {
+        setDetail(data.client ?? null);
+        if (!opts?.silent) {
+          setDetailTab("overview");
+          setAnalytics(null);
+        }
+      } else {
+        setDetail(null);
+        setError(data.error ?? "Failed to load client details");
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        setError("Failed to load client details");
+      }
+    } finally {
+      if (detailRequestRef.current === controller) {
+        detailRequestRef.current = null;
+        setDetailLoading(false);
+      }
     }
-    if (!opts?.silent) setDetailLoading(false);
   }, []);
 
   const loadAnalytics = useCallback(async (clientId: string) => {
     setAnalyticsLoading(true);
-    const res = await fetch(`/api/admin/clients/${clientId}/analytics`);
-    const data = await res.json();
-    if (res.ok) setAnalytics(data.analytics ?? null);
-    else setAnalytics(null);
-    setAnalyticsLoading(false);
+    analyticsRequestRef.current?.abort();
+    const controller = new AbortController();
+    analyticsRequestRef.current = controller;
+    try {
+      const res = await fetch(`/api/admin/clients/${clientId}/analytics`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (controller.signal.aborted || selectedIdRef.current !== clientId) return;
+      if (res.ok) setAnalytics(data.analytics ?? null);
+      else setAnalytics(null);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) setAnalytics(null);
+    } finally {
+      if (analyticsRequestRef.current === controller) {
+        analyticsRequestRef.current = null;
+        setAnalyticsLoading(false);
+      }
+    }
   }, []);
 
   const silentRefresh = useCallback(() => {
@@ -290,8 +344,20 @@ export function ClientsPage({ showAnalytics = false }: { showAnalytics?: boolean
 
   useEffect(() => {
     if (selectedId) void loadDetail(selectedId);
-    else setDetail(null);
+    else {
+      detailRequestRef.current?.abort();
+      analyticsRequestRef.current?.abort();
+      setDetail(null);
+    }
   }, [selectedId, loadDetail]);
+
+  useEffect(() => {
+    return () => {
+      listRequestRef.current?.abort();
+      detailRequestRef.current?.abort();
+      analyticsRequestRef.current?.abort();
+    };
+  }, []);
 
   useRealtime(silentRefresh);
 

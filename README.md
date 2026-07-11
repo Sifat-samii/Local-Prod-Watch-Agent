@@ -45,6 +45,7 @@ Legacy redirect: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`.
 ```bash
 pnpm install
 pnpm db:migrate:deploy
+pnpm db:audit
 pnpm db:seed
 pnpm dev
 ```

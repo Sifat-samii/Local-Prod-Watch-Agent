@@ -1,5 +1,9 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { backfillMissingQcDurationSecondsForOrder } from "./workflow-transitions";
+import {
+  backfillMissingQcDurationSecondsForOrder,
+  backfillMissingQcDurationSecondsForOrders,
+} from "./workflow-transitions";
 import {
   buildCategoryTimeReport,
   buildMainOrderTimeReport,
@@ -49,7 +53,7 @@ function mapWorkflowItem(item: {
   return item;
 }
 
-async function resolveOrderTarget(order: {
+function resolveOrderTarget(order: {
   avgEditMinutes: number;
   productionMinutesPerImage: number | null;
   qcMinutesPerImage: number | null;
@@ -57,13 +61,27 @@ async function resolveOrderTarget(order: {
   return resolveOrderTargetTimes(order);
 }
 
+const timeReportOrderInclude = {
+  assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
+  assignedQcs: { select: { id: true } },
+  workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
+} satisfies Prisma.OrderInclude;
+
+type TimeReportOrder = Prisma.OrderGetPayload<{ include: typeof timeReportOrderInclude }>;
+
+type MainOrderReportHeader = {
+  id: string;
+  mainFolderName: string;
+  clientName: string | null;
+  readyToUploadAt: Date | null;
+};
+
 export async function getCategoryTimeReport(orderId: string): Promise<CategoryTimeReport | null> {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
       assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
       assignedQcs: { select: { id: true } },
-      workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
       mainOrder: {
         select: {
           id: true,
@@ -84,7 +102,7 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
   });
 
   const items = workflowItems.map(mapWorkflowItem);
-  const target = await resolveOrderTarget({
+  const target = resolveOrderTarget({
     avgEditMinutes: order.avgEditMinutes,
     productionMinutesPerImage: order.productionMinutesPerImage,
     qcMinutesPerImage: order.qcMinutesPerImage,
@@ -107,56 +125,26 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
   });
 }
 
-export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainOrderTimeReport | null> {
-  const mainOrder = await prisma.mainOrder.findUnique({
-    where: { id: mainOrderId },
-    include: {
-      categoryOrders: {
-        include: {
-          assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
-          assignedQcs: { select: { id: true } },
-          workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
-        },
-        orderBy: { orderCategoryName: "asc" },
-      },
-    },
-  });
-
-  if (!mainOrder) return null;
-
-  await Promise.all(
-    mainOrder.categoryOrders.map((order) => backfillMissingQcDurationSecondsForOrder(order.id))
-  );
-
-  // Reload workflow items after backfill so QC1 durations are not stale.
-  const refreshedOrders = await prisma.order.findMany({
-    where: { mainOrderId },
-    include: {
-      assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
-      assignedQcs: { select: { id: true } },
-      workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
-    },
-    orderBy: { orderCategoryName: "asc" },
-  });
-
-  const categories = await Promise.all(
-    refreshedOrders.map(async (order) => ({
-      orderId: order.id,
-      folderName: order.folderName,
-      imageCategory: order.imageCategory,
-      totalImageCount: order.totalImageCount,
+function buildMainOrderReport(
+  mainOrder: MainOrderReportHeader,
+  orders: TimeReportOrder[]
+): MainOrderTimeReport {
+  const categories = orders.map((order) => ({
+    orderId: order.id,
+    folderName: order.folderName,
+    imageCategory: order.imageCategory,
+    totalImageCount: order.totalImageCount,
+    avgEditMinutes: order.avgEditMinutes,
+    status: order.status,
+    assignedDesigners: order.assignedDesigners.map((designer) => designer.designerName),
+    assignedQcCount: order.assignedQcs.length,
+    target: resolveOrderTarget({
       avgEditMinutes: order.avgEditMinutes,
-      status: order.status,
-      assignedDesigners: order.assignedDesigners.map((designer) => designer.designerName),
-      assignedQcCount: order.assignedQcs.length,
-      target: await resolveOrderTarget({
-        avgEditMinutes: order.avgEditMinutes,
-        productionMinutesPerImage: order.productionMinutesPerImage,
-        qcMinutesPerImage: order.qcMinutesPerImage,
-      }),
-      items: order.workflowItems.map(mapWorkflowItem),
-    }))
-  );
+      productionMinutesPerImage: order.productionMinutesPerImage,
+      qcMinutesPerImage: order.qcMinutesPerImage,
+    }),
+    items: order.workflowItems.map(mapWorkflowItem),
+  }));
 
   const report = buildMainOrderTimeReport({
     mainOrderId: mainOrder.id,
@@ -176,6 +164,54 @@ export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainO
   }
 
   return report;
+}
+
+/** Batch loader used by client analytics to avoid one full report query per main order. */
+export async function getMainOrderTimeReports(
+  mainOrderIds: string[]
+): Promise<Map<string, MainOrderTimeReport>> {
+  const ids = [...new Set(mainOrderIds.filter(Boolean))];
+  if (ids.length === 0) return new Map();
+
+  const mainOrders = await prisma.mainOrder.findMany({
+    where: { id: { in: ids } },
+    select: {
+      id: true,
+      mainFolderName: true,
+      clientName: true,
+      readyToUploadAt: true,
+      categoryOrders: { select: { id: true } },
+    },
+  });
+
+  await backfillMissingQcDurationSecondsForOrders(
+    mainOrders.flatMap((mainOrder) => mainOrder.categoryOrders.map((order) => order.id))
+  );
+
+  const orders = await prisma.order.findMany({
+    where: { mainOrderId: { in: mainOrders.map((mainOrder) => mainOrder.id) } },
+    include: timeReportOrderInclude,
+    orderBy: [{ mainOrderId: "asc" }, { orderCategoryName: "asc" }],
+  });
+  const ordersByMainOrder = new Map<string, TimeReportOrder[]>();
+  for (const order of orders) {
+    if (!order.mainOrderId) continue;
+    const grouped = ordersByMainOrder.get(order.mainOrderId) ?? [];
+    grouped.push(order);
+    ordersByMainOrder.set(order.mainOrderId, grouped);
+  }
+
+  return new Map(
+    mainOrders.map((mainOrder) => [
+      mainOrder.id,
+      buildMainOrderReport(mainOrder, ordersByMainOrder.get(mainOrder.id) ?? []),
+    ])
+  );
+}
+
+export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainOrderTimeReport | null> {
+  const reports = await getMainOrderTimeReports([mainOrderId]);
+  return reports.get(mainOrderId) ?? null;
 }
 
 export type MainOrderTimeTrackingListItem = {

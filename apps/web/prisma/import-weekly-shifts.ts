@@ -12,9 +12,10 @@ function csvPath(): string {
 }
 
 async function main() {
+  const role = process.argv[3] === "next" ? "next" : "active";
   const csv = await fs.readFile(csvPath(), "utf8");
   const result = await importWeeklyShiftRoster(prisma, csv, {
-    role: "active",
+    role,
     sourceFileName: path.basename(csvPath()),
   });
 

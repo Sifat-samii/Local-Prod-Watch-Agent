@@ -69,6 +69,16 @@ describe("loadConfig", () => {
       } as NodeJS.ProcessEnv);
 
       expect(config.agentKey).toBe("from-process");
+      expect(config.requestTimeoutMs).toBe(30_000);
     });
+  });
+
+  it("accepts a custom API request timeout", () => {
+    const config = loadConfig({
+      ...process.env,
+      API_REQUEST_TIMEOUT_MS: "45000",
+    } as NodeJS.ProcessEnv);
+
+    expect(config.requestTimeoutMs).toBe(45_000);
   });
 });

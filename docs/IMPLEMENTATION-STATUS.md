@@ -1,6 +1,6 @@
 # Implementation Status
 
-Last updated: 2026-07-08.
+Last updated: 2026-07-11.
 
 ## Stack
 
@@ -67,7 +67,7 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Overtime payroll export | Missing | Phase 3 — approved sessions CSV only |
 | Weekly shift roster | Partial | Week 28_2026 imports into `WeeklyShiftAssignment`; static helper remains as fallback |
 | Realtime employee pace | Done | Shift Dashboard pace is derived from live workflow state updated by the watch agent; hourly bucket refresh is disabled |
-| Watch-agent tests | Missing | No dedicated test suite |
+| Watch-agent tests | Done | Queue, delivery, timeout, path filtering, pairing, reconciliation, resilience, DLQ, and load coverage |
 | UI rendering tests | Missing | No Playwright/React tests |
 | Main order backfill | Missing | Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered |
 
@@ -125,7 +125,7 @@ ready_to_upload
 - Employee assignment is DB-backed at runtime; the production employee CSV is stored under Prisma data and static seed data remains as fallback.
 - Weekly shift labels in the Orders selector prefer DB-backed `WeeklyShiftAssignment` rows and fall back to `weekly-shift-roster.ts`.
 - Client/category target time is backed by `Client` + `ClientCategoryTargetTime` with production minutes, QC minutes, and computed average (`targetMinutesPerImage`).
-- There is still no Prisma migration baseline; current schema changes have been applied with `db push`.
+- Prisma migration history is established and production schema changes use `prisma migrate deploy`.
 
 ## Refactor Review
 
@@ -150,4 +150,4 @@ pnpm lint
 pnpm build
 ```
 
-Current test count: 220 web tests plus 57 watch-agent tests across workflow, security, ingest/idempotency, queue/delivery, resilience, reconciliation, and QC2 suites.
+Current test count: 263 web tests plus 62 watch-agent tests across workflow, security, ingest/idempotency, queue/delivery, resilience, reconciliation, timeout handling, and QC2 suites.

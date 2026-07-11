@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
@@ -168,8 +168,12 @@ export function PerformanceReportPage({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
+    activeRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
     setRefreshing(true);
     setError(null);
     try {
@@ -184,12 +188,16 @@ export function PerformanceReportPage({
         if (workDate) params.set("workDate", workDate);
       }
       const query = params.toString();
-      const res = await fetch(`/api/performance/report${query ? `?${query}` : ""}`);
+      const res = await fetch(`/api/performance/report${query ? `?${query}` : ""}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error ?? "Failed to load performance report");
       }
       const data = await res.json();
+      if (controller.signal.aborted) return;
       setReport(data.report ?? null);
       setShifts(data.shifts ?? []);
       if (filterMode === "local") {
@@ -201,12 +209,18 @@ export function PerformanceReportPage({
         }
       }
     } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
       setError(e instanceof Error ? e.message : "Failed to load performance report");
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (activeRequestRef.current === controller) {
+        activeRequestRef.current = null;
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [filterMode, searchParams, selectedShiftId, workDate]);
+
+  useEffect(() => () => activeRequestRef.current?.abort(), []);
 
   useEffect(() => {
     void load();

@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import { normalizeTargetKey } from "./client-target-times";
-import { getMainOrderTimeReport } from "./time-tracking-report";
+import { getMainOrderTimeReports } from "./time-tracking-report";
 import { isQcCompletedItem } from "./order-progress";
 
 export type ClientGapRollupRow = {
@@ -233,23 +233,25 @@ export async function buildClientAnalytics(clientId: string): Promise<ClientAnal
     }
   }
 
-  const recentOrders = await Promise.all(
-    mainOrders.slice(0, 12).map(async (main) => {
-      const report = await getMainOrderTimeReport(main.id);
-      const issues = main.categoryOrders.reduce(
-        (sum, c) => sum + c.fileRevertLogs.length + c._count.correctionLogs,
-        0
-      );
-      return {
-        id: main.id,
-        folderName: main.mainFolderName,
-        status: main.status,
-        registeredAt: main.registeredAt.toISOString(),
-        avgGapMinutes: report?.summary.averageGapMinutes ?? null,
-        issueCount: issues,
-      };
-    })
+  const recentMainOrders = mainOrders.slice(0, 12);
+  const reportsByMainOrder = await getMainOrderTimeReports(
+    recentMainOrders.map((main) => main.id)
   );
+  const recentOrders = recentMainOrders.map((main) => {
+    const report = reportsByMainOrder.get(main.id);
+    const issues = main.categoryOrders.reduce(
+      (sum, c) => sum + c.fileRevertLogs.length + c._count.correctionLogs,
+      0
+    );
+    return {
+      id: main.id,
+      folderName: main.mainFolderName,
+      status: main.status,
+      registeredAt: main.registeredAt.toISOString(),
+      avgGapMinutes: report?.summary.averageGapMinutes ?? null,
+      issueCount: issues,
+    };
+  });
 
   for (const row of recentOrders) {
     if (row.avgGapMinutes != null) gaps.push(row.avgGapMinutes);

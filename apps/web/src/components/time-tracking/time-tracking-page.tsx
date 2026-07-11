@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, ClipboardCheck, Clock, FileStack, Layers, Search, Timer } from "lucide-react";
 import {
   Card,
@@ -604,29 +604,75 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
   const [report, setReport] = useState<MainOrderReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [reportLoading, setReportLoading] = useState(false);
+  const mainOrdersRequestRef = useRef<AbortController | null>(null);
+  const reportRequestRef = useRef<AbortController | null>(null);
 
   const loadMainOrders = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
-    const requests = [fetch("/api/analytics/time-tracking?list=mainOrders")];
-    if (showClientRollup) {
-      requests.push(fetch("/api/analytics/time-tracking?rollup=clients"));
+    mainOrdersRequestRef.current?.abort();
+    const controller = new AbortController();
+    mainOrdersRequestRef.current = controller;
+    try {
+      const requests = [
+        fetch("/api/analytics/time-tracking?list=mainOrders", {
+          cache: "no-store",
+          signal: controller.signal,
+        }),
+      ];
+      if (showClientRollup) {
+        requests.push(
+          fetch("/api/analytics/time-tracking?rollup=clients", {
+            cache: "no-store",
+            signal: controller.signal,
+          })
+        );
+      }
+      const [ordersRes, rollupRes] = await Promise.all(requests);
+      if (!ordersRes.ok) return;
+      const data = await ordersRes.json();
+      if (controller.signal.aborted) return;
+      setMainOrders(data.mainOrders ?? []);
+      if (rollupRes?.ok) {
+        const rollupData = await rollupRes.json();
+        if (!controller.signal.aborted) setClientRollup(rollupData.clients ?? []);
+      }
+    } catch {
+      /* Keep the last good list during transient background refresh failures. */
+    } finally {
+      if (mainOrdersRequestRef.current === controller) {
+        mainOrdersRequestRef.current = null;
+        setLoading(false);
+      }
     }
-    const [ordersRes, rollupRes] = await Promise.all(requests);
-    const data = await ordersRes.json();
-    setMainOrders(data.mainOrders ?? []);
-    if (rollupRes) {
-      const rollupData = await rollupRes.json();
-      setClientRollup(rollupData.clients ?? []);
-    }
-    if (!silent) setLoading(false);
   }, [showClientRollup]);
 
   const loadReport = useCallback(async (mainOrderId: string, silent = false) => {
     if (!silent) setReportLoading(true);
-    const res = await fetch(`/api/analytics/time-tracking?mainOrderId=${encodeURIComponent(mainOrderId)}`);
-    const data = await res.json();
-    if (res.ok) setReport(data.report ?? null);
-    if (!silent) setReportLoading(false);
+    reportRequestRef.current?.abort();
+    const controller = new AbortController();
+    reportRequestRef.current = controller;
+    try {
+      const res = await fetch(
+        `/api/analytics/time-tracking?mainOrderId=${encodeURIComponent(mainOrderId)}`,
+        { cache: "no-store", signal: controller.signal }
+      );
+      const data = await res.json();
+      if (res.ok && !controller.signal.aborted) setReport(data.report ?? null);
+    } catch {
+      /* Keep the last good report during transient background refresh failures. */
+    } finally {
+      if (reportRequestRef.current === controller) {
+        reportRequestRef.current = null;
+        setReportLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      mainOrdersRequestRef.current?.abort();
+      reportRequestRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -922,7 +968,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                   value={
                     displaySummary.averageQcMinutes != null
                       ? formatMinutes(displaySummary.averageQcMinutes)
-                      : "â€”"
+                      : "-"
                   }
                   accent={
                     (displaySummary.averageQcGapMinutes ?? 0) > 0.01
