@@ -46,26 +46,64 @@ export async function backfillMissingQcDurationSecondsForOrder(orderId: string):
     where: {
       orderId,
       qcDurationSeconds: null,
-      completedAt: { not: null },
       OR: [{ qcInProgressAt: { not: null } }, { inQcAt: { not: null } }],
+      AND: [
+        {
+          OR: [
+            { completedAt: { not: null } },
+            { finalQcAt: { not: null } },
+            { finalQcCompletedAt: { not: null } },
+          ],
+        },
+      ],
     },
     select: {
       id: true,
       qcInProgressAt: true,
       inQcAt: true,
       completedAt: true,
+      finalQcAt: true,
+      finalQcCompletedAt: true,
     },
   });
 
   let updated = 0;
+  const completedEvents =
+    items.length === 0
+      ? []
+      : await prisma.fileEvent.findMany({
+          where: {
+            orderId,
+            eventType: "completed",
+            workflowItemId: { in: items.map((item) => item.id) },
+          },
+          select: {
+            workflowItemId: true,
+            occurredAt: true,
+          },
+          orderBy: { occurredAt: "asc" },
+        });
+  const completedEventByItemId = new Map<string, Date>();
+  for (const event of completedEvents) {
+    if (event.workflowItemId && !completedEventByItemId.has(event.workflowItemId)) {
+      completedEventByItemId.set(event.workflowItemId, event.occurredAt);
+    }
+  }
+
   for (const item of items) {
     const startedAt = item.qcInProgressAt ?? item.inQcAt;
-    const qcDurationSeconds = computeQcDurationSeconds(startedAt, item.completedAt);
+    const completedAt =
+      item.completedAt ??
+      completedEventByItemId.get(item.id) ??
+      item.finalQcAt ??
+      item.finalQcCompletedAt;
+    const qcDurationSeconds = computeQcDurationSeconds(startedAt, completedAt);
     if (qcDurationSeconds == null) continue;
     await prisma.workflowItem.update({
       where: { id: item.id },
       data: {
         qcDurationSeconds,
+        completedAt,
         // Persist the start stamp when only inQcAt existed.
         ...(item.qcInProgressAt == null && item.inQcAt
           ? { qcInProgressAt: item.inQcAt }

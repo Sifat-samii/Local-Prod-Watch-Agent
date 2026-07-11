@@ -526,6 +526,45 @@ describe("time tracking batches and variance", () => {
     expect(resolveEffectiveQc1DurationSeconds(item)).toBe(10 * 60);
   });
 
+  it("derives QC1 for legacy final-QC rows when completedAt was not persisted", () => {
+    const qcStarted = new Date("2026-01-01T23:40:00.000Z");
+    const finalQcAt = new Date("2026-01-02T00:05:00.000Z");
+    const item = {
+      id: "img-final-qc",
+      baseName: "test_image_final_qc",
+      rawFileName: "test_image_final_qc.tif",
+      designerName: "test_designer_ID",
+      qcName: "test_qc_ID",
+      editDurationSeconds: 10 * 60,
+      qcDurationSeconds: null,
+      qcInProgressAt: qcStarted,
+      inQcAt: null,
+      needQcAt: new Date("2026-01-01T23:20:00.000Z"),
+      completedAt: null,
+      finalQcAt,
+      finalQcCompletedAt: new Date("2026-01-02T00:10:00.000Z"),
+      durationInferred: false,
+      status: "final_qc_completed",
+      hasFinalQc: true,
+    };
+
+    expect(resolveEffectiveQc1DurationSeconds(item)).toBe(25 * 60);
+
+    const report = buildCategoryTimeReport({
+      orderId: "order-1",
+      folderName: "Order A - Retouch",
+      imageCategory: "Retouch",
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt: null,
+      items: [item],
+    });
+
+    expect(report.files[0]?.allocatedQc1Minutes).toBe(25);
+    expect(report.summary.averageQc1Minutes).toBe(25);
+    expect(report.qc1Batches).toHaveLength(1);
+  });
+
   it("shows live QC1 timing for files currently in QC", () => {
     const qcStarted = new Date("2026-01-01T23:48:00.000Z");
     const now = new Date("2026-01-02T00:00:00.000Z");

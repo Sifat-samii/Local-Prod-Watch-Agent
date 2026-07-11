@@ -130,7 +130,14 @@ export function resolveQc1StartAt(
 export function resolveEffectiveQc1DurationSeconds(
   item: Pick<
     TimeTrackingItemInput,
-    "qcDurationSeconds" | "qcInProgressAt" | "inQcAt" | "completedAt" | "status"
+    | "qcDurationSeconds"
+    | "qcInProgressAt"
+    | "inQcAt"
+    | "completedAt"
+    | "finalQcAt"
+    | "finalQcCompletedAt"
+    | "hasFinalQc"
+    | "status"
   >,
   now: Date | null = null
 ): number | null {
@@ -138,9 +145,23 @@ export function resolveEffectiveQc1DurationSeconds(
     return item.qcDurationSeconds;
   }
   const startedAt = resolveQc1StartAt(item);
-  const endedAt = item.completedAt ?? (item.status === "qc_in_progress" ? now : null);
+  const endedAt = resolveQc1EndAt(item, now);
   if (!startedAt || !endedAt) return null;
   return Math.max(0, Math.floor((endedAt.getTime() - startedAt.getTime()) / 1000));
+}
+
+/** QC1 end timestamp: first-QC completion, with legacy final-QC fallbacks. */
+export function resolveQc1EndAt(
+  item: Pick<
+    TimeTrackingItemInput,
+    "completedAt" | "finalQcAt" | "finalQcCompletedAt" | "hasFinalQc" | "status"
+  >,
+  now: Date | null = null
+): Date | null {
+  if (item.completedAt) return item.completedAt;
+  if (item.status === "qc_in_progress") return now;
+  if (isFinalQcItem(item)) return item.finalQcAt ?? item.finalQcCompletedAt ?? null;
+  return null;
 }
 
 /**
@@ -410,13 +431,13 @@ export function buildCategoryTimeReport(input: {
 
   const qc1Batches = computeBatchAverageMinutes(
     input.items,
-    (item) => qc1BatchKey(item.qcName, item.completedAt),
+    (item) => qc1BatchKey(item.qcName, resolveQc1EndAt(item, reportNow)),
     resolveEffectiveQc1DurationSeconds
   );
 
   const files: FileTimeBreakdown[] = input.items.map((item) => {
     const prodKey = productionBatchKey(item.designerName, item.needQcAt);
-    const qcKey = qc1BatchKey(item.qcName, item.completedAt);
+    const qcKey = qc1BatchKey(item.qcName, resolveQc1EndAt(item, reportNow));
     const prodBatch = prodKey ? productionBatches.get(prodKey) : undefined;
     const qcBatch = qcKey ? qc1Batches.get(qcKey) : undefined;
     const effectiveQc1DurationSeconds = resolveEffectiveQc1DurationSeconds(item, reportNow);
