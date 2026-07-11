@@ -893,8 +893,9 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
 const RECONCILE_CONCURRENCY = 3;
 
-export async function reconcileAllOrdersFromDisk(): Promise<number> {
-  const orders = await prisma.order.findMany({ select: { id: true, folderPath: true } });
+async function reconcileOrderRowsFromDisk(
+  orders: Array<{ id: string; folderPath: string }>
+): Promise<number> {
   if (orders.length === 0) return 0;
 
   let synced = 0;
@@ -906,4 +907,21 @@ export async function reconcileAllOrdersFromDisk(): Promise<number> {
     synced += results.filter(Boolean).length;
   }
   return synced;
+}
+
+export async function reconcileOrdersFromDisk(orderIds: string[]): Promise<number> {
+  const uniqueOrderIds = [...new Set(orderIds.filter(Boolean))];
+  if (uniqueOrderIds.length === 0) return 0;
+
+  const orders = await prisma.order.findMany({
+    where: { id: { in: uniqueOrderIds } },
+    select: { id: true, folderPath: true },
+  });
+
+  return reconcileOrderRowsFromDisk(orders);
+}
+
+export async function reconcileAllOrdersFromDisk(): Promise<number> {
+  const orders = await prisma.order.findMany({ select: { id: true, folderPath: true } });
+  return reconcileOrderRowsFromDisk(orders);
 }

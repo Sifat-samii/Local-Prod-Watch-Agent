@@ -88,7 +88,7 @@ export function weekdaysBetween(start: Date, end: Date): string[] {
 
   while (cur <= endDay) {
     const dow = cur.getDay();
-    if (dow >= 1 && dow <= 5) {
+    if (dow >= 1 && dow <= 6) {
       dates.push(formatIsoDate(cur));
     }
     cur.setDate(cur.getDate() + 1);

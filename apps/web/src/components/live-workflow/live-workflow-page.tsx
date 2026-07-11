@@ -250,6 +250,7 @@ const DEFAULT_FILTERS: WorkflowFilters = {
 };
 
 const DEFAULT_VISIBLE_COLS = new Set<OptionalCol>(["age", "path"]);
+const LIVE_WORKFLOW_AUTO_SYNC_INTERVAL_MS = 3_000;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -445,6 +446,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadWarning, setLoadWarning] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const diskSyncInFlightRef = useRef(false);
 
   const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>(DEFAULT_FILTERS);
   const [visibleCols, setVisibleCols] = useState<Set<OptionalCol>>(DEFAULT_VISIBLE_COLS);
@@ -520,20 +522,18 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   const reloadFromDisk = useCallback(
     async (orderIds?: string[]) => {
+      if (diskSyncInFlightRef.current) return;
+      diskSyncInFlightRef.current = true;
       setRefreshing(true);
       try {
         if (orderIds && orderIds.length > 0) {
-          const results = await Promise.all(
-            orderIds.map((orderId) =>
-              clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ orderId }),
-              })
-            )
-          );
-          const failed = results.find((r) => !r.ok);
-          if (failed && !failed.ok) setLoadWarning(failed.error);
+          const uniqueOrderIds = [...new Set(orderIds)];
+          const result = await clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ orderIds: uniqueOrderIds }),
+          });
+          if (!result.ok) setLoadWarning(result.error);
           else setLoadWarning("");
         } else {
           const result = await clientFetchJson<{ synced?: number }>("/api/orders/reconcile", {
@@ -546,6 +546,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
         }
         await fetchAllOrders();
       } finally {
+        diskSyncInFlightRef.current = false;
         setRefreshing(false);
       }
     },
@@ -637,6 +638,18 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   // Computed values
   const allCategories = useMemo(() => flattenCategories(mainOrders), [mainOrders]);
+  const runningOrderIds = useMemo(
+    () => allCategories.map((category) => category.id),
+    [allCategories]
+  );
+
+  useEffect(() => {
+    if (readOnly || loading || runningOrderIds.length === 0) return;
+    const id = window.setInterval(() => {
+      void reloadFromDisk(runningOrderIds);
+    }, LIVE_WORKFLOW_AUTO_SYNC_INTERVAL_MS);
+    return () => window.clearInterval(id);
+  }, [loading, readOnly, reloadFromDisk, runningOrderIds]);
 
   const filterOptions = useMemo(() => {
     const statuses = new Set<string>();

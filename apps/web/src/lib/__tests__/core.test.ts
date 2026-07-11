@@ -1124,6 +1124,20 @@ describe("weekly-shift-roster-import", () => {
     ]);
   });
 
+  it("includes Saturday when the roster week range extends to a sixth day", () => {
+    const extendedHeader = "Week 28_2026 (06 July 2026 to 11 July 2026),,,,,\n";
+    const meta = parseWeekMetaFromCsv(extendedHeader + sampleRows);
+
+    expect(meta.weekDates).toEqual([
+      "2026-07-06",
+      "2026-07-07",
+      "2026-07-08",
+      "2026-07-09",
+      "2026-07-10",
+      "2026-07-11",
+    ]);
+  });
+
   it("parses employees from shift columns", () => {
     const roster = parseRosterCsv(sampleHeader + sampleRows);
     expect(roster).toHaveLength(3);
@@ -1149,6 +1163,7 @@ describe("weekly-shift-roster-import", () => {
       "2026-07-15",
       "2026-07-16",
       "2026-07-17",
+      "2026-07-18",
     ]);
     expect(roster).toHaveLength(3);
     expect(roster.find((e) => e.employeeId === "1086")?.shiftCode).toBe("A");
