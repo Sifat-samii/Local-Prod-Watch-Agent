@@ -33,3 +33,36 @@ export async function markLatestRevertReclaimed(
   });
   return true;
 }
+
+export async function hasOpenRevertLog(workflowItemId: string): Promise<boolean> {
+  const log = await prisma.fileRevertLog.findFirst({
+    where: { workflowItemId, reclaimedAt: null },
+    select: { id: true },
+  });
+  return !!log;
+}
+
+export async function markOpenRevertsReclaimed(
+  workflowItemId: string,
+  reclaimedBy: string,
+  reclaimedAt: Date
+): Promise<boolean> {
+  const logs = await prisma.fileRevertLog.findMany({
+    where: { workflowItemId, reclaimedAt: null },
+    select: { id: true, occurredAt: true },
+    orderBy: { occurredAt: "desc" },
+  });
+  if (logs.length === 0) return false;
+
+  for (const log of logs) {
+    await prisma.fileRevertLog.update({
+      where: { id: log.id },
+      data: {
+        reclaimedBy,
+        reclaimedAt,
+        revertDurationSeconds: Math.max(0, Math.floor((reclaimedAt.getTime() - log.occurredAt.getTime()) / 1000)),
+      },
+    });
+  }
+  return true;
+}

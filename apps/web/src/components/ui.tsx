@@ -247,7 +247,6 @@ const STATUS_STYLES: Record<string, string> = {
   reconciliation: "bg-gray-50 text-gray-600 border-gray-200/80",
   returned_to_root: "bg-orange-50/80 text-orange-700 border-orange-200/60",
   file_added_to_root: "bg-teal-50/80 text-teal-700 border-teal-200/60",
-  newly_added: "bg-blue-50/80 text-blue-700 border-blue-200/60",
   duplicate_file_name: "bg-orange-50/80 text-orange-800 border-orange-200/60",
   correction: "bg-red-50/80 text-red-700 border-red-200/60",
   qc_revert: "bg-amber-50/80 text-amber-800 border-amber-200/60",

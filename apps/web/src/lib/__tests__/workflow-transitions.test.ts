@@ -19,6 +19,7 @@ describe("workflow-transitions patch builders", () => {
     expect(patch.status).toBe("in_progress");
     expect(patch.designerName).toBe("CH_Alice_1");
     expect(patch.claimedAt).toBeNull();
+    expect(patch.isReverted).toBe(false);
     expect(patch.hasWrongFolderStatus).toBe(false);
     expect(patch.rawFileName).toBe("photo.tif");
   });

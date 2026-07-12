@@ -38,7 +38,6 @@ type StatusCounts = Record<string, number>;
 
 interface IssueSummary {
   wrongFolder: number;
-  newlyAdded: number;
   qcRevert: number;
   correction: number;
   correctionLogs: number;
@@ -904,7 +903,6 @@ function CategoryDetailPanel({
           <div className="flex flex-wrap gap-2 text-muted-foreground">
             {detail.issues.wrongFolder > 0 && <span>Wrong folder: {detail.issues.wrongFolder}</span>}
             {detail.issues.qcRevert > 0 && <span>QC revert: {detail.issues.qcRevert}</span>}
-            {detail.issues.newlyAdded > 0 && <span>New files: {detail.issues.newlyAdded}</span>}
             {detail.issues.unreclaimedReverts > 0 && (
               <span>Unreclaimed reverts: {detail.issues.unreclaimedReverts}</span>
             )}

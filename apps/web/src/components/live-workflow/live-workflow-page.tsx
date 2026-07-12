@@ -1280,7 +1280,6 @@ function LiveOrderWorkflow({
   }, {});
 
   const revertedCount = displayItems.filter(isRevertedNotStarted).length;
-  const newlyAddedCount = displayItems.filter((i) => itemHasFlag(i, "newly_added")).length;
   const qcRevertCount = displayItems.filter((i) => itemHasFlag(i, "qc_revert")).length;
   const wrongFolderCount = displayItems.filter((i) => hasEffectiveWrongFolderStatus(i)).length;
 
@@ -1407,12 +1406,6 @@ function LiveOrderWorkflow({
             <span className="lw-stat-chip">
               <StatusBadge status="reverted" />
               <span>×{revertedCount}</span>
-            </span>
-          )}
-          {newlyAddedCount > 0 && (
-            <span className="lw-stat-chip">
-              <StatusBadge status="newly_added" />
-              <span>×{newlyAddedCount}</span>
             </span>
           )}
           {qcRevertCount > 0 && (
@@ -1578,9 +1571,6 @@ function LiveOrderWorkflow({
                             <Eye className="h-3.5 w-3.5" />
                           </button>
                           <span className="max-w-[180px] truncate">{displayFileName}</span>
-                          {itemHasFlag(item, "newly_added") && (
-                            <StatusBadge status="newly_added" />
-                          )}
                           {itemHasFlag(item, "duplicate_file_name") && (
                             <span
                               title={itemFlag(item, "duplicate_file_name")?.details}

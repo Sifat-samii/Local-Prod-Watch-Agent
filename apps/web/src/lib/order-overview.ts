@@ -6,7 +6,6 @@ import { hasEffectiveWrongFolderStatus } from "./wrong-folder-recovery";
 
 export type IssueSummary = {
   wrongFolder: number;
-  newlyAdded: number;
   qcRevert: number;
   correction: number;
   correctionLogs: number;
@@ -54,7 +53,6 @@ export function computeIssueSummary(
   correctionLogCount = 0
 ): IssueSummary {
   let wrongFolder = 0;
-  let newlyAdded = 0;
   let qcRevert = 0;
   let correction = 0;
 
@@ -67,8 +65,7 @@ export function computeIssueSummary(
       wrongFolder++;
     }
     for (const flag of item.fileFlags ?? []) {
-      if (flag.flagType === "newly_added") newlyAdded++;
-      else if (flag.flagType === "qc_revert") qcRevert++;
+      if (flag.flagType === "qc_revert") qcRevert++;
       else if (flag.flagType === "correction") correction++;
     }
   }
@@ -76,7 +73,6 @@ export function computeIssueSummary(
   const unreclaimedReverts = revertLogs.filter((log) => !log.reclaimedAt).length;
   const total =
     wrongFolder +
-    newlyAdded +
     qcRevert +
     correction +
     unreclaimedReverts +
@@ -84,7 +80,6 @@ export function computeIssueSummary(
 
   return {
     wrongFolder,
-    newlyAdded,
     qcRevert,
     correction,
     correctionLogs: correctionLogCount,

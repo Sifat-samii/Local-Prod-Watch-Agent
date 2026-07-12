@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { isImageFile } from "@/lib/folder-utils";
+import { validateTrackedDrive } from "@/lib/drive-policy";
 import {
   imagePreviewContentType,
   isPathAllowedForWorkflowPreview,
@@ -70,6 +71,10 @@ export async function GET(
 
     if (!fullPath) {
       return NextResponse.json({ error: "File path not found" }, { status: 404 });
+    }
+    const driveCheck = validateTrackedDrive(fullPath, "File path");
+    if (!driveCheck.ok) {
+      return NextResponse.json({ error: driveCheck.error }, { status: 403 });
     }
 
     if (

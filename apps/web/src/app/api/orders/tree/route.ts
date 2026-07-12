@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 import { requireSession } from "@/lib/auth";
+import { validateTrackedDrive } from "@/lib/drive-policy";
 
 type TreeEntry = {
   name: string;
@@ -57,6 +58,10 @@ export async function POST(req: NextRequest) {
     const { folderPath } = await req.json();
     if (!folderPath) {
       return NextResponse.json({ error: "folderPath required" }, { status: 400 });
+    }
+    const driveCheck = validateTrackedDrive(folderPath, "Folder path");
+    if (!driveCheck.ok) {
+      return NextResponse.json({ error: driveCheck.error }, { status: 400 });
     }
 
     try {

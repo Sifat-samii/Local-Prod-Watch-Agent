@@ -428,7 +428,7 @@ export default function OrdersPage() {
                     className="min-w-0 flex-1 font-mono"
                     value={mainFolderPath}
                     onChange={(e) => handleMainPathChange(e.target.value)}
-                    placeholder="E:\Production\FN_Summer_2026"
+                    placeholder="Z:\_Share Work\2026\July\Client\Order"
                   />
                   <CopyPathButton value={mainFolderPath} />
                 </div>
@@ -450,7 +450,7 @@ export default function OrdersPage() {
                   className="min-w-0 flex-1 font-mono"
                   value={finalDonePath}
                   onChange={(e) => setFinalDonePath(e.target.value)}
-                  placeholder="E:\Production\_Final Done"
+                  placeholder="Z:\_Share Work\_Final Done"
                 />
                 <CopyPathButton value={finalDonePath} />
               </div>

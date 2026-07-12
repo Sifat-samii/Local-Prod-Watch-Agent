@@ -37,7 +37,12 @@ type StatusRecalculationOptions = {
   deferStatusRecalculation?: boolean;
 };
 import { recordFileRevert } from "./revert-log";
-import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
+import {
+  clearWorkflowItemFlag,
+  hasOpenRevertLog,
+  markLatestRevertReclaimed,
+  markOpenRevertsReclaimed,
+} from "./workflow-audit";
 import {
   findWorkflowItemForFile,
   findQcItemForCorrectionPaste,
@@ -48,7 +53,6 @@ import {
   normalizeInventoryPath,
   resolveInventoryPathFromFileLocation,
   resolveItemInventoryPathFromLocatedFile,
-  countItemsByBaseName,
 } from "./workflow-item-match";
 import {
   formatWrongFolderDetails,
@@ -308,7 +312,7 @@ async function markWrongFolderStatus(
   attemptedFolder: string
 ) {
   if (!item) return;
-  if (!isWrongFolderTrackingActive(item)) {
+  if (!isWrongFolderTrackingActive()) {
     await clearWrongFolderStatus(item.id);
     return;
   }
@@ -690,7 +694,8 @@ async function promoteItemToDesignerInProgress(
   if (item.status !== "in_progress") {
     await logEvent(orderId, shiftId, "in_progress", filePath, fileName, item.id);
   }
-  await markLatestRevertReclaimed(item.id, "designer", designerLabel, occurredAt);
+  await markOpenRevertsReclaimed(item.id, designerLabel, occurredAt);
+  await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
   if (!options.deferStatusRecalculation) {
     await recalculateOrderStatus(orderId);
   }
@@ -781,50 +786,9 @@ export async function processFileAtOrderRoot(
     return;
   }
 
-  await prisma.workflowItem.create({
-    data: {
-      orderId,
-      baseName,
-      inventoryRelativePath,
-      rawFileName: fileName,
-      rawRelativePath: rel,
-      extension,
-      imageCategory,
-      targetEditMinutes,
-      status: "not_started",
-    },
-  });
-
-  const added = await prisma.workflowItem.findUnique({
-    where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath } },
-  });
-  if (added) {
-    const duplicateCount = await countItemsByBaseName(orderId, baseName);
-    if (duplicateCount > 1) {
-      await createPersistentFlag(
-        orderId,
-        "duplicate_file_name",
-        `Identical file name existing: "${fileName}" also appears in another inventory folder (${inventoryRelativePath})`,
-        added.id,
-        fileName
-      );
-    }
-    await createPersistentFlag(
-      orderId,
-      "newly_added",
-      `File "${fileName}" was added to inventory after registration (${inventoryRelativePath})`,
-      added.id,
-      fileName
-    );
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { totalImageCount: { increment: 1 } },
-    });
-  }
-
-  await logEvent(orderId, shiftId, "file_added_to_root", filePath, fileName, undefined, undefined, undefined, {
+  await logEvent(orderId, shiftId, "unregistered_inventory_file_ignored", filePath, fileName, undefined, undefined, undefined, {
     baseName,
-    newlyAdded: true,
+    inventoryRelativePath,
   });
 }
 
@@ -834,8 +798,9 @@ export async function processFileDeleted(
   filePath: string,
   fileName: string,
   occurredAt: Date,
-  options: StatusRecalculationOptions = {}
+  _options: StatusRecalculationOptions = {}
 ) {
+  void _options;
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rootSub = getRootSubfolder(orderPath, filePath);
   const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
@@ -876,19 +841,7 @@ export async function processFileDeleted(
     await prisma.fileInstance.deleteMany({
       where: { workflowItemId: item.id, folderType: "qc_done" },
     });
-    await prisma.workflowItem.update({
-      where: { id: item.id },
-      data: {
-        status: "qc_in_progress",
-        completedAt: null,
-        completedFileName: null,
-        qcDurationSeconds: null,
-      },
-    });
-    if (!options.deferStatusRecalculation) {
-      await recalculateOrderStatus(orderId);
-    }
-    await logEvent(orderId, shiftId, "reverted_from_qc_done", filePath, fileName, item.id, filePath);
+    await logEvent(orderId, shiftId, "file_deleted", filePath, fileName, item.id, filePath);
   }
 }
 
@@ -1099,6 +1052,22 @@ export async function processFileInDesignerFolder(
       }
       return;
     }
+    if (await hasOpenRevertLog(item.id)) {
+      await discoverDesigner(orderId, designerLabel);
+      await checkAssignment(orderId, designerLabel);
+      await promoteItemToDesignerInProgress(
+        orderId,
+        shiftId,
+        item,
+        designerLabel,
+        filePath,
+        fileName,
+        rel,
+        occurredAt,
+        options
+      );
+      return;
+    }
     await markWrongFolderStatus(
       orderId,
       shiftId,
@@ -1111,6 +1080,22 @@ export async function processFileInDesignerFolder(
   }
 
   if (item.status !== "not_started" && item.status !== "claimed") {
+    if (await hasOpenRevertLog(item.id)) {
+      await discoverDesigner(orderId, designerLabel);
+      await checkAssignment(orderId, designerLabel);
+      await promoteItemToDesignerInProgress(
+        orderId,
+        shiftId,
+        item,
+        designerLabel,
+        filePath,
+        fileName,
+        rel,
+        occurredAt,
+        options
+      );
+      return;
+    }
     await markWrongFolderStatus(
       orderId,
       shiftId,
@@ -1527,14 +1512,14 @@ export async function processReadyToDeliverPaste(
     fromPath: options?.fromPath,
   });
 
-  if (!match || !match.item.designerName) {
+  if (!match) {
     const existing = await findWorkflowItemForFile(orderId, fileName, {
       orderPath,
       filePath,
       fromPath: options?.fromPath,
     });
     if (existing) {
-      if (!isWrongFolderTrackingActive(existing)) {
+      if (!isWrongFolderTrackingActive()) {
         if (existing.hasWrongFolderStatus) {
           await clearWrongFolderStatus(existing.id);
         }
@@ -1553,7 +1538,7 @@ export async function processReadyToDeliverPaste(
     await createFlag(
       orderId,
       "critical_error",
-      `_QC_Done file "${fileName}" could not be matched to QC folder file with tags`,
+      `_QC_Done file "${fileName}" could not be matched to a QC In Progress file`,
       undefined,
       fileName
     );

@@ -84,7 +84,6 @@ export type AlertCounts = {
   needCorrection: number;
   qcRevert: number;
   unreclaimedRevert: number;
-  newlyAdded: number;
   total: number;
 };
 
@@ -92,7 +91,6 @@ export function computeAlerts(category: CategoryAlertInput): AlertCounts {
   let wrongFolder = 0;
   let needCorrection = 0;
   let qcRevert = 0;
-  let newlyAdded = 0;
 
   for (const item of category.workflowItems) {
     if (hasEffectiveWrongFolderStatus(item)) wrongFolder++;
@@ -100,14 +98,13 @@ export function computeAlerts(category: CategoryAlertInput): AlertCounts {
     if (item.status === "need_correction" || hasCorrectionFlag) needCorrection++;
     for (const flag of item.fileFlags ?? []) {
       if (flag.flagType === "qc_revert") qcRevert++;
-      if (flag.flagType === "newly_added") newlyAdded++;
     }
   }
 
   const unreclaimedRevert = category.fileRevertLogs.filter((l) => !l.reclaimedAt).length;
-  const total = wrongFolder + needCorrection + qcRevert + unreclaimedRevert + newlyAdded;
+  const total = wrongFolder + needCorrection + qcRevert + unreclaimedRevert;
 
-  return { wrongFolder, needCorrection, qcRevert, unreclaimedRevert, newlyAdded, total };
+  return { wrongFolder, needCorrection, qcRevert, unreclaimedRevert, total };
 }
 
 export function computeAttentionScore(alerts: AlertCounts): number {
@@ -115,8 +112,7 @@ export function computeAttentionScore(alerts: AlertCounts): number {
     alerts.wrongFolder * 5 +
     alerts.needCorrection * 4 +
     alerts.qcRevert * 3 +
-    alerts.unreclaimedRevert * 3 +
-    alerts.newlyAdded * 1
+    alerts.unreclaimedRevert * 3
   );
 }
 
@@ -132,7 +128,6 @@ export function computeGlobalAlerts(
     needCorrection: 0,
     qcRevert: 0,
     unreclaimedRevert: 0,
-    newlyAdded: 0,
     total: 0,
   };
   for (const mo of mainOrders) {
@@ -142,7 +137,6 @@ export function computeGlobalAlerts(
       totals.needCorrection += a.needCorrection;
       totals.qcRevert += a.qcRevert;
       totals.unreclaimedRevert += a.unreclaimedRevert;
-      totals.newlyAdded += a.newlyAdded;
       totals.total += a.total;
     }
   }

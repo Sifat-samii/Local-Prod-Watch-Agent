@@ -28,6 +28,7 @@ import {
 import { resolveEmployeeAssignment, type AssignmentRole, type EmployeeRecord } from "@/lib/employee-directory";
 import { findOrCreateMainOrder, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 import { CLOSED_ORDER_STATUSES } from "@/lib/order-status";
+import { validateTrackedDrive } from "@/lib/drive-policy";
 import {
   fetchAllLiveMainOrders,
   fetchLiveCategoryOrderRefresh,
@@ -323,6 +324,23 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    const trackedDriveCheck = validateTrackedDrive(trackedFolderPath, "Order category path");
+    if (!trackedDriveCheck.ok) {
+      return NextResponse.json({ error: trackedDriveCheck.error }, { status: 400 });
+    }
+    if (mainFolderPath) {
+      const mainDriveCheck = validateTrackedDrive(mainFolderPath, "Main order folder path");
+      if (!mainDriveCheck.ok) {
+        return NextResponse.json({ error: mainDriveCheck.error }, { status: 400 });
+      }
+    }
+    const finalDoneRootPath = (bodyFinalDonePath as string | undefined)?.trim();
+    if (finalDoneRootPath) {
+      const finalDoneDriveCheck = validateTrackedDrive(finalDoneRootPath, "_Final Done folder path");
+      if (!finalDoneDriveCheck.ok) {
+        return NextResponse.json({ error: finalDoneDriveCheck.error }, { status: 400 });
+      }
+    }
 
     if (mainFolderPath) {
       const rel = path.relative(path.resolve(mainFolderPath), path.resolve(trackedFolderPath));
@@ -333,7 +351,6 @@ export async function POST(req: NextRequest) {
 
     const mainFolderName = (bodyMainFolderName as string | undefined)?.trim() || (mainFolderPath ? path.basename(mainFolderPath) : "");
     const orderCategoryName = (bodyOrderCategoryName as string | undefined)?.trim() || path.basename(trackedFolderPath);
-    const finalDoneRootPath = (bodyFinalDonePath as string | undefined)?.trim();
     const folderName =
       (bodyFolderName as string | undefined)?.trim() ||
       (mainFolderName ? `${mainFolderName} - ${orderCategoryName}` : orderCategoryName);

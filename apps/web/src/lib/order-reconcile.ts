@@ -23,10 +23,7 @@ import { prisma } from "./db";
 import { type FileLocKind } from "./file-location";
 import {
   findBestLocationForItem,
-  findQcItemForQcDonePaste,
   getEffectiveInventoryPath,
-  normalizeInventoryPath,
-  countItemsByBaseName,
 } from "./workflow-item-match";
 import { getDeliveryDir } from "./qc2-delivery";
 import {
@@ -38,7 +35,12 @@ import { recordFileRevert } from "./revert-log";
 import { NEED_QC_FOLDER_NAME } from "./designer-folders";
 import { processFolderCreated, processFolderDeleted } from "./state-engine";
 import { resolveOrderFileImageCategory } from "./client-target-times";
-import { clearWorkflowItemFlag, markLatestRevertReclaimed } from "./workflow-audit";
+import {
+  clearWorkflowItemFlag,
+  hasOpenRevertLog,
+  markLatestRevertReclaimed,
+  markOpenRevertsReclaimed,
+} from "./workflow-audit";
 import {
   formatWrongFolderDetails,
   isWrongFolderTrackingActive,
@@ -274,7 +276,7 @@ export async function reconcileFinalDoneFromDisk(
     );
 
     if (item.status !== "completed" && item.status !== "final_qc" && item.status !== "final_qc_completed") {
-      // Wrong-folder tracking stops at QC Completed; ignore pre-complete files in Final Done.
+      // Wrong-folder tracking stops once QC starts; ignore pre-complete files in Final Done.
       continue;
     }
 
@@ -344,7 +346,7 @@ async function markWrongFolderStatus(
   fileName: string,
   attemptedFolder: string
 ) {
-  if (!isWrongFolderTrackingActive(item)) {
+  if (!isWrongFolderTrackingActive()) {
     if (item.hasWrongFolderStatus) {
       await prisma.workflowItem.update({
         where: { id: item.id },
@@ -481,7 +483,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   }
 
   for (const item of items) {
-    if (!isWrongFolderTrackingActive(item) && item.hasWrongFolderStatus) {
+    if (!isWrongFolderTrackingActive() && item.hasWrongFolderStatus) {
       await prisma.workflowItem.update({
         where: { id: item.id },
         data: WRONG_FOLDER_CLEAR_FIELDS,
@@ -566,15 +568,17 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         continue;
       }
 
+      const hasOpenRevert = await hasOpenRevertLog(item.id);
+
       if (
-        (item.status === "not_started" || item.status === "claimed") &&
+        (item.status === "not_started" || item.status === "claimed" || hasOpenRevert) &&
         isDesignerFilePath(orderPath, fullPath)
       ) {
         const nextInProgressAt = item.inProgressAt ?? occurredAt;
         const needsUpdate =
+          item.status !== "in_progress" ||
           !item.designerName ||
-          !designerKeysMatch(item.designerName, designerLabel) ||
-          item.status === "claimed";
+          !designerKeysMatch(item.designerName, designerLabel);
 
         if (needsUpdate) {
           await prisma.workflowItem.update({
@@ -588,13 +592,9 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           });
           changed = true;
         }
-        const logChanged = await markLatestRevertReclaimed(
-          item.id,
-          "designer",
-          designerLabel,
-          occurredAt
-        );
-        changed = changed || logChanged;
+        const logChanged = await markOpenRevertsReclaimed(item.id, designerLabel, occurredAt);
+        const flagChanged = await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
+        changed = changed || logChanged || flagChanged;
         if (item.hasWrongFolderStatus && shouldSkipWrongFolderMark(item, "designer")) {
           await prisma.workflowItem.update({
             where: { id: item.id },
@@ -771,33 +771,6 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     }
 
     if (loc.kind === "ready_to_deliver") {
-      if (item.status !== "qc_in_progress" && item.status !== "completed") {
-        const recovered = await findQcItemForQcDonePaste(orderId, loc.fileName, {
-          orderPath,
-          filePath: path.join(orderPath, loc.relativePath),
-        });
-        if (recovered?.recoveredFromRevert && recovered.item.id === item.id) {
-          const qcStartAt =
-            recovered.qcInProgressAt ?? item.qcInProgressAt ?? item.inQcAt;
-          const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt);
-          await prisma.workflowItem.update({
-            where: { id: item.id },
-            data: buildCompletedPatch({
-              fileName: loc.fileName,
-              occurredAt,
-              ...(qcDurationSeconds != null ? { qcDurationSeconds } : {}),
-            }),
-          });
-          await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
-          changed = true;
-          continue;
-        }
-        if (!shouldSkipWrongFolderMark(item, "ready_to_deliver")) {
-          await markWrongFolderStatus(item, loc.fileName, "_QC_Done");
-          changed = true;
-        }
-        continue;
-      }
       if (item.status === "completed" && item.hasWrongFolderStatus) {
         await prisma.workflowItem.update({
           where: { id: item.id },
@@ -822,6 +795,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         });
         changed = true;
       }
+      const flagChanged = await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
+      changed = changed || flagChanged;
     }
   }
 
@@ -831,58 +806,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
     }
   }
 
-  const knownInventoryPaths = new Set(
-    items.map((i) => getEffectiveInventoryPath(i).toLowerCase())
-  );
-  for (const file of located) {
-    if (file.kind !== "root" && file.kind !== "inventory") continue;
-    const inventoryRelativePath = normalizeInventoryPath(file.relativePath);
-    const invKey = inventoryRelativePath.toLowerCase();
-    if (knownInventoryPaths.has(invKey)) continue;
-    const imageCategory = resolveOrderFileImageCategory(file.relativePath, order?.imageCategory);
-
-    await prisma.workflowItem.create({
-      data: {
-        orderId,
-        baseName: file.baseName,
-        inventoryRelativePath,
-        rawFileName: file.fileName,
-        rawRelativePath: file.relativePath,
-        extension: getExtension(file.fileName),
-        imageCategory,
-        targetEditMinutes,
-        status: "not_started",
-      },
-    });
-    const added = await prisma.workflowItem.findUnique({
-      where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath } },
-    });
-    if (added) {
-      const duplicateCount = await countItemsByBaseName(orderId, file.baseName);
-      if (duplicateCount > 1) {
-        await createPersistentFlag(
-          orderId,
-          "duplicate_file_name",
-          `Identical file name existing: "${file.fileName}" also appears in another inventory folder (${inventoryRelativePath})`,
-          added.id,
-          file.fileName
-        );
-      }
-      await createPersistentFlag(
-        orderId,
-        "newly_added",
-        `File "${file.fileName}" was added to inventory after registration (${inventoryRelativePath})`,
-        added.id,
-        file.fileName
-      );
-      await prisma.order.update({
-        where: { id: orderId },
-        data: { totalImageCount: { increment: 1 } },
-      });
-    }
-    knownInventoryPaths.add(invKey);
-    changed = true;
-  }
+  // Registration is the inventory boundary. Unknown source files discovered
+  // later are ignored instead of being added into live workflow counts.
 
   if (changed) {
     await recalculateOrderStatus(orderId);

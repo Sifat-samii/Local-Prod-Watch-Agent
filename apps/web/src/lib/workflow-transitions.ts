@@ -134,6 +134,7 @@ export function buildInProgressPatch(options: {
     designerName: options.designerLabel,
     inProgressAt: options.inProgressAt ?? options.occurredAt,
     claimedAt: null,
+    isReverted: false,
     ...WRONG_FOLDER_CLEAR_FIELDS,
   };
 }

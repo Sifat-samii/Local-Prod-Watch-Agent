@@ -28,17 +28,15 @@ export type WrongFolderTrackableItem = {
   hasWrongFolderStatus?: boolean;
 };
 
-/** Wrong-folder tracking ends once a file reaches QC Completed or Final QC. */
-export function isWrongFolderTrackingActive(item: WrongFolderTrackableItem): boolean {
-  if (item.hasFinalQc === true) return false;
-  if (item.status === "completed" || item.status === "final_qc" || item.status === "final_qc_completed") return false;
-  return true;
+/** Wrong-folder tracking is disabled; workflow stages handle recovery without a secondary tag. */
+export function isWrongFolderTrackingActive(): boolean {
+  return false;
 }
 
 export function hasEffectiveWrongFolderStatus(
   item: WrongFolderTrackableItem & { hasWrongFolderStatus: boolean }
 ): boolean {
-  return item.hasWrongFolderStatus && isWrongFolderTrackingActive(item);
+  return item.hasWrongFolderStatus && isWrongFolderTrackingActive();
 }
 
 /**
@@ -113,7 +111,7 @@ export function shouldSkipWrongFolderMark(
   item: WrongFolderTrackableItem & { hasWrongFolderStatus: boolean },
   destinationKind: RecoveryFolderKind
 ): boolean {
-  if (!isWrongFolderTrackingActive(item)) return true;
+  if (!isWrongFolderTrackingActive()) return true;
   return (
     item.hasWrongFolderStatus &&
     isWrongFolderRecoveryDestination(item.status, destinationKind)

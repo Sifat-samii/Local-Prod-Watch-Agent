@@ -14,7 +14,7 @@ import {
   qcKeysMatch,
 } from "./folder-utils";
 import { prisma } from "./db";
-import type { WorkflowItem } from "@prisma/client";
+import type { FileInstance, WorkflowItem } from "@prisma/client";
 import { pickAuthoritativeFileLocation, type FileLocKind } from "./file-location";
 
 export function normalizeInventoryPath(relativePath: string): string {
@@ -91,12 +91,37 @@ export async function findQcItemForCorrectionPaste(
 
 export type QcDonePasteMatch = {
   item: WorkflowItem;
-  qcName: string;
+  qcName: string | null;
   qcInProgressAt: Date | null;
   recoveredFromRevert: boolean;
 };
 
-/** Resolve the QC In Progress (or falsely reverted) item for a file landing in `_QC_Done`. */
+type WorkflowItemWithInstances = WorkflowItem & { fileInstances: FileInstance[] };
+
+function buildQcDonePasteMatch(
+  item: WorkflowItemWithInstances | WorkflowItem,
+  recoveredFromRevert = false,
+  fallbackQcName: string | null = null
+): QcDonePasteMatch {
+  const instances = "fileInstances" in item ? item.fileInstances : [];
+  const latestQcInstance = instances.find((inst) => inst.folderType === "qc" && inst.qcName);
+  return {
+    item,
+    qcName: item.qcName ?? latestQcInstance?.qcName ?? fallbackQcName,
+    qcInProgressAt: item.qcInProgressAt ?? item.inQcAt,
+    recoveredFromRevert,
+  };
+}
+
+function uniqueQcDoneCandidate(
+  items: WorkflowItemWithInstances[],
+  predicate: (item: WorkflowItemWithInstances) => boolean
+): WorkflowItemWithInstances | null {
+  const matches = items.filter(predicate);
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+/** Resolve the workflow item for a file landing in `_QC_Done`. */
 export async function findQcItemForQcDonePaste(
   orderId: string,
   fileName: string,
@@ -105,54 +130,76 @@ export async function findQcItemForQcDonePaste(
   const fileLower = fileName.toLowerCase();
   const baseLower = getBaseName(fileName).toLowerCase();
 
-  const qcItems = await prisma.workflowItem.findMany({
-    where: { orderId, status: "qc_in_progress", qcName: { not: null } },
+  const items = await prisma.workflowItem.findMany({
+    where: { orderId },
     include: { fileInstances: true },
   });
 
   if (options?.orderPath && options.fromPath) {
     const fromRel = normalizeInventoryPath(getRelativePathFromOrder(options.orderPath, options.fromPath));
-    const byFromInstance = qcItems.find((item) =>
+    const byFromInstance = items.find((item) =>
       item.fileInstances.some(
         (inst) => inst.folderType === "qc" && inst.relativePath === fromRel
       )
     );
-    if (byFromInstance?.qcName) {
-      return {
-        item: byFromInstance,
-        qcName: byFromInstance.qcName,
-        qcInProgressAt: byFromInstance.qcInProgressAt ?? byFromInstance.inQcAt,
-        recoveredFromRevert: false,
-      };
+    if (byFromInstance) {
+      return buildQcDonePasteMatch(byFromInstance);
     }
   }
 
-  const byInstance = qcItems.find((item) =>
+  if (options?.orderPath) {
+    for (const pathKey of ["filePath", "fromPath"] as const) {
+      const locatedPath = options[pathKey];
+      if (!locatedPath) continue;
+
+      const invPath = resolveItemInventoryPathFromLocatedFile(options.orderPath, locatedPath);
+      if (!invPath) continue;
+
+      const byInv = items.find((item) =>
+        inventoryPathRefersToSameFile(getEffectiveInventoryPath(item), invPath)
+      );
+      if (byInv) return buildQcDonePasteMatch(byInv);
+    }
+  }
+
+  const byQcDoneInstance = uniqueQcDoneCandidate(items, (item) =>
+    item.fileInstances.some(
+      (inst) => inst.folderType === "qc_done" && inst.fileName.toLowerCase() === fileLower
+    )
+  );
+  if (byQcDoneInstance) return buildQcDonePasteMatch(byQcDoneInstance);
+
+  const byInstance = uniqueQcDoneCandidate(items, (item) =>
     item.fileInstances.some(
       (inst) => inst.folderType === "qc" && inst.fileName.toLowerCase() === fileLower
     )
   );
-  if (byInstance?.qcName) {
-    return {
-      item: byInstance,
-      qcName: byInstance.qcName,
-      qcInProgressAt: byInstance.qcInProgressAt ?? byInstance.inQcAt,
-      recoveredFromRevert: false,
-    };
-  }
+  if (byInstance) return buildQcDonePasteMatch(byInstance);
 
-  const byQcFileName = qcItems.find((item) => {
-    const qcFile = item.needQcFileName ?? item.rawFileName;
-    return qcFile.toLowerCase() === fileLower;
+  const byQcFolderBaseName = uniqueQcDoneCandidate(items, (item) =>
+    item.fileInstances.some(
+      (inst) => inst.folderType === "qc" && getBaseName(inst.fileName).toLowerCase() === baseLower
+    )
+  );
+  if (byQcFolderBaseName) return buildQcDonePasteMatch(byQcFolderBaseName);
+
+  const byKnownFileName = uniqueQcDoneCandidate(items, (item) => {
+    const knownNames = [
+      item.needQcFileName,
+      item.completedFileName,
+      item.finalQcFileName,
+      item.deliveryFileName,
+      item.rawFileName,
+    ].filter(Boolean);
+    return knownNames.some((known) => known!.toLowerCase() === fileLower);
   });
-  if (byQcFileName?.qcName) {
-    return {
-      item: byQcFileName,
-      qcName: byQcFileName.qcName,
-      qcInProgressAt: byQcFileName.qcInProgressAt ?? byQcFileName.inQcAt,
-      recoveredFromRevert: false,
-    };
-  }
+  if (byKnownFileName) return buildQcDonePasteMatch(byKnownFileName);
+
+  const byQcFileBaseName = uniqueQcDoneCandidate(items, (item) => {
+    const qcFile = item.needQcFileName ?? item.rawFileName;
+    return getBaseName(qcFile).toLowerCase() === baseLower;
+  });
+  if (byQcFileBaseName) return buildQcDonePasteMatch(byQcFileBaseName);
 
   if (options?.orderPath) {
     for (const pathKey of ["fromPath", "filePath"] as const) {
@@ -164,48 +211,14 @@ export async function findQcItemForQcDonePaste(
         const byInv = await prisma.workflowItem.findUnique({
           where: { orderId_inventoryRelativePath: { orderId, inventoryRelativePath: invSuffix } },
         });
-        if (byInv?.status === "qc_in_progress" && byInv.qcName) {
-          return {
-            item: byInv,
-            qcName: byInv.qcName,
-            qcInProgressAt: byInv.qcInProgressAt ?? byInv.inQcAt,
-            recoveredFromRevert: false,
-          };
-        }
+        if (byInv) return buildQcDonePasteMatch(byInv);
       }
 
-      const byLookup = await findWorkflowItemForFile(orderId, fileName, {
-        orderPath: options.orderPath,
-        filePath: locatedPath,
-        fromPath: options.fromPath,
-        status: "qc_in_progress",
-      });
-      if (byLookup?.status === "qc_in_progress" && byLookup.qcName) {
-        return {
-          item: byLookup,
-          qcName: byLookup.qcName,
-          qcInProgressAt: byLookup.qcInProgressAt ?? byLookup.inQcAt,
-          recoveredFromRevert: false,
-        };
-      }
     }
   }
 
-  const baseMatches = qcItems.filter((item) => item.baseName.toLowerCase() === baseLower);
-  if (baseMatches.length === 1) {
-    const only = baseMatches[0]!;
-    const qcName = only.qcName;
-    if (!qcName) {
-      // fall through to recovery path
-    } else {
-      return {
-        item: only,
-        qcName,
-        qcInProgressAt: only.qcInProgressAt ?? only.inQcAt,
-        recoveredFromRevert: false,
-      };
-    }
-  }
+  const baseMatch = uniqueQcDoneCandidate(items, (item) => item.baseName.toLowerCase() === baseLower);
+  if (baseMatch) return buildQcDonePasteMatch(baseMatch);
 
   const needQcCandidates = await prisma.workflowItem.findMany({
     where: { orderId, status: "need_qc", baseName: getBaseName(fileName) },
@@ -223,12 +236,7 @@ export async function findQcItemForQcDonePaste(
     const qcName = revertLog?.revertedByDesigner;
     if (!qcName) continue;
 
-    return {
-      item: candidate,
-      qcName,
-      qcInProgressAt: revertLog?.occurredAt ?? null,
-      recoveredFromRevert: true,
-    };
+    return buildQcDonePasteMatch(candidate, true, qcName);
   }
 
   return null;
@@ -498,12 +506,7 @@ function pipelineLocationBelongsToItem(
     case "need_correction":
       return item.status === "need_correction" || item.status === "qc_in_progress";
     case "ready_to_deliver":
-      return (
-        item.status === "completed" ||
-        item.status === "final_qc" ||
-        item.status === "final_qc_completed" ||
-        item.status === "qc_in_progress"
-      );
+      return true;
     default:
       return false;
   }
