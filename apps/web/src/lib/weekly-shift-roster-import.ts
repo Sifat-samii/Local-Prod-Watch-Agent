@@ -86,6 +86,7 @@ function addDays(date: Date, days: number): Date {
   return value;
 }
 
+/** Shift roster weeks always run Monday 00:00 through Sunday 23:59:59 (Asia/Dhaka). */
 export function rosterWeekStartFor(date: Date): Date {
   const weekStart = new Date(date);
   weekStart.setHours(0, 0, 0, 0);
@@ -95,6 +96,7 @@ export function rosterWeekStartFor(date: Date): Date {
   return weekStart;
 }
 
+/** Inclusive Sunday end-of-day for a roster week that starts on Monday. */
 export function rosterWeekEndFor(weekStart: Date): Date {
   const weekEnd = addDays(weekStart, 6);
   weekEnd.setHours(23, 59, 59, 999);

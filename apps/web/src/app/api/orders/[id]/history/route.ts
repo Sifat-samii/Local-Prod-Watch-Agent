@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { enrichCorrectionLogsForHistory } from "@/lib/correction-workflow";
 import { prisma } from "@/lib/db";
 
 export async function GET(
@@ -41,11 +42,13 @@ export async function GET(
           fileName: true,
           baseName: true,
           correctionNumber: true,
+          workflowItemId: true,
           designerName: true,
           qcName: true,
           occurredAt: true,
           reclaimedByDesigner: true,
           reclaimedAt: true,
+          correctionFolderDurationSeconds: true,
           correctionDurationSeconds: true,
         },
       }),
@@ -54,7 +57,7 @@ export async function GET(
     return NextResponse.json({
       order: { id: order.id, folderName: order.folderName },
       revertLogs,
-      correctionLogs,
+      correctionLogs: enrichCorrectionLogsForHistory(correctionLogs),
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";

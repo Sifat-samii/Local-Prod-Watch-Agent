@@ -462,6 +462,7 @@ model CorrectionLog {
   occurredAt                DateTime      @default(now())
   reclaimedByDesigner       String?
   reclaimedAt               DateTime?
+  correctionFolderDurationSeconds Int?
   correctionDurationSeconds Int?
 
   qualityReviewAttempts QualityReviewAttempt[]

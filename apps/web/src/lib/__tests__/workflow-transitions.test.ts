@@ -34,6 +34,7 @@ describe("workflow-transitions patch builders", () => {
     expect(patch.inProgressAt).toBe(occurredAt);
     expect(patch.needQcAt).toBeNull();
     expect(patch.qcName).toBeNull();
+    expect(patch.correctionInProgressAt).toBeNull();
     expect(patch.hasWrongFolderStatus).toBe(false);
   });
 

@@ -512,16 +512,15 @@ function pipelineLocationBelongsToItem(
   }
 }
 
-/** When a correction item exists in both _Need_Correction and a designer folder, prefer designer for pickup. */
+/** While a correction copy remains on disk, keep Need Correction authoritative over designer copies. */
 function pickBestLocationForItem(
   item: Pick<WorkflowItem, "status">,
   locs: LocatedFileLike[]
 ): LocatedFileLike | null {
   if (locs.length === 0) return null;
   if (item.status === "need_correction") {
-    const hasNeedCorrection = locs.some((loc) => loc.kind === "need_correction");
-    const designerLoc = locs.find((loc) => loc.kind === "designer");
-    if (hasNeedCorrection && designerLoc) return designerLoc;
+    const needCorrectionLoc = locs.find((loc) => loc.kind === "need_correction");
+    if (needCorrectionLoc) return needCorrectionLoc;
   }
   return pickAuthoritativeFileLocation(locs);
 }

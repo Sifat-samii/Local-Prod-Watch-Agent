@@ -1,4 +1,4 @@
-import { employeeIdFromAssignmentLabel } from "./employee-directory";
+import { employeeIdFromAssignmentLabel, isShiftLeadDesignation } from "./employee-directory";
 import { evaluateEditingPaceStatus } from "./performance";
 import type { ShiftEmployeeRow } from "./shift-employee-rows";
 
@@ -108,7 +108,10 @@ export function buildAssignmentLabelsByEmployeeKey(
 
 
 export function resolveShiftEmployeePaceStatus(
-  row: Pick<ShiftEmployeeRow, "employeeKey" | "employeeId" | "role" | "activeFileCount">,
+  row: Pick<
+    ShiftEmployeeRow,
+    "employeeKey" | "employeeId" | "role" | "activeFileCount" | "designation"
+  >,
   labelsByEmployeeKey: Map<string, { designerLabels: Set<string>; qcLabels: Set<string> }>,
   designerPaceByLabel: Map<string, string>,
   qcPaceByLabel: Map<string, string>
@@ -116,15 +119,28 @@ export function resolveShiftEmployeePaceStatus(
   if (row.activeFileCount <= 0) return null;
 
   const key = row.employeeId ?? row.employeeKey;
-  const labels =
-    row.role === "designer"
-      ? labelsByEmployeeKey.get(key)?.designerLabels
-      : labelsByEmployeeKey.get(key)?.qcLabels;
-  if (!labels || labels.size === 0) return null;
+  const entry = labelsByEmployeeKey.get(key);
+  if (!entry) return null;
 
-  const paceByLabel = row.role === "designer" ? designerPaceByLabel : qcPaceByLabel;
+  const tracksBothRoles = isShiftLeadDesignation(row.designation);
+  const labels = tracksBothRoles
+    ? new Set([...entry.designerLabels, ...entry.qcLabels])
+    : row.role === "designer"
+      ? entry.designerLabels
+      : entry.qcLabels;
+  if (labels.size === 0) return null;
+
   const statuses = [...labels]
-    .map((label) => paceByLabel.get(label))
+    .flatMap((label) => {
+      const designerStatus = designerPaceByLabel.get(label);
+      const qcStatus = qcPaceByLabel.get(label);
+      if (tracksBothRoles) {
+        return [designerStatus, qcStatus].filter((status): status is string => !!status);
+      }
+      const paceByLabel = row.role === "designer" ? designerPaceByLabel : qcPaceByLabel;
+      const status = paceByLabel.get(label);
+      return status ? [status] : [];
+    })
     .filter((status): status is string => !!status);
 
   if (statuses.some((status) => status === "slow" || status === "critical")) return "slow";

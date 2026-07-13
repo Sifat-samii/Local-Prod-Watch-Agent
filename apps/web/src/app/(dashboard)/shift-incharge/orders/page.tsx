@@ -65,7 +65,6 @@ export default function OrdersPage() {
   );
   const [mainFolderName, setMainFolderName] = useState("");
   const [mainFolderPath, setMainFolderPath] = useState("");
-  const [finalDonePath, setFinalDonePath] = useState("");
   const [mainTree, setMainTree] = useState<TreeEntry[]>([]);
   const [expandedTreePaths, setExpandedTreePaths] = useState<Set<string>>(new Set());
   const [treeLoading, setTreeLoading] = useState(false);
@@ -241,7 +240,6 @@ export default function OrdersPage() {
     const blockers: string[] = [];
     if (!mainFolderPath.trim()) blockers.push("Main order folder path");
     if (!mainFolderName.trim()) blockers.push("Main order name");
-    if (!finalDonePath.trim()) blockers.push("_Final Done folder path");
     if (!clientName.trim()) blockers.push("Client");
     if (!orderCategoryPath.trim()) blockers.push("Order category path");
     if (!orderCategoryName.trim()) blockers.push("Order category folder name");
@@ -251,7 +249,6 @@ export default function OrdersPage() {
   }, [
     mainFolderPath,
     mainFolderName,
-    finalDonePath,
     clientName,
     orderCategoryPath,
     orderCategoryName,
@@ -310,7 +307,6 @@ export default function OrdersPage() {
       body: JSON.stringify({
         mainFolderPath: mainFolderPath.trim(),
         mainFolderName: mainFolderName.trim(),
-        finalDonePath: finalDonePath.trim(),
         orderCategoryPath: orderCategoryPath.trim(),
         orderCategoryName: resolvedCategoryName,
         folderName: `${mainFolderName.trim()} - ${resolvedCategoryName}`,
@@ -442,18 +438,6 @@ export default function OrdersPage() {
               >
                 {treeLoading ? "Loading..." : "Load tree"}
               </Button>
-            </div>
-            <div>
-              <Label>_Final Done folder path</Label>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  className="min-w-0 flex-1 font-mono"
-                  value={finalDonePath}
-                  onChange={(e) => setFinalDonePath(e.target.value)}
-                  placeholder="Z:\_Share Work\_Final Done"
-                />
-                <CopyPathButton value={finalDonePath} />
-              </div>
             </div>
 
             {mainTree.length > 0 && (

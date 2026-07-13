@@ -33,6 +33,7 @@ import {
 } from "./workflow-reset";
 import { recordFileRevert } from "./revert-log";
 import { NEED_QC_FOLDER_NAME } from "./designer-folders";
+import { canPickupNeedCorrectionItem } from "./correction-workflow";
 import { processFolderCreated, processFolderDeleted } from "./state-engine";
 import { resolveOrderFileImageCategory } from "./client-target-times";
 import {
@@ -558,6 +559,10 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
       if (item.status === "need_correction") {
         if (!isDesignerFilePath(orderPath, fullPath)) {
+          continue;
+        }
+        const canPickup = await canPickupNeedCorrectionItem(orderPath, item.baseName, {});
+        if (!canPickup) {
           continue;
         }
         const applied = await applyCorrectionPickupTransition(item, {

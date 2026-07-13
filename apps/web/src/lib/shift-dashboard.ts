@@ -24,14 +24,16 @@ import { employeeIdFromAssignmentLabel } from "./employee-directory";
 import { designerKeysMatch, qcKeysMatch } from "./folder-utils";
 import { getShiftRosterForDashboard } from "./shift-roster";
 import {
+  applyGlobalActiveFileCounts,
   buildShiftEmployeeRows,
   filterOrdersForDashboard,
   summarizeEmployeeWorkStates,
   buildRosterOnDutyEmployeeRows,
   mergeFloorAndRosterEmployees,
   finalizeEmployeeWorkStates,
-  buildRosterScopeEmployees,
   summarizeRosterOnDutyByRole,
+  employeeRowKey,
+  sortShiftDashboardEmployeeRows,
 } from "./shift-employee-rows";
 import { attachShiftEmployeePaceStatuses, buildLiveDesignerPaceByLabel } from "./shift-employee-pace";
 import { computeCategoryDisplayStatus } from "./order-progress";
@@ -701,7 +703,6 @@ export async function buildShiftDashboard(
 
   const scopeOrders =
     filter === "from_last_shift" ? filteredOrders : allCategoryRows;
-  const employeeScopeOrderIds = new Set(filteredOrders.map((o) => o.orderId));
   const carryoverOrders = allCategoryRows.filter((o) => o.isCarryover);
   const statusScope = filter === "from_last_shift" ? "carryover" : "all";
   const statusCounts = aggregateStatusCounts(scopeOrders, statusScope);
@@ -767,15 +768,30 @@ export async function buildShiftDashboard(
       items: order.workflowItems as WorkflowItemRow[],
     }));
 
-  const allActiveOrderIds = new Set(assignmentInputs.map((a) => a.orderId));
+  const employeeMetricInputs = categoryOrdersRaw
+    .filter((order) => order.mainOrderId != null)
+    .map((order) => ({
+      orderId: order.id,
+      designers: order.assignedDesigners.map((d) => ({ designerName: d.designerName })),
+      qcs: order.assignedQcs.map((q) => ({ qcName: q.qcName })),
+      items: order.workflowItems as WorkflowItemRow[],
+    }));
+
+  const employeeMetricOrderIds = new Set(employeeMetricInputs.map((order) => order.orderId));
+  const employeeMetricWorkflowItemIds = [
+    ...new Set(employeeMetricInputs.flatMap((order) => order.items.map((item) => item.id))),
+  ];
   const activeWorkflowItemIds = [
     ...new Set(assignmentInputs.flatMap((order) => order.items.map((item) => item.id))),
   ];
+  const correctionWorkflowItemIds = [
+    ...new Set([...activeWorkflowItemIds, ...employeeMetricWorkflowItemIds]),
+  ];
   const correctionLogs =
-    activeWorkflowItemIds.length > 0
+    correctionWorkflowItemIds.length > 0
       ? await prisma.correctionLog.findMany({
           where: {
-            workflowItemId: { in: activeWorkflowItemIds },
+            workflowItemId: { in: correctionWorkflowItemIds },
             occurredAt: { gte: window.windowStart, lt: window.windowEnd },
           },
           select: { workflowItemId: true, occurredAt: true },
@@ -787,19 +803,10 @@ export async function buildShiftDashboard(
     if (log.workflowItemId) correctionEndsByWorkflowItemId.set(log.workflowItemId, log.occurredAt);
   }
 
-  const [employeesRaw, employeesAllScopeRaw, rosterOnDutyEmployees] = await Promise.all([
+  const [employeesFloorMetrics, rosterOnDutyEmployees] = await Promise.all([
     buildShiftEmployeeRows({
-      assignments: assignmentInputs,
-      scopeOrderIds: employeeScopeOrderIds,
-      windowStart: window.windowStart,
-      windowEnd: window.windowEnd,
-      filter,
-      now,
-      correctionEndsByWorkflowItemId,
-    }),
-    buildShiftEmployeeRows({
-      assignments: assignmentInputs,
-      scopeOrderIds: allActiveOrderIds,
+      assignments: employeeMetricInputs,
+      scopeOrderIds: employeeMetricOrderIds,
       windowStart: window.windowStart,
       windowEnd: window.windowEnd,
       filter: "all",
@@ -810,24 +817,27 @@ export async function buildShiftDashboard(
   ]);
 
   const rosterOnDutyByRole = summarizeRosterOnDutyByRole(rosterOnDutyEmployees);
-  const rosterScopeEmployees = buildRosterScopeEmployees(
-    employeesAllScopeRaw,
-    rosterOnDutyEmployees,
+  const rosterOnDutyForList = filter === "active" ? [] : rosterOnDutyEmployees;
+  const mergedEmployees = await applyGlobalActiveFileCounts(
+    mergeFloorAndRosterEmployees(employeesFloorMetrics, rosterOnDutyForList)
+  );
+  const rosterScopeEmployees = finalizeEmployeeWorkStates(
+    mergedEmployees.filter((row) =>
+      rosterOnDutyEmployees.some((rosterRow) => employeeRowKey(rosterRow) === employeeRowKey(row))
+    ),
     now
   );
   const workStateCounts = summarizeEmployeeWorkStates(rosterScopeEmployees);
 
-  const rosterOnDutyForList = filter === "active" ? [] : rosterOnDutyEmployees;
-  const employees = attachShiftEmployeePaceStatuses(
-    finalizeEmployeeWorkStates(
-      mergeFloorAndRosterEmployees(employeesRaw, rosterOnDutyForList),
-      now
-    ),
-    {
-      categoryOrders: categoryOrdersRaw,
-      assignments: assignmentInputs,
-      now,
-    }
+  const employees = sortShiftDashboardEmployeeRows(
+    attachShiftEmployeePaceStatuses(
+      finalizeEmployeeWorkStates(mergedEmployees, now),
+      {
+        categoryOrders: categoryOrdersRaw,
+        assignments: employeeMetricInputs,
+        now,
+      }
+    )
   );
 
   const teamForFilter =

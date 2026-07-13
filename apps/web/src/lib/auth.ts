@@ -8,12 +8,12 @@ import {
   findSeedEmployeeById,
   getLoginRoleForDesignation,
 } from "./employee-directory";
+import { getSessionCookieAttributes } from "./session-cookie";
 
 export type { SessionUser };
 
 const SESSION_COOKIE = "pt_session";
-const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
-const SESSION_MAX_AGE_MS = SESSION_MAX_AGE * 1000;
+const SESSION_MAX_AGE_MS = 60 * 60 * 24 * 7 * 1000;
 const SEEDED_LOGIN_PASSWORD = "password";
 
 type SessionPayload = SessionUser & {
@@ -156,18 +156,12 @@ export async function loginUserByEmployeeId(employeeId: string, password: string
 
 export async function setSession(user: SessionUser) {
   const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE, encodeSession(user), {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    maxAge: SESSION_MAX_AGE,
-    path: "/",
-  });
+  cookieStore.set(SESSION_COOKIE, encodeSession(user), getSessionCookieAttributes());
 }
 
 export async function clearSession() {
   const cookieStore = await cookies();
-  cookieStore.delete(SESSION_COOKIE);
+  cookieStore.set(SESSION_COOKIE, "", getSessionCookieAttributes(0));
 }
 
 export async function validateSessionUser(session: SessionUser): Promise<SessionUser | null> {

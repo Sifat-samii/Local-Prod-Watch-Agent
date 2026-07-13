@@ -402,20 +402,47 @@
   }
 
   .live-workflow .lw-reload-btn {
-    @apply inline-flex min-h-[2.75rem] shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold shadow-sm transition-all duration-150;
-    border-color: color-mix(in srgb, var(--primary) 40%, var(--lw-border));
+    @apply inline-flex min-h-[2.75rem] shrink-0 items-center gap-2 rounded-lg border-2 px-4 py-2 text-xs font-bold uppercase tracking-wide shadow-md transition-all duration-150;
+    border-color: color-mix(in srgb, var(--primary) 55%, var(--lw-border));
     background: linear-gradient(
       180deg,
-      color-mix(in srgb, var(--primary) 10%, white) 0%,
-      color-mix(in srgb, var(--primary) 4%, white) 100%
+      color-mix(in srgb, var(--primary) 18%, white) 0%,
+      color-mix(in srgb, var(--primary) 8%, white) 100%
     );
-    color: var(--primary);
+    color: color-mix(in srgb, var(--primary) 92%, #0f172a);
+    box-shadow:
+      0 1px 2px color-mix(in srgb, var(--primary) 20%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--primary) 12%, transparent);
+  }
+
+  .live-workflow .lw-reload-btn-strong {
+    @apply min-h-[2.25rem] px-3.5 py-2 text-[11px];
+  }
+
+  .live-workflow .lw-reload-btn-syncing {
+    border-color: var(--primary);
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 24%, white) 0%,
+      color-mix(in srgb, var(--primary) 12%, white) 100%
+    );
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent),
+      0 1px 2px color-mix(in srgb, var(--primary) 25%, transparent);
   }
 
   .live-workflow .lw-reload-btn:hover:not(:disabled) {
     border-color: var(--primary);
-    background-color: var(--primary-muted);
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--primary) 28%, white) 0%,
+      var(--primary-muted) 100%
+    );
     color: var(--primary);
+    transform: translateY(-1px);
+    box-shadow:
+      0 4px 10px color-mix(in srgb, var(--primary) 22%, transparent),
+      0 0 0 1px color-mix(in srgb, var(--primary) 20%, transparent);
   }
 
   .live-workflow .lw-reload-btn:focus-visible {
@@ -427,7 +454,7 @@
   }
 
   .live-workflow .lw-reload-btn-icon {
-    @apply h-3.5 w-3.5 shrink-0;
+    @apply h-4 w-4 shrink-0;
   }
 
   .live-workflow .lw-reload-btn:disabled {
@@ -766,11 +793,7 @@
     @apply border-amber-200/80 bg-amber-50 text-amber-700;
   }
 
-  /* ── Sync button small variant (in tab rail) ─────────────────────────── */
-
-  .live-workflow .lw-reload-btn-sm {
-    @apply min-h-0 px-2.5 py-1.5 text-[11px];
-  }
+  /* ── Sync button in tab rail ─────────────────────────────────────────── */
 
   /* ── Row selected state ──────────────────────────────────────────────── */
 

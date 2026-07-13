@@ -15,8 +15,10 @@ import { NoShiftConfiguredError, requireCurrentShiftId } from "@/lib/shift-resol
 import { designerKeysMatch, isValidAssignmentFormat, isValidQcAssignmentFormat, qcKeysMatch } from "@/lib/folder-utils";
 import {
   ensureDesignerFolders,
+  ensureFinalDoneRootBesideMainOrder,
   ensureQcFolders,
   ensureSystemOrderFolders,
+  resolveFinalDoneRootBesideMainOrder,
 } from "@/lib/designer-folders";
 import {
   ensureFinalDoneCategoryFolder,
@@ -291,7 +293,6 @@ export async function POST(req: NextRequest) {
       mainFolderName: bodyMainFolderName,
       orderCategoryPath,
       orderCategoryName: bodyOrderCategoryName,
-      finalDonePath: bodyFinalDonePath,
       clientName: bodyClientName,
       imageCategory: bodyImageCategory,
       avgEditMinutes,
@@ -334,13 +335,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: mainDriveCheck.error }, { status: 400 });
       }
     }
-    const finalDoneRootPath = (bodyFinalDonePath as string | undefined)?.trim();
-    if (finalDoneRootPath) {
-      const finalDoneDriveCheck = validateTrackedDrive(finalDoneRootPath, "_Final Done folder path");
-      if (!finalDoneDriveCheck.ok) {
-        return NextResponse.json({ error: finalDoneDriveCheck.error }, { status: 400 });
-      }
-    }
 
     if (mainFolderPath) {
       const rel = path.relative(path.resolve(mainFolderPath), path.resolve(trackedFolderPath));
@@ -368,52 +362,61 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Main order folder path and name are required" }, { status: 400 });
     }
 
+    const resolvedMainPath = path.resolve(mainFolderPath);
+    const existingMainOrder = await prisma.mainOrder.findUnique({
+      where: { mainFolderPath: resolvedMainPath },
+      select: { finalDoneRootPath: true },
+    });
+    const finalDoneRootPath = existingMainOrder?.finalDoneRootPath
+      ? path.resolve(existingMainOrder.finalDoneRootPath)
+      : resolveFinalDoneRootBesideMainOrder(mainFolderPath);
+    const finalDoneDriveCheck = validateTrackedDrive(finalDoneRootPath, "_Final Done folder path");
+    if (!finalDoneDriveCheck.ok) {
+      return NextResponse.json({ error: finalDoneDriveCheck.error }, { status: 400 });
+    }
+    if (!existingMainOrder?.finalDoneRootPath) {
+      await ensureFinalDoneRootBesideMainOrder(mainFolderPath);
+    } else {
+      await fs.mkdir(finalDoneRootPath, { recursive: true });
+    }
+
     const mainOrder = await findOrCreateMainOrder({
       mainFolderPath,
       mainFolderName,
       clientName,
-      finalDoneRootPath: finalDoneRootPath ?? null,
+      finalDoneRootPath,
       registeredById: session.id,
     });
 
     // Snapshot the client's inner folder tree under _Final Done/<main order>/Tiff/.
     await captureMainOrderDeliveryTree(mainOrder.id).catch(() => {});
 
-    let finalDoneOrderPath: string | null = null;
-    if (finalDoneRootPath) {
-      try {
-        await fs.access(finalDoneRootPath);
-      } catch {
-        return NextResponse.json({ error: "_Final Done path does not exist" }, { status: 400 });
-      }
-
-      const mainWithTree = await prisma.mainOrder.findUnique({
-        where: { id: mainOrder.id },
-        select: { deliveryTreeJson: true },
-      });
-      const deliveryTree = filterClientDeliveryTree(
-        parseDeliveryTreeJson(mainWithTree?.deliveryTreeJson)
-      );
-      if (deliveryTree.length > 0) {
-        await ensureFinalDoneMainOrderTree(
-          finalDoneRootPath,
-          mainFolderPath,
-          deliveryTree
-        ).catch(() => {});
-      }
-
-      const categoryRelativePath = resolveCategoryRelativePath(
-        mainFolderPath,
-        trackedFolderPath
-      );
-      finalDoneOrderPath = await ensureFinalDoneCategoryFolder(
+    const mainWithTree = await prisma.mainOrder.findUnique({
+      where: { id: mainOrder.id },
+      select: { deliveryTreeJson: true },
+    });
+    const deliveryTree = filterClientDeliveryTree(
+      parseDeliveryTreeJson(mainWithTree?.deliveryTreeJson)
+    );
+    if (deliveryTree.length > 0) {
+      await ensureFinalDoneMainOrderTree(
         finalDoneRootPath,
         mainFolderPath,
-        categoryRelativePath
-      );
-      if (!finalDoneOrderPath) {
-        return NextResponse.json({ error: "Invalid _Final Done path or folder names" }, { status: 400 });
-      }
+        deliveryTree
+      ).catch(() => {});
+    }
+
+    const categoryRelativePath = resolveCategoryRelativePath(
+      mainFolderPath,
+      trackedFolderPath
+    );
+    const finalDoneOrderPath = await ensureFinalDoneCategoryFolder(
+      finalDoneRootPath,
+      mainFolderPath,
+      categoryRelativePath
+    );
+    if (!finalDoneOrderPath) {
+      return NextResponse.json({ error: "Could not prepare _Final Done category folder" }, { status: 400 });
     }
 
     const existing = await prisma.order.findUnique({ where: { folderPath: trackedFolderPath } });

@@ -252,6 +252,74 @@ export function getRosterDesignationBucket(designation: string): RosterDesignati
   return "other";
 }
 
+/** Team leaders and shift incharges may work as both designer and QC on the floor. */
+export function isShiftLeadDesignation(designation: string | null | undefined): boolean {
+  const bucket = getRosterDesignationBucket(designation ?? "");
+  return bucket === "team_leader" || bucket === "shift_incharge";
+}
+
+export type ShiftDashboardEmployeeSection =
+  | "qc"
+  | "designer"
+  | "designer_unknown"
+  | "team_leader"
+  | "shift_management";
+
+const SHIFT_DASHBOARD_EMPLOYEE_SECTION_ORDER: ShiftDashboardEmployeeSection[] = [
+  "qc",
+  "designer",
+  "designer_unknown",
+  "team_leader",
+  "shift_management",
+];
+
+function isShiftManagementDesignation(designation: string): boolean {
+  const normalized = normalizeEmployeeText(designation);
+  return (
+    normalized === "shift incharge" ||
+    normalized === "shift operation manager" ||
+    normalized === "assistant production manager" ||
+    normalized === "manager" ||
+    normalized === "project coordinator" ||
+    normalized === "boss"
+  );
+}
+
+/** Shift dashboard employee table section for grouping rows. */
+export function getShiftDashboardEmployeeSection(
+  designation: string | null | undefined
+): ShiftDashboardEmployeeSection {
+  const normalized = normalizeEmployeeText(designation ?? "");
+  if (normalized === "qc") return "qc";
+  if (normalized === "team leader") return "team_leader";
+  if (isShiftManagementDesignation(designation ?? "")) return "shift_management";
+  if (isDesignerDesignation(designation ?? "")) return "designer";
+  return "designer_unknown";
+}
+
+export function getShiftDashboardEmployeeSectionRank(
+  designation: string | null | undefined
+): number {
+  const section = getShiftDashboardEmployeeSection(designation);
+  const rank = SHIFT_DASHBOARD_EMPLOYEE_SECTION_ORDER.indexOf(section);
+  return rank === -1 ? SHIFT_DASHBOARD_EMPLOYEE_SECTION_ORDER.length : rank;
+}
+
+export function compareShiftDashboardEmployees(
+  a: { employeeId: string | null; name: string; designation?: string | null },
+  b: { employeeId: string | null; name: string; designation?: string | null }
+): number {
+  const sectionDiff =
+    getShiftDashboardEmployeeSectionRank(a.designation) -
+    getShiftDashboardEmployeeSectionRank(b.designation);
+  if (sectionDiff !== 0) return sectionDiff;
+
+  const idA = Number(a.employeeId ?? NaN);
+  const idB = Number(b.employeeId ?? NaN);
+  if (!Number.isNaN(idA) && !Number.isNaN(idB) && idA !== idB) return idA - idB;
+  return a.name.localeCompare(b.name);
+}
+
 export function compareRosterColumnEmployees(
   a: { employeeId: string; designation?: string | null },
   b: { employeeId: string; designation?: string | null }

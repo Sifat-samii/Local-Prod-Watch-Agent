@@ -75,6 +75,7 @@ describe("shift-employee-pace", () => {
           employeeId: "1001",
           role: "designer",
           activeFileCount: 2,
+          designation: "Designer",
         },
         labelsByEmployeeKey,
         designerPaceByLabel,
@@ -89,6 +90,7 @@ describe("shift-employee-pace", () => {
           employeeId: "2002",
           role: "qc",
           activeFileCount: 1,
+          designation: "QC",
         },
         labelsByEmployeeKey,
         designerPaceByLabel,
@@ -103,6 +105,7 @@ describe("shift-employee-pace", () => {
           employeeId: "1001",
           role: "designer",
           activeFileCount: 0,
+          designation: "Designer",
         },
         labelsByEmployeeKey,
         designerPaceByLabel,
@@ -151,5 +154,31 @@ describe("shift-employee-pace", () => {
     });
 
     expect(enriched[0]?.paceStatus).toBe("slow");
+  });
+
+  it("resolves pace for shift leads from both designer and QC labels", () => {
+    const labelsByEmployeeKey = buildAssignmentLabelsByEmployeeKey([
+      {
+        designers: [{ designerName: "Lead_1429_Team Leader" }],
+        qcs: [{ qcName: "Lead_1429_Team Leader" }],
+      },
+    ]);
+    const designerPaceByLabel = new Map([["Lead_1429_Team Leader", "pro_active"]]);
+    const qcPaceByLabel = new Map([["Lead_1429_Team Leader", "slow"]]);
+
+    expect(
+      resolveShiftEmployeePaceStatus(
+        {
+          employeeKey: "1429",
+          employeeId: "1429",
+          role: "designer",
+          activeFileCount: 2,
+          designation: "Team Leader",
+        },
+        labelsByEmployeeKey,
+        designerPaceByLabel,
+        qcPaceByLabel
+      )
+    ).toBe("slow");
   });
 });

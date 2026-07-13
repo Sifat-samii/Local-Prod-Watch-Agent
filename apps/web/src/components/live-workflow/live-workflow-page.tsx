@@ -145,10 +145,12 @@ interface CorrectionLog {
   baseName: string;
   correctionNumber: number;
   designerName: string | null;
+  firstEditByDesigner?: string | null;
   qcName: string | null;
   occurredAt: string;
   reclaimedByDesigner: string | null;
   reclaimedAt: string | null;
+  correctionFolderDurationSeconds: number | null;
   correctionDurationSeconds: number | null;
 }
 
@@ -252,7 +254,7 @@ const DEFAULT_FILTERS: WorkflowFilters = {
 };
 
 const DEFAULT_VISIBLE_COLS = new Set<OptionalCol>(["age", "path"]);
-const LIVE_WORKFLOW_AUTO_SYNC_INTERVAL_MS = 3_000;
+const LIVE_WORKFLOW_AUTO_SYNC_INTERVAL_MS = 2_000;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -450,6 +452,7 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
   const [loadWarning, setLoadWarning] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const diskSyncInFlightRef = useRef(false);
+  const pendingDiskSyncRef = useRef<string[] | "all" | null>(null);
 
   const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>(() => {
     return {
@@ -530,7 +533,10 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
 
   const reloadFromDisk = useCallback(
     async (orderIds?: string[]) => {
-      if (diskSyncInFlightRef.current) return;
+      if (diskSyncInFlightRef.current) {
+        pendingDiskSyncRef.current = orderIds && orderIds.length > 0 ? orderIds : "all";
+        return;
+      }
       diskSyncInFlightRef.current = true;
       setRefreshing(true);
       try {
@@ -556,6 +562,11 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
       } finally {
         diskSyncInFlightRef.current = false;
         setRefreshing(false);
+        const pending = pendingDiskSyncRef.current;
+        pendingDiskSyncRef.current = null;
+        if (pending) {
+          void reloadFromDisk(pending === "all" ? undefined : pending);
+        }
       }
     },
     [fetchAllOrders]
@@ -1204,15 +1215,18 @@ function LiveMainOrderPanel({
               type="button"
               variant="secondary"
               size="sm"
-              className="lw-reload-btn lw-reload-btn-sm"
-              title="Sync this order from disk"
-              disabled={refreshing}
+              className={cn(
+                "lw-reload-btn lw-reload-btn-strong",
+                refreshing && "lw-reload-btn-syncing"
+              )}
+              title="Reconcile this order from disk and refresh (auto every 2 seconds)"
               onClick={onReload}
             >
               <RefreshCw
                 className={cn("lw-reload-btn-icon", refreshing && "animate-spin")}
+                strokeWidth={2.5}
               />
-              <span className="hidden sm:inline">Sync</span>
+              <span>{refreshing ? "Syncing…" : "Sync"}</span>
             </Button>
           </div>
         )}
@@ -2449,13 +2463,21 @@ function HistoryLogTable({
               </>
             ) : (
               <>
+                <th>First edit by</th>
                 <th>QC</th>
                 <th>Correction at</th>
               </>
             )}
             <th>Reclaimed by</th>
             <th>Reclaimed at</th>
-            <th>Duration</th>
+            {columns === "correction" ? (
+              <>
+                <th>In folder</th>
+                <th>Fix time</th>
+              </>
+            ) : (
+              <th>Duration</th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -2495,6 +2517,9 @@ function HistoryLogTable({
                 <td>
                   <StatusBadge status={`correction x ${correctionLog.correctionNumber}`} />
                 </td>
+                <td className="lw-log-person-cell">
+                  {correctionLog.firstEditByDesigner ?? correctionLog.designerName ?? "—"}
+                </td>
                 <td className="lw-log-person-cell">{correctionLog.qcName ?? "—"}</td>
                 <td className="lw-log-time-cell">
                   {formatDateTime(correctionLog.occurredAt)}
@@ -2504,6 +2529,9 @@ function HistoryLogTable({
                 </td>
                 <td className="lw-log-time-cell">
                   {formatDateTime(correctionLog.reclaimedAt)}
+                </td>
+                <td className="lw-log-duration-cell">
+                  {formatDurationMinutes(correctionLog.correctionFolderDurationSeconds)}
                 </td>
                 <td className="lw-log-duration-cell">
                   {formatDurationMinutes(correctionLog.correctionDurationSeconds)}

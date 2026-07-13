@@ -35,6 +35,7 @@ import {
 
 type StatusRecalculationOptions = {
   deferStatusRecalculation?: boolean;
+  fromPath?: string;
 };
 import { recordFileRevert } from "./revert-log";
 import {
@@ -60,6 +61,7 @@ import {
   isWrongFolderTrackingActive,
   shouldSkipWrongFolderMark,
 } from "./wrong-folder-recovery";
+import { canPickupNeedCorrectionItem } from "./correction-workflow";
 import {
   applyCorrectionPickupTransition,
   applyNeedCorrectionSubmitTransition,
@@ -972,7 +974,7 @@ export async function processFileMoved(
       fileName,
       toSub,
       occurredAt,
-      options
+      { ...options, fromPath }
     );
     return;
   }
@@ -1018,6 +1020,11 @@ export async function processFileInDesignerFolder(
   );
 
   if (item.status === "need_correction") {
+    const canPickup = await canPickupNeedCorrectionItem(orderPath, item.baseName, {
+      fromPath: options.fromPath,
+    });
+    if (!canPickup) return;
+
     await discoverDesigner(orderId, designerLabel);
     await checkAssignment(orderId, designerLabel);
     const applied = await applyCorrectionPickupTransition(item, {

@@ -27,7 +27,14 @@ import {
   isInventorySourcePath,
   normalizeInventoryPath,
   resolveInventoryPathFromFileLocation,
+  findBestLocationForItem,
 } from "@/lib/workflow-item-match";
+import {
+  enrichCorrectionLogsForHistory,
+  enrichCorrectionLogsWithFirstEditBy,
+  computeCorrectionElapsedSeconds,
+  resolveCorrectionFolderDurationSeconds,
+} from "@/lib/correction-workflow";
 import { pickAuthoritativeFileLocation } from "@/lib/file-location";
 import {
   computeCategoryQcProgress,
@@ -1018,9 +1025,76 @@ describe("file-location", () => {
     expect(picked?.kind).toBe("need_correction");
   });
 
+  it("keeps need_correction authoritative while a correction copy remains", () => {
+    const item = {
+      baseName: "photo",
+      inventoryRelativePath: "photo.jpg",
+      rawRelativePath: "photo.jpg",
+      status: "need_correction",
+      designerName: "Abul Kalam_1474",
+      qcName: "QC_1",
+    };
+    const located = [
+      {
+        relativePath: "_Need_Correction/photo.psd",
+        fileName: "photo.psd",
+        baseName: "photo",
+        kind: "need_correction" as const,
+        rootFolder: "_Need_Correction",
+      },
+      {
+        relativePath: "Abul Kalam_1474/photo.psd",
+        fileName: "photo.psd",
+        baseName: "photo",
+        kind: "designer" as const,
+        rootFolder: "Abul Kalam_1474",
+      },
+    ];
+    expect(findBestLocationForItem(item, located)?.kind).toBe("need_correction");
+  });
+
   it("uses order root when it is the only copy", () => {
     const picked = pickAuthoritativeFileLocation([{ kind: "root", path: "photo.jpg" }]);
     expect(picked?.kind).toBe("root");
+  });
+});
+
+describe("correction workflow helpers", () => {
+  it("enriches correction logs with the initial designer from the first correction", () => {
+    const enriched = enrichCorrectionLogsWithFirstEditBy([
+      { workflowItemId: "w1", designerName: "Designer A", correctionNumber: 2 },
+      { workflowItemId: "w1", designerName: "Designer B", correctionNumber: 1 },
+    ]);
+    expect(enriched.find((row) => row.correctionNumber === 1)?.firstEditByDesigner).toBe("Designer B");
+    expect(enriched.find((row) => row.correctionNumber === 2)?.firstEditByDesigner).toBe("Designer B");
+  });
+
+  it("computes folder duration from correction timestamps", () => {
+    const started = new Date("2026-07-13T08:00:00.000Z");
+    const pickedUp = new Date("2026-07-13T08:15:00.000Z");
+    expect(computeCorrectionElapsedSeconds(started, pickedUp)).toBe(900);
+    expect(
+      resolveCorrectionFolderDurationSeconds({
+        occurredAt: started,
+        reclaimedAt: pickedUp,
+        correctionFolderDurationSeconds: null,
+      })
+    ).toBe(900);
+  });
+
+  it("enriches correction history rows with resolved folder duration", () => {
+    const enriched = enrichCorrectionLogsForHistory([
+      {
+        workflowItemId: "w1",
+        designerName: "Designer A",
+        correctionNumber: 1,
+        occurredAt: new Date("2026-07-13T08:00:00.000Z"),
+        reclaimedAt: new Date("2026-07-13T08:10:00.000Z"),
+        correctionFolderDurationSeconds: null,
+        correctionDurationSeconds: null,
+      },
+    ]);
+    expect(enriched[0]?.correctionFolderDurationSeconds).toBe(600);
   });
 });
 

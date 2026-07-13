@@ -123,7 +123,7 @@ Do not assume .NET or shadcn/ui exists in this repo. The Node watch-agent has a 
 
 - Browser rendering still has no automated smoke-test suite.
 - UI rendering has no automated browser tests.
-- Weekly shift details have a Week 28_2026 DB import path; the frontend helper remains as fallback.
+- Weekly shift roster weeks run Monday–Sunday (Asia/Dhaka). Week 29_2026 is the default DB import; the frontend helper remains as fallback.
 - The watch-agent watches each saved per-category Final Done path and coalesces disk bursts into a scoped Final Done reconciliation.
 - Existing orders without `mainOrderId` appear as orphan pseudo main panels until re-registered or backfilled.
 - Legacy columns for abandoned local-file-open detection remain in the Prisma model but are not part of the active state flow.

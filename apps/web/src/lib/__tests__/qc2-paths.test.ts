@@ -4,6 +4,11 @@ import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
 import { shouldIncludeInClientDeliveryTree } from "@/lib/folder-utils";
 import {
+  ensureFinalDoneRootBesideMainOrder,
+  FINAL_DONE_FOLDER_NAME,
+  resolveFinalDoneRootBesideMainOrder,
+} from "@/lib/designer-folders";
+import {
   FINAL_DONE_TIFF_FOLDER,
   ensureFinalDoneCategoryFolder,
   ensureFinalDoneMainOrderTree,
@@ -192,5 +197,36 @@ describe("qc2-paths", () => {
       "Category1"
     );
     expect(category1Path).toBe(path.join(tiffRoot!, "Category1"));
+  });
+});
+
+describe("final done root beside main order", () => {
+  const cleanupDirs: string[] = [];
+  afterEach(async () => {
+    for (const dir of cleanupDirs.splice(0)) {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it("resolves _Final Done as a sibling of the main order folder", () => {
+    const mainFolderPath = path.resolve("D:/2026/ClientA/Main order folder");
+    expect(resolveFinalDoneRootBesideMainOrder(mainFolderPath)).toBe(
+      path.resolve("D:/2026/ClientA/_Final Done")
+    );
+    expect(FINAL_DONE_FOLDER_NAME).toBe("_Final Done");
+  });
+
+  it("creates _Final Done when missing and reuses it when present", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "pt-final-done-root-"));
+    cleanupDirs.push(base);
+    const mainFolderPath = path.join(base, "FN_Summer_2026");
+    await fs.mkdir(mainFolderPath, { recursive: true });
+
+    const created = await ensureFinalDoneRootBesideMainOrder(mainFolderPath);
+    expect(created).toBe(path.join(base, "_Final Done"));
+    await expect(fs.access(created)).resolves.toBeUndefined();
+
+    const reused = await ensureFinalDoneRootBesideMainOrder(mainFolderPath);
+    expect(reused).toBe(created);
   });
 });

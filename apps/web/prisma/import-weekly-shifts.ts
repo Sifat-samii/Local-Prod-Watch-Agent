@@ -8,7 +8,7 @@ const prisma = new PrismaClient();
 function csvPath(): string {
   return process.argv[2]
     ? path.resolve(process.argv[2])
-    : path.join(process.cwd(), "prisma", "data", "shift-details-week-28-2026.csv");
+    : path.join(process.cwd(), "prisma", "data", "shift-details-week-29-2026.csv");
 }
 
 async function main() {

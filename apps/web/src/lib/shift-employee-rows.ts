@@ -1,7 +1,9 @@
 import { prisma } from "./db";
 import {
   employeeIdFromAssignmentLabel,
+  compareShiftDashboardEmployees,
   getRosterDesignationBucket,
+  isShiftLeadDesignation,
 } from "./employee-directory";
 import { getActiveFileCountsByEmployeeId } from "./employee-active-files";
 import { resolveRosterOnDutyRowsForDate, shiftCodeFromHour } from "./weekly-shift-roster-import";
@@ -128,8 +130,8 @@ export function resolveEmployeeWorkState(
   assignedOrderCount: number,
   now: Date
 ): ShiftEmployeeWorkState {
-  if (assignedOrderCount === 0) return "unassigned";
   if (activeFileCount > 0) return "working";
+  if (assignedOrderCount === 0) return "unassigned";
   if (!lastActiveAt) return "idle";
   return now.getTime() - lastActiveAt.getTime() <= IDLE_GRACE_MS ? "working" : "idle";
 }
@@ -160,18 +162,17 @@ function addDesignerIntervals(
       if (iv) acc.intervals.push(iv);
       acc.lastActiveAt = maxDate(acc.lastActiveAt, item.inProgressAt);
     }
-    return;
   }
 
-  if (item.needQcAt && item.inProgressAt && item.needQcAt >= windowStart) {
-    acc.totalFilesWorked++;
+  if (item.needQcAt && item.inProgressAt) {
+    if (isWithinWindow(item.needQcAt, { windowStart, windowEnd })) {
+      acc.totalFilesWorked++;
+    }
     const iv = clipInterval(item.inProgressAt, item.needQcAt, windowStart, windowEnd);
-    if (iv) acc.intervals.push(iv);
-    acc.lastActiveAt = maxDate(acc.lastActiveAt, item.needQcAt);
-  } else if (item.inProgressAt && item.needQcAt) {
-    const iv = clipInterval(item.inProgressAt, item.needQcAt, windowStart, windowEnd);
-    if (iv) acc.intervals.push(iv);
-    acc.lastActiveAt = maxDate(acc.lastActiveAt, item.needQcAt);
+    if (iv) {
+      acc.intervals.push(iv);
+      acc.lastActiveAt = maxDate(acc.lastActiveAt, item.needQcAt);
+    }
   }
 }
 
@@ -193,20 +194,17 @@ function addQcIntervals(
       if (iv) acc.intervals.push(iv);
       acc.lastActiveAt = maxDate(acc.lastActiveAt, item.qcInProgressAt);
     }
-    return;
   }
 
-  if (
-    item.completedAt &&
-    isQcCompletedItem(item) &&
-    item.qcInProgressAt &&
-    item.completedAt >= windowStart
-  ) {
-    acc.totalFilesWorked++;
+  if (item.completedAt && isQcCompletedItem(item) && item.qcInProgressAt) {
+    if (isWithinWindow(item.completedAt, { windowStart, windowEnd })) {
+      acc.totalFilesWorked++;
+    }
     const iv = clipInterval(item.qcInProgressAt, item.completedAt, windowStart, windowEnd);
-    if (iv) acc.intervals.push(iv);
-    acc.lastActiveAt = maxDate(acc.lastActiveAt, item.completedAt);
-    return;
+    if (iv) {
+      acc.intervals.push(iv);
+      acc.lastActiveAt = maxDate(acc.lastActiveAt, item.completedAt);
+    }
   }
 
   if (item.status === "need_correction" && item.qcInProgressAt) {
@@ -222,6 +220,47 @@ function addQcIntervals(
 function maxDate(a: Date | null, b: Date): Date {
   if (!a) return b;
   return b > a ? b : a;
+}
+
+function mergeEmployeeAccumulators(target: EmployeeAccumulator, source: EmployeeAccumulator) {
+  for (const label of source.assignmentLabels) target.assignmentLabels.add(label);
+  for (const orderId of source.assignedOrderIds) target.assignedOrderIds.add(orderId);
+  target.activeFileCount += source.activeFileCount;
+  target.totalFilesWorked += source.totalFilesWorked;
+  target.intervals.push(...source.intervals);
+  if (source.lastActiveAt) {
+    target.lastActiveAt = maxDate(target.lastActiveAt, source.lastActiveAt);
+  }
+}
+
+function mergeShiftLeadAccumulators(
+  map: Map<string, EmployeeAccumulator>,
+  designationById: Map<string, string>
+) {
+  const leadEmployeeIds = new Set(
+    [...designationById.entries()]
+      .filter(([, designation]) => isShiftLeadDesignation(designation))
+      .map(([employeeId]) => employeeId)
+  );
+
+  for (const leadId of leadEmployeeIds) {
+    const designerKey = roleScopedRowKey(leadId, "designer");
+    const qcKey = roleScopedRowKey(leadId, "qc");
+    const designerAcc = map.get(designerKey);
+    const qcAcc = map.get(qcKey);
+
+    if (designerAcc && qcAcc) {
+      mergeEmployeeAccumulators(designerAcc, qcAcc);
+      map.delete(qcKey);
+      continue;
+    }
+
+    if (qcAcc && !designerAcc) {
+      qcAcc.role = "designer";
+      map.set(designerKey, qcAcc);
+      map.delete(qcKey);
+    }
+  }
 }
 
 function touchEmployee(
@@ -358,6 +397,14 @@ export async function buildShiftEmployeeRows(input: {
     for (const q of order.qcs) {
       touchEmployee(map, q.qcName, "qc", order.orderId);
     }
+    for (const item of order.items) {
+      if (item.designerName) {
+        touchEmployee(map, item.designerName, "designer", order.orderId);
+      }
+      if (item.qcName) {
+        touchEmployee(map, item.qcName, "qc", order.orderId);
+      }
+    }
   }
 
   for (const acc of map.values()) {
@@ -391,6 +438,8 @@ export async function buildShiftEmployeeRows(input: {
       : [];
   const designationById = new Map(employees.map((e) => [e.employeeId, e.designation]));
   const nameById = new Map(employees.map((e) => [e.employeeId, e.name]));
+
+  mergeShiftLeadAccumulators(map, designationById);
 
   let rows: ShiftEmployeeRow[] = [...map.values()].map((acc) => {
     const merged = mergeIntervals(acc.intervals);
@@ -435,14 +484,11 @@ export async function buildShiftEmployeeRows(input: {
     rows = rows.filter((r) => r.workState === "working");
   }
 
-  return rows.sort((a, b) => {
-    const rank = (state: ShiftEmployeeWorkState) =>
-      state === "working" ? 0 : state === "idle" ? 1 : 2;
-    const rankDiff = rank(a.workState) - rank(b.workState);
-    if (rankDiff !== 0) return rankDiff;
-    if (b.activeFileCount !== a.activeFileCount) return b.activeFileCount - a.activeFileCount;
-    return a.name.localeCompare(b.name);
-  });
+  return sortShiftDashboardEmployeeRows(rows);
+}
+
+export function sortShiftDashboardEmployeeRows(rows: ShiftEmployeeRow[]): ShiftEmployeeRow[] {
+  return [...rows].sort((a, b) => compareShiftDashboardEmployees(a, b));
 }
 
 export function summarizeEmployeeWorkStates(rows: ShiftEmployeeRow[]) {
@@ -551,8 +597,9 @@ export async function buildRosterOnDutyEmployeeRows(
       const dbEmployee = employeeById.get(assignment.employeeId);
       const designation = dbEmployee?.designation ?? null;
       const role = rosterRoleFromDesignation(designation);
-      const activeFileCount =
-        role === "qc"
+      const activeFileCount = isShiftLeadDesignation(designation)
+        ? (designerActive.get(assignment.employeeId) ?? 0) + (qcActive.get(assignment.employeeId) ?? 0)
+        : role === "qc"
           ? (qcActive.get(assignment.employeeId) ?? 0)
           : (designerActive.get(assignment.employeeId) ?? 0);
 
@@ -571,27 +618,85 @@ export async function buildRosterOnDutyEmployeeRows(
         assignedOrderCount: 0,
       };
     })
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => compareShiftDashboardEmployees(a, b));
 }
 
-/** Merge floor activity rows with on-duty roster; floor rows win when both exist. */
+/** Merge floor activity rows with on-duty roster; floor metrics win when both exist. */
 export function mergeFloorAndRosterEmployees(
   floor: ShiftEmployeeRow[],
   roster: ShiftEmployeeRow[]
 ): ShiftEmployeeRow[] {
   const merged = new Map<string, ShiftEmployeeRow>();
-  for (const row of floor) {
-    merged.set(row.employeeId ?? row.employeeKey, row);
-  }
   for (const row of roster) {
-    const key = row.employeeId ?? row.employeeKey;
-    if (!merged.has(key)) merged.set(key, row);
+    merged.set(employeeRowKey(row), row);
   }
-  return [...merged.values()].sort((a, b) => {
-    const rank = (state: ShiftEmployeeWorkState) =>
-      state === "working" ? 0 : state === "idle" ? 1 : 2;
-    const rankDiff = rank(a.workState) - rank(b.workState);
-    if (rankDiff !== 0) return rankDiff;
-    return a.name.localeCompare(b.name);
+  for (const row of floor) {
+    const key = employeeRowKey(row);
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, row);
+      continue;
+    }
+    merged.set(key, {
+      ...existing,
+      role: row.role,
+      workState: row.workState,
+      paceStatus: row.paceStatus,
+      lastActiveAt: row.lastActiveAt ?? existing.lastActiveAt,
+      activeFileCount: row.activeFileCount,
+      totalFilesWorked: row.totalFilesWorked,
+      totalWorkingSeconds: row.totalWorkingSeconds,
+      assignedOrderCount: row.assignedOrderCount,
+    });
+  }
+  return sortShiftDashboardEmployeeRows([...merged.values()]);
+}
+
+export async function applyGlobalActiveFileCounts(
+  rows: ShiftEmployeeRow[]
+): Promise<ShiftEmployeeRow[]> {
+  if (rows.length === 0) return rows;
+
+  const [designerActive, qcActive] = await Promise.all([
+    getActiveFileCountsByEmployeeId("designer"),
+    getActiveFileCountsByEmployeeId("qc"),
+  ]);
+
+  return rows.map((row) => {
+    const employeeId = row.employeeId;
+    if (!employeeId) return row;
+
+    const globalCount = isShiftLeadDesignation(row.designation)
+      ? (designerActive.get(employeeId) ?? 0) + (qcActive.get(employeeId) ?? 0)
+      : row.role === "qc"
+        ? (qcActive.get(employeeId) ?? 0)
+        : (designerActive.get(employeeId) ?? 0);
+
+    if (globalCount <= row.activeFileCount) return row;
+    return { ...row, activeFileCount: globalCount };
   });
 }
+
+export const shiftEmployeeRowsTestUtils = {
+  addDesignerIntervals,
+  addQcIntervals,
+  mergeEmployeeAccumulators,
+  createAccumulator(
+    role: "designer" | "qc",
+    employeeKey = "1001",
+    employeeId: string | null = "1001"
+  ): EmployeeAccumulator {
+    return {
+      employeeKey,
+      employeeId,
+      name: "Test",
+      role,
+      assignmentLabels: new Set(),
+      assignedOrderIds: new Set(),
+      activeFileCount: 0,
+      totalFilesWorked: 0,
+      intervals: [],
+      lastActiveAt: null,
+    };
+  },
+};

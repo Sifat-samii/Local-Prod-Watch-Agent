@@ -1,13 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { getExtension, isImageFile } from "./folder-utils";
-import { markCorrectionPickup, markCorrectionSubmitted } from "./correction-workflow";
+import { recordCorrectionResubmit } from "./correction-workflow";
 import { prisma } from "./db";
 import { WRONG_FOLDER_CLEAR_FIELDS } from "./wrong-folder-recovery";
-import {
-  recordWorkflowTransitionFact,
-  updateWorkflowItemWithFacts,
-} from "./phase2-facts";
-import { createIssueForFlag } from "./issue-lifecycle";
+import { updateWorkflowItemWithFacts } from "./phase2-facts";
 
 export { WRONG_FOLDER_CLEAR_FIELDS };
 
@@ -145,31 +141,14 @@ export function buildInProgressPatch(options: {
 }
 
 /** need_correction pickup: resume normal in_progress editing with a fresh timer. */
-export function buildNeedCorrectionPickupPatch(options: {
-  fileName: string;
-  designerLabel: string;
-  occurredAt: Date;
-}): Prisma.WorkflowItemUpdateInput {
-  return {
-    status: "in_progress",
-    ...latestImageFileData(options.fileName),
-    designerName: options.designerLabel,
-    inProgressAt: options.occurredAt,
-    claimedAt: null,
-    isReverted: false,
-    qcName: null,
-    needQcAt: null,
-    needQcFileName: null,
-    inQcAt: null,
-    qcInProgressAt: null,
-    completedAt: null,
-    completedFileName: null,
-    editDurationSeconds: null,
-    qcDurationSeconds: null,
-    durationInferred: false,
-    ...WRONG_FOLDER_CLEAR_FIELDS,
-  };
-}
+export {
+  applyCorrectionPickupTransition,
+  applyNeedCorrectionSubmitTransition,
+  buildNeedCorrectionPatch,
+  buildNeedCorrectionPickupPatch,
+  type QcItemForCorrection,
+  type WorkflowItemForCorrectionPickup,
+} from "./correction-workflow";
 
 export function buildNeedQcSubmitPatch(options: {
   fileName: string;
@@ -238,114 +217,6 @@ export function buildQcInProgressPatch(options: {
   };
 }
 
-export function buildNeedCorrectionPatch(): Prisma.WorkflowItemUpdateInput {
-  return {
-    status: "need_correction",
-    completedAt: null,
-    completedFileName: null,
-    qcDurationSeconds: null,
-    ...WRONG_FOLDER_CLEAR_FIELDS,
-  };
-}
-
-export type QcItemForCorrection = {
-  id: string;
-  orderId: string;
-  baseName: string;
-  status: string;
-  designerName: string | null;
-  qcName: string | null;
-};
-
-/** QC reject: qc_in_progress -> need_correction with log, flag, and file instance. */
-export async function applyNeedCorrectionSubmitTransition(
-  item: QcItemForCorrection,
-  options: {
-    fileName: string;
-    filePath: string;
-    relativePath: string;
-    occurredAt: Date;
-  }
-): Promise<boolean> {
-  if (item.status !== "qc_in_progress" || !item.qcName) return false;
-
-  const applied = await prisma.$transaction(async (tx) => {
-    const statusUpdate = await tx.workflowItem.updateMany({
-      where: { id: item.id, status: item.status },
-      data: buildNeedCorrectionPatch() as Prisma.WorkflowItemUpdateManyMutationInput,
-    });
-    if (statusUpdate.count === 0) return false;
-
-    await tx.fileInstance.deleteMany({
-      where: { workflowItemId: item.id, folderType: "qc" },
-    });
-
-    const previousCorrections = await tx.correctionLog.count({
-      where: { workflowItemId: item.id },
-    });
-    const correctionNumber = previousCorrections + 1;
-    const correction = await tx.correctionLog.create({
-      data: {
-        orderId: item.orderId,
-        workflowItemId: item.id,
-        fileName: options.fileName,
-        baseName: item.baseName,
-        correctionNumber,
-        designerName: item.designerName,
-        qcName: item.qcName,
-        filePath: options.filePath,
-        occurredAt: options.occurredAt,
-      },
-    });
-
-    await recordWorkflowTransitionFact(tx, {
-      item,
-      nextStatus: "need_correction",
-      attemptNumber: correctionNumber,
-      correctionLogId: correction.id,
-    });
-
-    await tx.fileInstance.create({
-      data: {
-        workflowItemId: item.id,
-        fileName: options.fileName,
-        relativePath: options.relativePath,
-        folderType: "need_correction",
-        statusAtDetect: "need_correction",
-        designerName: item.designerName,
-        qcName: item.qcName,
-        detectedAt: options.occurredAt,
-      },
-    });
-
-    const existingCorrectionFlag = await tx.fileFlag.findFirst({
-      where: { orderId: item.orderId, workflowItemId: item.id, flagType: "correction" },
-      orderBy: { createdAt: "desc" },
-    });
-    if (existingCorrectionFlag) {
-      await createIssueForFlag(tx, existingCorrectionFlag);
-      await tx.fileFlag.update({
-        where: { id: existingCorrectionFlag.id },
-        data: { details: `correction x ${correctionNumber}`, fileName: options.fileName },
-      });
-    } else {
-      const flag = await tx.fileFlag.create({
-        data: {
-          orderId: item.orderId,
-          workflowItemId: item.id,
-          flagType: "correction",
-          details: `correction x ${correctionNumber}`,
-          fileName: options.fileName,
-        },
-      });
-      await createIssueForFlag(tx, flag);
-    }
-    return true;
-  });
-
-  return applied;
-}
-
 export function buildCompletedPatch(options: {
   fileName: string;
   occurredAt: Date;
@@ -378,43 +249,13 @@ export function canSubmitItemToNeedQc(item: WorkflowItemForTransition): boolean 
   return item.status === "in_progress";
 }
 
-export async function applyCorrectionPickupTransition(
-  item: WorkflowItemForTransition,
-  options: {
-    fileName: string;
-    designerLabel: string;
-    occurredAt: Date;
-    clearNeedCorrectionInstances?: boolean;
-  }
-): Promise<boolean> {
-  if (item.status !== "need_correction") return false;
-
-  if (options.clearNeedCorrectionInstances) {
-    await prisma.fileInstance.deleteMany({
-      where: { workflowItemId: item.id, folderType: "need_correction" },
-    });
-  }
-
-  await updateWorkflowItemWithFacts(
-    item,
-    buildNeedCorrectionPickupPatch({
-      fileName: options.fileName,
-      designerLabel: options.designerLabel,
-      occurredAt: options.occurredAt,
-    }),
-    { nextStatus: "in_progress" }
-  );
-  await markCorrectionPickup(item.id, options.designerLabel, options.occurredAt);
-  return true;
-}
-
 export async function applyNeedQcSubmitTransition(
   item: WorkflowItemForTransition,
   options: { fileName: string; occurredAt: Date }
 ): Promise<boolean> {
   if (!canSubmitItemToNeedQc(item)) return false;
 
-  await markCorrectionSubmitted(item.id, options.occurredAt);
+  await recordCorrectionResubmit(item.id, options.occurredAt);
 
   const { editDurationSeconds, durationInferred } = computeEditDurationSeconds(
     item.inProgressAt,

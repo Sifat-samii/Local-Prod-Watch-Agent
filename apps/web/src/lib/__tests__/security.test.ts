@@ -12,6 +12,7 @@ import {
 } from "@/lib/login-rate-limit";
 import { isSameOriginRequest, isUnsafeMethod } from "@/lib/request-security";
 import { assertProductionSecrets, getProductionSecretIssues } from "@/lib/env-guard";
+import { isSessionCookieSecure } from "@/lib/session-cookie";
 
 function legacySessionToken(payload: object, secret: string): string {
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -179,6 +180,45 @@ describe("login rate limiting", () => {
 
     recordSuccessfulLogin(key);
     expect(checkLoginRateLimit(key, now + 7).allowed).toBe(true);
+  });
+});
+
+describe("session cookie security", () => {
+  const originalNodeEnv = process.env.NODE_ENV;
+  const originalAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+  const originalCookieSecure = process.env.SESSION_COOKIE_SECURE;
+
+  afterEach(() => {
+    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalNodeEnv;
+    if (originalAppUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+    else process.env.NEXT_PUBLIC_APP_URL = originalAppUrl;
+    if (originalCookieSecure === undefined) delete process.env.SESSION_COOKIE_SECURE;
+    else process.env.SESSION_COOKIE_SECURE = originalCookieSecure;
+  });
+
+  it("disables Secure cookies for on-prem HTTP deployments", () => {
+    process.env.NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_APP_URL = "http://192.168.0.112:3000";
+    delete process.env.SESSION_COOKIE_SECURE;
+
+    expect(isSessionCookieSecure()).toBe(false);
+  });
+
+  it("enables Secure cookies for HTTPS production deployments", () => {
+    process.env.NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_APP_URL = "https://tracker.example.com";
+    delete process.env.SESSION_COOKIE_SECURE;
+
+    expect(isSessionCookieSecure()).toBe(true);
+  });
+
+  it("honors explicit SESSION_COOKIE_SECURE overrides", () => {
+    process.env.NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_APP_URL = "https://tracker.example.com";
+    process.env.SESSION_COOKIE_SECURE = "false";
+
+    expect(isSessionCookieSecure()).toBe(false);
   });
 });
 

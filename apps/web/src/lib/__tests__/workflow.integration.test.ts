@@ -582,6 +582,7 @@ describe("workflow integration", () => {
     const correction = await prisma.correctionLog.findFirst({ where: { workflowItemId: updated!.id } });
     expect(correction?.reclaimedByDesigner).toBe("Abul Kalam_1474");
     expect(correction?.reclaimedAt).toBeTruthy();
+    expect(correction?.correctionFolderDurationSeconds).not.toBeNull();
     expect(correction?.correctionDurationSeconds).toBeNull();
   });
 
@@ -625,7 +626,7 @@ describe("workflow integration", () => {
     expect(updated?.designerName).toBe("Abul Kalam_1474");
   });
 
-  it("Need Correction pickup via reconcile prefers designer when copy leaves file in both folders", async () => {
+  it("Need Correction stays need_correction while a correction copy remains on disk", async () => {
     const { order, dir } = await setupOrder(["ProductFolder/photo.jpg"]);
     const designerFile = path.join(dir, "Abul Kalam_1474", "ProductFolder", "photo.psd");
     const needQcFile = path.join(dir, "_Need_QC", "photo.psd");
@@ -656,8 +657,7 @@ describe("workflow integration", () => {
     await reconcileOrderFromDisk(order.id, dir);
 
     updated = await item(order.id, "photo", "ProductFolder/photo.jpg");
-    expect(updated?.status).toBe("in_progress");
-    expect(updated?.designerName).toBe("Abul Kalam_1474");
+    expect(updated?.status).toBe("need_correction");
   });
 
   it("Need Correction pickup returns to Need QC via normal In Progress submit", async () => {

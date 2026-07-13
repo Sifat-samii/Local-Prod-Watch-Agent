@@ -7,6 +7,19 @@ export const NEED_CORRECTION_FOLDER_NAME = "_Need_Correction";
 export const QC_DONE_FOLDER_NAME = "_QC_Done";
 export const FINAL_DONE_FOLDER_NAME = "_Final Done";
 
+/** `_Final Done` sibling folder in the same directory as the main order folder. */
+export function resolveFinalDoneRootBesideMainOrder(mainFolderPath: string): string {
+  const mainResolved = path.resolve(mainFolderPath.trim());
+  return path.resolve(path.dirname(mainResolved), FINAL_DONE_FOLDER_NAME);
+}
+
+/** Create `_Final Done` beside the main order when missing; reuse when it already exists. */
+export async function ensureFinalDoneRootBesideMainOrder(mainFolderPath: string): Promise<string> {
+  const finalDoneRootPath = resolveFinalDoneRootBesideMainOrder(mainFolderPath);
+  await fs.mkdir(finalDoneRootPath, { recursive: true });
+  return finalDoneRootPath;
+}
+
 export const SYSTEM_ORDER_FOLDERS = [
   NEED_QC_FOLDER_NAME,
   NEED_CORRECTION_FOLDER_NAME,
