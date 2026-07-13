@@ -50,6 +50,7 @@ interface EmployeeStat {
 }
 
 type ShiftOption = { id: string; name: string };
+type AdminRangeFilters = { workDate: string; shiftId: string; fromDate?: string; toDate?: string };
 
 function StatCard({ label, value, accent }: { label: string; value: string | number; accent?: "danger" | "success" }) {
   const accentClass =
@@ -81,7 +82,7 @@ export default function AdminEmployeesContent() {
   const [search, setSearch] = useState("");
   const [employees, setEmployees] = useState<EmployeeStat[]>([]);
   const [shifts, setShifts] = useState<ShiftOption[]>([]);
-  const [filters, setFilters] = useState({ workDate: "", shiftId: "" });
+  const [filters, setFilters] = useState<AdminRangeFilters>({ workDate: "", shiftId: "" });
   const [windowRange, setWindowRange] = useState<{ start: string; end: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -158,6 +159,8 @@ export default function AdminEmployeesContent() {
       {filters.workDate && filters.shiftId ? (
         <AdminFilterBar
           workDate={filters.workDate}
+          fromDate={filters.fromDate}
+          toDate={filters.toDate}
           shiftId={filters.shiftId}
           shifts={shifts}
           shiftName={shiftName}

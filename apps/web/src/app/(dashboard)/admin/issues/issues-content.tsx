@@ -286,6 +286,8 @@ export default function AdminIssuesContent() {
 
       <AdminFilterBar
         workDate={report.filters.workDate}
+        fromDate={report.filters.fromDate}
+        toDate={report.filters.toDate}
         shiftId={report.filters.shiftId}
         shifts={shifts}
         isLive={report.filters.isLive}

@@ -73,6 +73,8 @@ import {
   latestImageFileData,
 } from "./workflow-transitions";
 import { ensureFinalDoneDeliveryFolders } from "./designer-folders";
+import { createFileFlagWithIssue, ensureIssueForFlag } from "./issue-lifecycle";
+import { updateWorkflowItemWithFacts } from "./phase2-facts";
 import { shouldIncludeInClientDeliveryTree } from "./folder-utils";
 import { extractDeliveryFolderPrefixes } from "./qc2-delivery";
 
@@ -279,9 +281,7 @@ async function createFlag(
   workflowItemId?: string,
   fileName?: string
 ) {
-  await prisma.fileFlag.create({
-    data: { orderId, flagType, details, workflowItemId, fileName },
-  });
+  await createFileFlagWithIssue({ orderId, flagType, details, workflowItemId, fileName });
 }
 
 async function createPersistentFlag(
@@ -299,7 +299,10 @@ async function createPersistentFlag(
       fileName: fileName ?? null,
     },
   });
-  if (existing) return;
+  if (existing) {
+    await ensureIssueForFlag(existing);
+    return;
+  }
   await createFlag(orderId, flagType, details, workflowItemId, fileName);
 }
 
@@ -664,15 +667,16 @@ async function promoteItemToDesignerInProgress(
 
   if (!needsStatusUpdate && !item.hasWrongFolderStatus) return false;
 
-  await prisma.workflowItem.update({
-    where: { id: item.id },
-    data: buildInProgressPatch({
+  await updateWorkflowItemWithFacts(
+    { ...item, orderId },
+    buildInProgressPatch({
       fileName,
       designerLabel,
       occurredAt,
       inProgressAt: nextInProgressAt,
     }),
-  });
+    { nextStatus: "in_progress" }
+  );
 
   const existingInstance = await prisma.fileInstance.findFirst({
     where: { workflowItemId: item.id, relativePath: rel },
@@ -815,16 +819,17 @@ export async function processFileDeleted(
     await prisma.fileInstance.deleteMany({
       where: { workflowItemId: item.id, folderType: "need_qc" },
     });
-    await prisma.workflowItem.update({
-      where: { id: item.id },
-      data: {
+    await updateWorkflowItemWithFacts(
+      item,
+      {
         status: "in_progress",
         needQcAt: null,
         needQcFileName: null,
         editDurationSeconds: null,
         durationInferred: false,
       },
-    });
+      { nextStatus: "in_progress", outcome: "returned" }
+    );
     await logEvent(orderId, shiftId, "reverted_from_need_qc", filePath, fileName, item.id, filePath);
     return;
   }
@@ -910,9 +915,9 @@ export async function processFileMoved(
       await prisma.fileInstance.deleteMany({
         where: { workflowItemId: existing.id, folderType: "qc" },
       });
-      await prisma.workflowItem.update({
-        where: { id: existing.id },
-        data: {
+      await updateWorkflowItemWithFacts(
+        existing,
+        {
           status: "need_qc",
           ...latestImageFileData(fileName),
           needQcFileName: fileName,
@@ -924,7 +929,8 @@ export async function processFileMoved(
           wrongFolderDetails: null,
           wrongFolderAt: null,
         },
-      });
+        { nextStatus: "need_qc", outcome: "reverted" }
+      );
       await ensureFileInstance({
         workflowItemId: existing.id,
         fileName,
@@ -1184,9 +1190,8 @@ export async function processNeedQcPaste(
       existing.id,
       fileName
     );
-    await prisma.workflowItem.update({
-      where: { id: existing.id },
-      data: buildQcRevertPatch(fileName),
+    await updateWorkflowItemWithFacts(existing, buildQcRevertPatch(fileName), {
+      nextStatus: "need_qc",
     });
     await ensureFileInstance({
       workflowItemId: existing.id,
@@ -1383,14 +1388,15 @@ export async function processQcFolderPaste(
     }
   }
 
-  await prisma.workflowItem.update({
-    where: { id: item.id },
-    data: buildQcInProgressPatch({
+  await updateWorkflowItemWithFacts(
+    item,
+    buildQcInProgressPatch({
       fileName,
       qcName: parsed.folderName,
       occurredAt,
     }),
-  });
+    { nextStatus: "qc_in_progress" }
+  );
 
   await prisma.fileInstance.create({
     data: {
@@ -1549,14 +1555,15 @@ export async function processReadyToDeliverPaste(
   const qcStartAt = qcInProgressAt ?? matchItem.qcInProgressAt ?? matchItem.inQcAt;
   const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt);
 
-  await prisma.workflowItem.update({
-    where: { id: matchItem.id },
-    data: buildCompletedPatch({
+  await updateWorkflowItemWithFacts(
+    matchItem,
+    buildCompletedPatch({
       fileName,
       occurredAt,
       ...(qcDurationSeconds != null ? { qcDurationSeconds } : {}),
     }),
-  });
+    { nextStatus: "completed" }
+  );
 
   if (recoveredFromRevert) {
     await prisma.fileInstance.deleteMany({

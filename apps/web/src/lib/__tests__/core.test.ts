@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { classifyAgentEventRefreshTier } from "@/lib/event-router";
 import type { AgentEventPayload } from "@production-tracker/shared-types";
 import {
@@ -86,6 +86,8 @@ import {
   buildShiftColumnSections,
   shiftCodeFromHour,
   countRosterOnDuty,
+  resolveActiveRosterWeekLabel,
+  resolveRosterOnDutyRowsForDate,
 } from "@/lib/weekly-shift-roster-import";
 import {
   buildWorkflowItemTimeline,
@@ -410,7 +412,7 @@ describe("time tracking batches and variance", () => {
       readyToUploadAt: null,
     });
 
-    expect(qc2.minutesPerFile).toBe(150);
+    expect(qc2.minutesPerFile).toBe(1.25);
     expect(qc2.windowStart?.toISOString()).toBe(finalQcAt.toISOString());
     expect(qc2.windowEnd?.toISOString()).toBe(finalQcCompletedAt.toISOString());
   });
@@ -434,7 +436,7 @@ describe("time tracking batches and variance", () => {
       readyToUploadAt: null,
     });
 
-    expect(qc2.minutesPerFile).toBe(149);
+    expect(qc2.minutesPerFile).toBe(1.5);
     expect(qc2.windowStart?.toISOString()).toBe("2026-01-01T22:00:00.000Z");
     expect(qc2.windowEnd?.toISOString()).toBe(finalQcCompletedAt.toISOString());
   });
@@ -565,7 +567,7 @@ describe("time tracking batches and variance", () => {
     expect(report.qc1Batches).toHaveLength(1);
   });
 
-  it("shows live QC1 timing for files currently in QC", () => {
+  it("keeps live QC1 attempts incomplete until a completion event exists", () => {
     const qcStarted = new Date("2026-01-01T23:48:00.000Z");
     const now = new Date("2026-01-02T00:00:00.000Z");
     const item = {
@@ -604,13 +606,16 @@ describe("time tracking batches and variance", () => {
       items: [item],
     });
 
-    expect(report.files[0]?.allocatedQc1Minutes).toBe(12);
+    expect(report.files[0]?.allocatedQc1Minutes).toBeNull();
     expect(report.files[0]?.allocatedQc2Minutes).toBeNull();
-    expect(report.files[0]?.totalActualMinutes).toBe(22);
-    expect(report.files[0]?.gapTotalMinutes).toBe(7);
-    expect(report.qc1Batches).toHaveLength(0);
-    expect(report.summary.averageQc1Minutes).toBe(12);
-    expect(report.summary.averageActualMinutes).toBe(22);
+    expect(report.files[0]?.totalActualMinutes).toBe(10);
+    expect(report.files[0]?.gapTotalMinutes).toBe(-5);
+    expect(report.qc1Batches).toHaveLength(1);
+    expect(report.summary.averageQc1Minutes).toBeNull();
+    expect(report.summary.filesWithTotal).toBe(0);
+    expect(report.summary.averageActualMinutes).toBeNull();
+    expect(report.summary.averageTargetMinutes).toBe(15);
+    expect(report.summary.averageGapMinutes).toBeNull();
   });
 
   it("exposes QC2 per-file minutes only after Complete QC2 and Final QC", () => {
@@ -715,17 +720,17 @@ describe("time tracking batches and variance", () => {
 
     const img2 = report.files.find((file) => file.workflowItemId === "img2");
     expect(img2?.allocatedProductionMinutes).toBe(14);
-    expect(img2?.allocatedQc1Minutes).toBe(2.5);
-    expect(img2?.allocatedQc2Minutes).toBe(150);
-    expect(img2?.totalActualMinutes).toBe(166.5);
-    expect(img2?.gapTotalMinutes).toBe(151.5);
+    expect(img2?.allocatedQc1Minutes).toBe(2);
+    expect(img2?.allocatedQc2Minutes).toBe(75);
+    expect(img2?.totalActualMinutes).toBe(91);
+    expect(img2?.gapTotalMinutes).toBe(76);
     expect(report.summary.averageProductionMinutes).toBe(13);
     expect(report.summary.averageQc1Minutes).toBe(2.5);
-    expect(report.summary.averageQc2Minutes).toBe(150);
+    expect(report.summary.averageQc2Minutes).toBe(75);
     // Per-file QC stage = QC1 + QC2; average across files.
-    expect(report.summary.averageQcMinutes).toBe(152.5);
-    expect(report.summary.averageQcGapMinutes).toBe(148.5);
-    expect(report.summary.averageActualMinutes).toBe(165.5);
+    expect(report.summary.averageQcMinutes).toBe(77.5);
+    expect(report.summary.averageQcGapMinutes).toBe(73.5);
+    expect(report.summary.averageActualMinutes).toBe(90.5);
   });
 
   it("sums partial stage minutes into total when QC stages are incomplete", () => {
@@ -745,6 +750,183 @@ describe("time tracking batches and variance", () => {
     ).toBe(17);
   });
 
+  it("preserves correction production and QC1 attempts as separate displayed durations", () => {
+    const report = buildCategoryTimeReport({
+      orderId: "correction-order",
+      folderName: "Correction Order",
+      imageCategory: "Retouch",
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt: null,
+      items: [
+        {
+          id: "corrected-file",
+          baseName: "corrected",
+          rawFileName: "corrected.tif",
+          designerName: "Designer A",
+          qcName: "QC A",
+          editDurationSeconds: null,
+          qcDurationSeconds: null,
+          inProgressAt: null,
+          qcInProgressAt: null,
+          inQcAt: null,
+          needQcAt: null,
+          completedAt: null,
+          finalQcAt: null,
+          finalQcCompletedAt: null,
+          durationInferred: false,
+          status: "completed",
+          hasFinalQc: false,
+          shiftId: "shift-a",
+          correctionCount: 1,
+          stageAttempts: [
+            {
+              workflowItemId: "corrected-file",
+              stage: "production",
+              attemptNumber: 1,
+              correctionCycle: 0,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:00:00.000Z"),
+              completedAt: new Date("2026-07-13T10:10:00.000Z"),
+              completionStatus: "need_qc",
+            },
+            {
+              workflowItemId: "corrected-file",
+              stage: "production",
+              attemptNumber: 2,
+              correctionCycle: 1,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:20:00.000Z"),
+              completedAt: new Date("2026-07-13T10:25:00.000Z"),
+              completionStatus: "need_qc",
+            },
+            {
+              workflowItemId: "corrected-file",
+              stage: "qc1",
+              attemptNumber: 1,
+              correctionCycle: 0,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:10:00.000Z"),
+              completedAt: new Date("2026-07-13T10:14:00.000Z"),
+              completionStatus: "rejected",
+            },
+            {
+              workflowItemId: "corrected-file",
+              stage: "qc1",
+              attemptNumber: 2,
+              correctionCycle: 1,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:25:00.000Z"),
+              completedAt: new Date("2026-07-13T10:32:00.000Z"),
+              completionStatus: "reverted",
+            },
+            {
+              workflowItemId: "corrected-file",
+              stage: "qc1",
+              attemptNumber: 3,
+              correctionCycle: 1,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:35:00.000Z"),
+              completedAt: new Date("2026-07-13T10:38:00.000Z"),
+              completionStatus: "approved",
+            },
+          ],
+        },
+      ],
+    });
+
+    const file = report.files[0]!;
+    expect(file.correctionCount).toBe(1);
+    expect(file.productionAttempts.map((attempt) => attempt.minutes)).toEqual([10, 5]);
+    expect(file.qc1Attempts.map((attempt) => attempt.minutes)).toEqual([4, 3]);
+    expect(file.allocatedProductionMinutes).toBe(15);
+    expect(file.allocatedQc1Minutes).toBe(7);
+  });
+
+  it("discards unfinished production reverts and completed QC revert spans", () => {
+    const report = buildCategoryTimeReport({
+      orderId: "revert-order",
+      folderName: "Revert Order",
+      imageCategory: null,
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt: null,
+      items: [
+        {
+          id: "reverted-file",
+          baseName: "reverted",
+          rawFileName: "reverted.tif",
+          designerName: "Designer A",
+          qcName: "QC A",
+          editDurationSeconds: null,
+          qcDurationSeconds: null,
+          inProgressAt: null,
+          qcInProgressAt: null,
+          inQcAt: null,
+          needQcAt: null,
+          completedAt: null,
+          finalQcAt: null,
+          finalQcCompletedAt: null,
+          durationInferred: false,
+          status: "completed",
+          hasFinalQc: false,
+          correctionCount: 0,
+          stageAttempts: [
+            {
+              workflowItemId: "reverted-file",
+              stage: "production",
+              attemptNumber: 1,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:00:00.000Z"),
+              completedAt: null,
+              completionStatus: null,
+            },
+            {
+              workflowItemId: "reverted-file",
+              stage: "production",
+              attemptNumber: 2,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:20:00.000Z"),
+              completedAt: new Date("2026-07-13T10:25:00.000Z"),
+              completionStatus: "need_qc",
+            },
+            {
+              workflowItemId: "reverted-file",
+              stage: "qc1",
+              attemptNumber: 1,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:25:00.000Z"),
+              completedAt: new Date("2026-07-13T10:35:00.000Z"),
+              completionStatus: "reverted",
+            },
+            {
+              workflowItemId: "reverted-file",
+              stage: "qc1",
+              attemptNumber: 2,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:40:00.000Z"),
+              completedAt: new Date("2026-07-13T10:43:00.000Z"),
+              completionStatus: "approved",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(report.files[0]?.productionAttempts.map((attempt) => attempt.minutes)).toEqual([5]);
+    expect(report.files[0]?.qc1Attempts.map((attempt) => attempt.minutes)).toEqual([3]);
+    expect(report.files[0]?.correctionCount).toBe(0);
+  });
+
   it("sorts timed files before files without recorded timing", () => {
     const sorted = sortFileTimeBreakdowns([
       {
@@ -759,6 +941,9 @@ describe("time tracking batches and variance", () => {
         productionBatchSize: 0,
         qc1BatchKey: null,
         qc1BatchSize: 0,
+        correctionCount: 0,
+        productionAttempts: [],
+        qc1Attempts: [],
         rawProductionMinutes: null,
         rawQc1Minutes: null,
         rawQc2Minutes: null,
@@ -785,6 +970,9 @@ describe("time tracking batches and variance", () => {
         productionBatchSize: 1,
         qc1BatchKey: null,
         qc1BatchSize: 1,
+        correctionCount: 0,
+        productionAttempts: [{ attemptNumber: 1, minutes: 10, batchSize: 1 }],
+        qc1Attempts: [{ attemptNumber: 1, minutes: 4, batchSize: 1 }],
         rawProductionMinutes: 10,
         rawQc1Minutes: 4,
         rawQc2Minutes: null,
@@ -1121,10 +1309,12 @@ describe("weekly-shift-roster-import", () => {
       "2026-07-08",
       "2026-07-09",
       "2026-07-10",
+      "2026-07-11",
+      "2026-07-12",
     ]);
   });
 
-  it("includes Saturday when the roster week range extends to a sixth day", () => {
+  it("normalizes roster weeks to Monday through Sunday", () => {
     const extendedHeader = "Week 28_2026 (06 July 2026 to 11 July 2026),,,,,\n";
     const meta = parseWeekMetaFromCsv(extendedHeader + sampleRows);
 
@@ -1135,6 +1325,7 @@ describe("weekly-shift-roster-import", () => {
       "2026-07-09",
       "2026-07-10",
       "2026-07-11",
+      "2026-07-12",
     ]);
   });
 
@@ -1164,6 +1355,7 @@ describe("weekly-shift-roster-import", () => {
       "2026-07-16",
       "2026-07-17",
       "2026-07-18",
+      "2026-07-19",
     ]);
     expect(roster).toHaveLength(3);
     expect(roster.find((e) => e.employeeId === "1086")?.shiftCode).toBe("A");
@@ -1171,10 +1363,50 @@ describe("weekly-shift-roster-import", () => {
     expect(roster.find((e) => e.employeeId === "1032")?.shiftCode).toBe("C");
   });
 
+  it("promotes the uploaded next roster week when today enters its Monday-Sunday range", async () => {
+    const findFirst = vi.fn(async ({ where }: { where: { weekLabel?: { in: string[] } } }) => {
+      const labels = where.weekLabel?.in ?? [];
+      return labels.includes("29_2026") ? { weekLabel: "29_2026" } : null;
+    });
+
+    const label = await resolveActiveRosterWeekLabel(
+      { weeklyShiftAssignment: { findFirst } } as never,
+      { activeWeekLabel: "28_2026", nextWeekLabel: "29_2026" },
+      new Date("2026-07-13T10:00:00+06:00")
+    );
+
+    expect(label).toBe("29_2026");
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ weekLabel: { in: ["29_2026", "28_2026"] } }),
+      })
+    );
+  });
+
   it("maps wall-clock hour to shift code", () => {
     expect(shiftCodeFromHour(8)).toBe("A");
     expect(shiftCodeFromHour(16)).toBe("B");
     expect(shiftCodeFromHour(23)).toBe("C");
+  });
+
+  it("derives current-day roster rows across the full Monday-Sunday week", () => {
+    const rows = [
+      {
+        employeeId: "1001",
+        shiftCode: "A",
+        shiftStartAt: new Date("2026-07-13T07:00:00+06:00"),
+        shiftEndAt: new Date("2026-07-13T15:00:00+06:00"),
+        weekStart: new Date("2026-07-13T00:00:00+06:00"),
+        weekEnd: new Date("2026-07-19T23:59:59.999+06:00"),
+      },
+    ];
+    const sundayMorning = new Date("2026-07-19T08:00:00+06:00");
+    const resolvedRows = resolveRosterOnDutyRowsForDate(rows, sundayMorning);
+
+    expect(countRosterOnDuty(resolvedRows, sundayMorning)).toBe(1);
+    expect(resolvedRows[0]?.shiftStartAt.toISOString()).toBe(
+      new Date("2026-07-19T07:00:00+06:00").toISOString()
+    );
   });
 
   it("counts on-duty roster after midnight during overnight Shift C", () => {
@@ -1735,4 +1967,3 @@ describe("workflow-item-preview", () => {
     expect(isBrowserPreviewableImage("photo.psd")).toBe(false);
   });
 });
-

@@ -6,7 +6,8 @@ import { deleteOrderById } from "@/lib/delete-order";
 import { disableAgentWatchForOrder } from "@/lib/event-router";
 import { isCategoryFinalQcCompleted } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
-import { recordAuditEvent } from "@/lib/audit-event";
+import { executeAuditedCommand } from "@/lib/audit-event";
+import { randomUUID } from "node:crypto";
 
 export async function GET(
   _req: NextRequest,
@@ -30,7 +31,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireSession(["shift_incharge"]);
+    const session = await requireSession(["shift_incharge"]);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     if (body.confirm !== "delete") {
@@ -40,7 +41,15 @@ export async function DELETE(
       );
     }
 
-    const result = await deleteOrderById(id);
+    const result = await deleteOrderById(id, {
+      actorUserId: session.id,
+      actorName: session.username,
+      reason:
+        typeof body.reason === "string" && body.reason.trim()
+          ? body.reason.trim()
+          : "Confirmed order deletion through existing API",
+      requestId: req.headers.get("x-request-id") ?? randomUUID(),
+    });
     if (!result) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
@@ -69,23 +78,28 @@ export async function PATCH(
       const order = await prisma.order.findUnique({ where: { id } });
       if (!order) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-      const updated = await prisma.order.update({
-        where: { id },
-        data: { isPriority: Boolean(body.isPriority) },
-      });
-
-      await recordAuditEvent({
-        eventType: "order.priority_updated",
-        entityType: "Order",
-        entityId: id,
-        orderId: id,
-        mainOrderId: order.mainOrderId,
-        actorUserId: session.id,
-        source: "api.orders",
-        metadata: {
-          previousPriority: order.isPriority,
-          newPriority: updated.isPriority,
-        },
+      const requestId = req.headers.get("x-request-id") ?? randomUUID();
+      const updated = await executeAuditedCommand({
+        execute: (tx) =>
+          tx.order.update({
+            where: { id },
+            data: { isPriority: Boolean(body.isPriority) },
+          }),
+        audit: (result) => ({
+          eventType: "order.priority_updated",
+          entityType: "Order",
+          entityId: id,
+          orderId: id,
+          mainOrderId: order.mainOrderId,
+          actorUserId: session.id,
+          actorName: session.username,
+          source: "api.orders",
+          correlationId: requestId,
+          requestId,
+          reason: typeof body.reason === "string" ? body.reason : null,
+          previousState: { isPriority: order.isPriority },
+          newState: { isPriority: result.isPriority },
+        }),
       });
 
       publishEvent("order_updated", { orderId: id, isPriority: updated.isPriority });
@@ -119,24 +133,33 @@ export async function PATCH(
       );
     }
 
-    const updated = await prisma.order.update({
-      where: { id },
-      data: {
-        status: "ready_to_upload",
-        readyToUploadAt: new Date(),
-        readyToUploadById: session.id,
-      },
-    });
-
-    await recordAuditEvent({
-      eventType: "order.ready_to_upload_marked",
-      entityType: "Order",
-      entityId: id,
-      orderId: id,
-      actorUserId: session.id,
-      source: "api.orders",
-      previousStatus: order.status,
-      newStatus: updated.status,
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
+    const updated = await executeAuditedCommand({
+      execute: (tx) =>
+        tx.order.update({
+          where: { id },
+          data: {
+            status: "ready_to_upload",
+            readyToUploadAt: new Date(),
+            readyToUploadById: session.id,
+          },
+        }),
+      audit: (result) => ({
+        eventType: "order.ready_to_upload_marked",
+        entityType: "Order",
+        entityId: id,
+        orderId: id,
+        actorUserId: session.id,
+        actorName: session.username,
+        source: "api.orders",
+        previousStatus: order.status,
+        newStatus: result.status,
+        correlationId: requestId,
+        requestId,
+        reason: typeof body.reason === "string" ? body.reason : null,
+        previousState: { status: order.status, readyToUploadAt: order.readyToUploadAt },
+        newState: { status: result.status, readyToUploadAt: result.readyToUploadAt },
+      }),
     });
 
     await disableAgentWatchForOrder(id);

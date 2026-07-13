@@ -10,8 +10,9 @@ Keep the protected app shell lightweight so moving between Production Tracker pa
 
 - `apps/web/src/app/(dashboard)/layout.tsx` performs one protected-route session check and redirects unauthenticated users.
 - `apps/web/src/components/dashboard-shell.tsx` is a server component.
-- `apps/web/src/components/dashboard-nav.tsx` is the only app-shell client island.
-- `apps/web/src/lib/navigation.ts` owns the static role-filtered menu.
+- `apps/web/src/components/dashboard-nav.tsx` remains the Shift Incharge app-shell client island.
+- `apps/web/src/components/admin/shell/admin-navigation.tsx` is the Admin-only navigation client island; `AdminDashboardShell` stays server-rendered.
+- `apps/web/src/lib/navigation.ts` owns the unchanged flat Shift Incharge menu and the typed, grouped current-route Admin manifest.
 - `apps/web/src/lib/shift-clock.ts` owns tiny clock-label helpers used by navigation and assignment UI.
 
 ## Bottlenecks Found
@@ -72,6 +73,25 @@ Date: 2026-07-10
 The app shell should remain a shared module, but only for lightweight navigation, identity display, logout, and transition feedback. The correct performance model is not to duplicate a separate navbar per page; it is to keep one server-rendered shell and a tiny client nav island, while every heavy route owns its own data fetching and loading state.
 
 The latest pass added route transition feedback without adding global data fetching. Slow routes should now show an immediate pending state in the nav and a top progress bar while their page-specific server/API work completes.
+
+## Admin Phase 0 Measurement
+
+Date: 2026-07-12
+
+The Admin shell now uses grouped desktop navigation, a compact rail, and a mobile drawer. It still owns no dashboard queries, counts, charts, tables, or workflow polling. Shift Incharge continues to render the existing `DashboardNav` and flat route list.
+
+Measured before and after the Phase 0 change with production builds from the same working tree and dependencies:
+
+| Route/metric | Phase 0 baseline | Phase 0 result |
+| --- | ---: | ---: |
+| Shared first-load JS | 103 kB | 103 kB |
+| `/admin/overview` route / first-load JS | 5.64 kB / 147 kB | 7.19 kB / 148 kB |
+| `/admin/orders` route / first-load JS | 184 B / 129 kB | 184 B / 129 kB |
+| `/admin/shift-dashboard` route / first-load JS | 139 B / 148 kB | 139 B / 148 kB |
+| `/shift-incharge/shift-dashboard` route / first-load JS | 139 B / 148 kB | 139 B / 148 kB |
+| `/shift-incharge/orders` route / first-load JS | 10.1 kB / 139 kB | 10.1 kB / 139 kB |
+
+The 1 kB Admin Overview first-load increase is page-owned freshness and metric-definition presentation. Shared JS and the measured Shift Incharge routes did not increase.
 
 ## Runtime Notes
 

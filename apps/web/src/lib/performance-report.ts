@@ -1,11 +1,8 @@
 import type { Prisma } from "@prisma/client";
-import { prisma } from "./db";
-import { getShifts, getCurrentShift } from "./analytics";
 import {
   employeeIdFromAssignmentLabel,
   type EmployeeRecord,
 } from "./employee-directory";
-import { getOvertimeSessionsForWorkDate } from "./overtime-tracking";
 import { isQcCompletedItem } from "./order-progress";
 import {
   evaluateEditingPaceStatus,
@@ -14,6 +11,13 @@ import {
 } from "./performance";
 import { formatWorkDate, getShiftWindow, isWithinWindow, type ShiftWindow } from "./shift-window";
 import { resolveOrderTargetTimes } from "./time-tracking";
+import type { AnalyticsRequestContext } from "./analytics/request-context";
+import {
+  analyticsRepository,
+  type PerformanceDataset,
+  type PerformanceWorkflowItem,
+} from "./analytics/repositories/analytics-repository";
+import { summarizeDistribution, summarizeTargets } from "./analytics/statistics";
 
 const SHIFT_CODE_BY_ID: Record<string, string> = {
   morning: "A",
@@ -112,36 +116,29 @@ export type PerformanceReport = {
   };
   hourlySeries: HourlyThroughputBucket[];
   employees: EmployeePerformanceRow[];
+  canonicalMetrics: {
+    editTime: ReturnType<typeof summarizeDistribution>;
+    qcTime: ReturnType<typeof summarizeDistribution>;
+    targets: ReturnType<typeof summarizeTargets>;
+    qc2Completed: number;
+  };
+  detailsIncluded: boolean;
   generatedAt: string;
 };
 
-type WorkflowItemRow = {
-  id: string;
-  baseName: string;
-  rawFileName: string;
-  status: string;
-  hasFinalQc: boolean;
-  designerName: string | null;
-  qcName: string | null;
-  editDurationSeconds: number | null;
-  qcDurationSeconds: number | null;
-  targetEditMinutes: number | null;
-  inProgressAt: Date | null;
-  needQcAt: Date | null;
-  qcInProgressAt: Date | null;
-  completedAt: Date | null;
-  finalQcAt: Date | null;
-  hasWrongFolderStatus: boolean;
-  order: {
-    id: string;
-    folderName: string;
-    clientName: string | null;
-    imageCategory: string | null;
-    avgEditMinutes: number;
-    productionMinutesPerImage: number | null;
-    qcMinutesPerImage: number | null;
-  };
-};
+export function loadPerformanceDatasetForWindow(window: ShiftWindow) {
+  return analyticsRepository.loadPerformanceDataset({
+    window,
+    shiftCode: SHIFT_CODE_BY_ID[window.shift.id] ?? null,
+    workflowWhere: workflowItemTouchesWindowWhere(window),
+  });
+}
+
+export function loadPerformanceDatasetForContext(context: AnalyticsRequestContext) {
+  return loadPerformanceDatasetForWindow(context.window);
+}
+
+type WorkflowItemRow = PerformanceWorkflowItem;
 
 function roundMinutes(value: number): number {
   return Math.round(value * 100) / 100;
@@ -181,7 +178,7 @@ export function itemTouchesWindow(
   item: Pick<
     WorkflowItemRow,
     "inProgressAt" | "needQcAt" | "qcInProgressAt" | "completedAt" | "finalQcAt"
-  >,
+  > & { finalQcCompletedAt?: Date | null },
   window: Pick<ShiftWindow, "windowStart" | "windowEnd">,
   now: Date
 ): boolean {
@@ -192,6 +189,7 @@ export function itemTouchesWindow(
     item.qcInProgressAt,
     item.completedAt,
     item.finalQcAt,
+    item.finalQcCompletedAt,
   ].filter((value): value is Date => value instanceof Date);
 
   if (milestones.some((at) => isWithinWindow(at, window))) return true;
@@ -221,6 +219,7 @@ export function workflowItemTouchesWindowWhere(
       { qcInProgressAt: { gte: windowStart, lt: windowEnd } },
       { completedAt: { gte: windowStart, lt: windowEnd } },
       { finalQcAt: { gte: windowStart, lt: windowEnd } },
+      { finalQcCompletedAt: { gte: windowStart, lt: windowEnd } },
       {
         AND: [
           { inProgressAt: { lt: windowEnd } },
@@ -386,86 +385,37 @@ export async function buildPerformanceReport(options?: {
   shiftId?: string;
   workDate?: string;
   now?: Date;
+  context?: AnalyticsRequestContext;
+  dataset?: PerformanceDataset;
+  includeDetails?: boolean;
 }): Promise<PerformanceReport | null> {
-  const now = options?.now ?? new Date();
-  const shifts = await getShifts();
+  const now = options?.context?.now ?? options?.now ?? new Date();
+  const shifts = options?.context?.shifts ?? (await analyticsRepository.listShifts());
   if (shifts.length === 0) return null;
 
-  const current = await getCurrentShift();
+  const current = options?.context?.currentShift ?? getCurrentShiftFromHour(now.getHours(), shifts);
   const shiftId = options?.shiftId ?? current?.id ?? shifts[0]?.id;
   if (!shiftId) return null;
 
-  const window = resolveShiftWindow(shifts, shiftId, {
-    workDate: options?.workDate,
-    reference: now,
-  });
+  const window =
+    options?.context?.window ??
+    resolveShiftWindow(shifts, shiftId, {
+      workDate: options?.workDate,
+      reference: now,
+    });
   if (!window) return null;
 
   const shiftCode = SHIFT_CODE_BY_ID[window.shift.id] ?? null;
-
-  const [
-    employees,
-    rosterRows,
-    workflowItems,
-    revertLogs,
-    correctionLogs,
-    overtimeSessions,
-  ] = await Promise.all([
-    prisma.employee.findMany(),
-    shiftCode
-      ? prisma.weeklyShiftAssignment.findMany({
-          where: {
-            shiftCode,
-            shiftStartAt: { lt: window.windowEnd },
-            shiftEndAt: { gt: window.windowStart },
-          },
-          distinct: ["employeeId"],
-        })
-      : Promise.resolve([]),
-    prisma.workflowItem.findMany({
-      where: workflowItemTouchesWindowWhere(window),
-      select: {
-        id: true,
-        baseName: true,
-        rawFileName: true,
-        status: true,
-        hasFinalQc: true,
-        designerName: true,
-        qcName: true,
-        editDurationSeconds: true,
-        qcDurationSeconds: true,
-        targetEditMinutes: true,
-        inProgressAt: true,
-        needQcAt: true,
-        qcInProgressAt: true,
-        completedAt: true,
-        finalQcAt: true,
-        hasWrongFolderStatus: true,
-        order: {
-          select: {
-            id: true,
-            folderName: true,
-            clientName: true,
-            imageCategory: true,
-            avgEditMinutes: true,
-            productionMinutesPerImage: true,
-            qcMinutesPerImage: true,
-          },
-        },
-      },
-    }),
-    prisma.fileRevertLog.findMany({
-      where: {
-        occurredAt: { gte: window.windowStart, lt: window.windowEnd },
-      },
-    }),
-    prisma.correctionLog.findMany({
-      where: {
-        occurredAt: { gte: window.windowStart, lt: window.windowEnd },
-      },
-    }),
-    getOvertimeSessionsForWorkDate(window.workDate),
-  ]);
+  const dataset =
+    options?.dataset ??
+    (await analyticsRepository.loadPerformanceDataset({
+      window,
+      shiftCode,
+      workflowWhere: workflowItemTouchesWindowWhere(window),
+    }));
+  const { employees, rosterRows, workflowItems, revertLogs, correctionLogs, overtimeSessions } =
+    dataset;
+  const includeDetails = options?.includeDetails ?? true;
 
   const employeesById = new Map(employees.map((e) => [e.employeeId, e as EmployeeRecord]));
   const rosterByEmployeeId = new Map(rosterRows.map((row) => [row.employeeId, row.shiftCode]));
@@ -476,6 +426,7 @@ export async function buildPerformanceReport(options?: {
 
   const employeeMap = new Map<string, EmployeeAccumulator>();
   const shiftProductionGaps: number[] = [];
+  const targetMetricInputs: Array<{ actualMinutes: number | null; targetMinutes: number | null }> = [];
 
   for (const item of items) {
     const target = resolveOrderTargetTimes(item.order);
@@ -496,6 +447,9 @@ export async function buildPerformanceReport(options?: {
     const activeNow = item.status === "in_progress" || item.status === "qc_in_progress";
 
     if (productionGap != null && submittedInWindow) shiftProductionGaps.push(productionGap);
+    if (submittedInWindow) {
+      targetMetricInputs.push({ actualMinutes: editMinutes, targetMinutes: targetProduction });
+    }
 
     const fileRow: PerformanceReportFileRow = {
       workflowItemId: item.id,
@@ -587,7 +541,7 @@ export async function buildPerformanceReport(options?: {
       wrongFolder: acc.wrongFolder,
       overtimeSeconds: acc.overtimeSeconds,
       paceStatus: resolvePaceStatus(acc),
-      files: acc.files.slice(0, 50),
+      files: includeDetails ? acc.files.slice(0, 50) : [],
     }))
     .sort((a, b) => {
       const activityA = a.filesSubmitted + a.filesQcCompleted + a.filesActive;
@@ -668,12 +622,21 @@ export async function buildPerformanceReport(options?: {
     },
     hourlySeries: buildHourlySeries(items, window),
     employees: employeeRows,
+    canonicalMetrics: {
+      editTime: summarizeDistribution(allEditMinutes),
+      qcTime: summarizeDistribution(allQcMinutes),
+      targets: summarizeTargets(targetMetricInputs),
+      qc2Completed: items.filter(
+        (item) => item.finalQcCompletedAt && isWithinWindow(item.finalQcCompletedAt, window)
+      ).length,
+    },
+    detailsIncluded: includeDetails,
     generatedAt: now.toISOString(),
   };
 }
 
 export async function listPerformanceShifts() {
-  return getShifts();
+  return analyticsRepository.listShifts();
 }
 
 export function defaultShiftIdForNow(shifts: ShiftInfo[], now = new Date()): string | null {

@@ -7,6 +7,7 @@ import {
   type WorkflowItemProgressInput,
 } from "./order-progress";
 import { recalculateMainOrderStatus } from "./main-order";
+import { recordWorkflowTransitionFact } from "./phase2-facts";
 export const RESET_WORKFLOW_ITEM = {
   status: "not_started",
   designerName: null,
@@ -133,19 +134,32 @@ export async function resetWorkflowItemToNotStarted(
     deferStatusRecalculation?: boolean;
   }
 ) {
-  await prisma.fileInstance.deleteMany({ where: { workflowItemId: itemId } });
-  await prisma.workflowItem.update({
-    where: { id: itemId },
-    data: {
-      ...RESET_WORKFLOW_ITEM,
-      ...(options?.revertedStatus ? { status: options.revertedStatus } : {}),
-      ...(options?.rawFileName ? { rawFileName: options.rawFileName } : {}),
-      ...(options?.rawRelativePath ? { rawRelativePath: options.rawRelativePath } : {}),
-      ...(options?.extension ? { extension: options.extension } : {}),
-      ...(options && "imageCategory" in options ? { imageCategory: options.imageCategory } : {}),
-      ...(options && "targetEditMinutes" in options ? { targetEditMinutes: options.targetEditMinutes } : {}),
-      isReverted: options?.reverted ?? false,
-    },
+  await prisma.$transaction(async (tx) => {
+    const item = await tx.workflowItem.findUnique({ where: { id: itemId } });
+    if (!item) return;
+    const nextStatus = options?.revertedStatus ?? "not_started";
+
+    await tx.fileInstance.deleteMany({ where: { workflowItemId: itemId } });
+    await tx.workflowItem.update({
+      where: { id: itemId },
+      data: {
+        ...RESET_WORKFLOW_ITEM,
+        ...(options?.revertedStatus ? { status: options.revertedStatus } : {}),
+        ...(options?.rawFileName ? { rawFileName: options.rawFileName } : {}),
+        ...(options?.rawRelativePath ? { rawRelativePath: options.rawRelativePath } : {}),
+        ...(options?.extension ? { extension: options.extension } : {}),
+        ...(options && "imageCategory" in options ? { imageCategory: options.imageCategory } : {}),
+        ...(options && "targetEditMinutes" in options
+          ? { targetEditMinutes: options.targetEditMinutes }
+          : {}),
+        isReverted: options?.reverted ?? false,
+      },
+    });
+    await recordWorkflowTransitionFact(tx, {
+      item,
+      nextStatus,
+      outcome: options?.reverted ? "returned" : null,
+    });
   });
   if (!options?.deferStatusRecalculation) {
     await recalculateOrderStatus(orderId);

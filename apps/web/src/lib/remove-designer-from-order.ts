@@ -2,6 +2,8 @@ import { designerKeysMatch } from "./folder-utils";
 import { prisma } from "./db";
 import { recalculateOrderStatus, RESET_WORKFLOW_ITEM } from "./workflow-reset";
 import { deleteDesignerFolder } from "./designer-folders";
+import { updateWorkflowItemWithFacts } from "./phase2-facts";
+import { resolveIssuesForFlags } from "./issue-lifecycle";
 
 /**
  * Removes a designer from an order entirely: assignments, discovered record,
@@ -26,13 +28,26 @@ export async function purgeDesignerFromOrder(orderId: string, designerName: stri
     await prisma.fileEvent.deleteMany({
       where: { orderId, workflowItemId: { in: itemIds } },
     });
-    await prisma.fileFlag.deleteMany({
-      where: { orderId, workflowItemId: { in: itemIds } },
+    await prisma.$transaction(async (tx) => {
+      const flags = await tx.fileFlag.findMany({
+        where: { orderId, workflowItemId: { in: itemIds } },
+        select: { id: true },
+      });
+      await resolveIssuesForFlags(
+        tx,
+        flags.map((flag) => flag.id),
+        "Designer assignment removed"
+      );
+      await tx.fileFlag.deleteMany({
+        where: { orderId, workflowItemId: { in: itemIds } },
+      });
     });
-    await prisma.workflowItem.updateMany({
-      where: { id: { in: itemIds } },
-      data: { ...RESET_WORKFLOW_ITEM },
-    });
+    for (const item of items) {
+      await updateWorkflowItemWithFacts(item, { ...RESET_WORKFLOW_ITEM }, {
+        nextStatus: "not_started",
+        outcome: "returned",
+      });
+    }
   }
 
   const allInstances = await prisma.fileInstance.findMany({
@@ -54,7 +69,10 @@ export async function purgeDesignerFromOrder(orderId: string, designerName: stri
     )
     .map((f) => f.id);
   if (flagIds.length > 0) {
-    await prisma.fileFlag.deleteMany({ where: { id: { in: flagIds } } });
+    await prisma.$transaction(async (tx) => {
+      await resolveIssuesForFlags(tx, flagIds, "Designer assignment removed");
+      await tx.fileFlag.deleteMany({ where: { id: { in: flagIds } } });
+    });
   }
 
   const folders = await prisma.workflowFolder.findMany({

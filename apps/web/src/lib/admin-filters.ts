@@ -9,6 +9,8 @@ import type { ShiftInfo } from "./performance";
 export type AdminFilterParams = {
   workDate: string;
   shiftId: string;
+  fromDate?: string;
+  toDate?: string;
 };
 
 export type ParsedAdminFilters = {
@@ -34,21 +36,25 @@ export function isValidWorkDate(value: string): boolean {
 
 export function readAdminFilterSearchParams(
   input: URLSearchParams | Record<string, string | null | undefined>
-): { workDate?: string; shiftId?: string } {
+): { workDate?: string; fromDate?: string; toDate?: string; shiftId?: string } {
   if (input instanceof URLSearchParams) {
     return {
       workDate: input.get("workDate") ?? undefined,
+      fromDate: input.get("fromDate") ?? undefined,
+      toDate: input.get("toDate") ?? undefined,
       shiftId: input.get("shiftId") ?? undefined,
     };
   }
   return {
     workDate: input.workDate ?? undefined,
+    fromDate: input.fromDate ?? undefined,
+    toDate: input.toDate ?? undefined,
     shiftId: input.shiftId ?? undefined,
   };
 }
 
 export function parseAdminFilters(
-  raw: { workDate?: string; shiftId?: string },
+  raw: { workDate?: string; fromDate?: string; toDate?: string; shiftId?: string },
   options: {
     shifts: ShiftInfo[];
     now?: Date;
@@ -62,7 +68,7 @@ export function parseAdminFilters(
 
   if (shifts.length === 0) {
     return {
-      filters: { workDate: formatWorkDate(now), shiftId: "" },
+      filters: { workDate: formatWorkDate(now), shiftId: "", fromDate: formatWorkDate(now), toDate: formatWorkDate(now) },
       shiftWindow: null,
       shifts,
       currentShiftId,
@@ -75,10 +81,26 @@ export function parseAdminFilters(
       ? raw.shiftId
       : currentShiftId ?? shifts[0]!.id;
 
-  let workDate = raw.workDate?.trim();
+  const requestedFromDate = raw.fromDate?.trim() || raw.workDate?.trim();
+  const requestedToDate = raw.toDate?.trim() || requestedFromDate;
+  let workDate = requestedFromDate;
   if (workDate && !isValidWorkDate(workDate)) {
     return {
-      filters: { workDate, shiftId },
+      filters: { workDate, shiftId, fromDate: workDate, toDate: requestedToDate },
+      shiftWindow: null,
+      shifts,
+      currentShiftId,
+      error: "Invalid workDate",
+    };
+  }
+  if (requestedToDate && !isValidWorkDate(requestedToDate)) {
+    return {
+      filters: {
+        workDate: workDate || requestedToDate,
+        shiftId,
+        fromDate: workDate,
+        toDate: requestedToDate,
+      },
       shiftWindow: null,
       shifts,
       currentShiftId,
@@ -90,11 +112,32 @@ export function parseAdminFilters(
     const referenceWindow = resolveShiftWindow(shifts, shiftId, { reference: now });
     workDate = referenceWindow?.workDate ?? formatWorkDate(now);
   }
+  const from = requestedFromDate ?? workDate;
+  const to = requestedToDate ?? from;
+  const [normalizedFromDate, normalizedToDate] = from <= to ? [from, to] : [to, from];
 
-  const shiftWindow = resolveShiftWindow(shifts, shiftId, { workDate, reference: now });
+  const shiftWindow = resolveShiftWindow(shifts, shiftId, {
+    workDate: normalizedFromDate,
+    reference: now,
+  });
+  const endWindow =
+    normalizedToDate === normalizedFromDate
+      ? shiftWindow
+      : resolveShiftWindow(shifts, shiftId, {
+          workDate: normalizedToDate,
+          reference: now,
+        });
+  if (shiftWindow && endWindow) {
+    shiftWindow.windowEnd = endWindow.windowEnd;
+  }
 
   return {
-    filters: { workDate, shiftId },
+    filters: {
+      workDate: normalizedFromDate,
+      shiftId,
+      fromDate: normalizedFromDate,
+      toDate: normalizedToDate,
+    },
     shiftWindow,
     shifts,
     currentShiftId,
@@ -117,6 +160,8 @@ export async function resolveAdminFiltersFromRequest(
 export function adminFiltersToSearchParams(filters: AdminFilterParams): URLSearchParams {
   const params = new URLSearchParams();
   params.set("workDate", filters.workDate);
+  params.set("fromDate", filters.fromDate ?? filters.workDate);
+  params.set("toDate", filters.toDate ?? filters.fromDate ?? filters.workDate);
   params.set("shiftId", filters.shiftId);
   return params;
 }

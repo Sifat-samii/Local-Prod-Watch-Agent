@@ -4,6 +4,8 @@ import { clientNameMatches, getClientOrderStats, validateCreateClientInput } fro
 import { normalizeTargetKey } from "@/lib/client-target-times";
 import { prisma } from "@/lib/db";
 import { publishEvent } from "@/lib/realtime";
+import { executeAuditedCommand } from "@/lib/audit-event";
+import { randomUUID } from "node:crypto";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -100,7 +102,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(["shift_incharge", "admin"]);
     const { id } = await context.params;
     const body = await req.json();
 
@@ -125,33 +127,59 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       }
     }
 
-    const client = await prisma.client.update({
-      where: { id },
-      data: {
-        name: input.name,
-        nameKey: input.nameKey,
-        code: input.code,
-        contactPerson: input.contactPerson,
-        email: input.email,
-        phone: input.phone,
-        status: input.status,
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
+    const client = await executeAuditedCommand({
+      execute: async (tx) => {
+        const updated = await tx.client.update({
+          where: { id },
+          data: {
+            name: input.name,
+            nameKey: input.nameKey,
+            code: input.code,
+            contactPerson: input.contactPerson,
+            email: input.email,
+            phone: input.phone,
+            status: input.status,
+          },
+        });
+        if (input.name !== existing.name) {
+          await tx.clientCategoryTargetTime.updateMany({
+            where: { clientId: id },
+            data: { clientName: input.name, clientNameKey: input.nameKey },
+          });
+          await tx.order.updateMany({
+            where: { clientName: existing.name },
+            data: { clientName: input.name },
+          });
+          await tx.mainOrder.updateMany({
+            where: { clientName: existing.name },
+            data: { clientName: input.name },
+          });
+        }
+        return updated;
       },
+      audit: (updated) => ({
+        eventType: "client.updated",
+        entityType: "Client",
+        entityId: id,
+        actorUserId: session.id,
+        actorName: session.username,
+        source: "api.clients",
+        correlationId: requestId,
+        requestId,
+        reason: typeof body.reason === "string" ? body.reason : null,
+        previousState: {
+          name: existing.name,
+          code: existing.code,
+          status: existing.status,
+        },
+        newState: {
+          name: updated.name,
+          code: updated.code,
+          status: updated.status,
+        },
+      }),
     });
-
-    if (input.name !== existing.name) {
-      await prisma.clientCategoryTargetTime.updateMany({
-        where: { clientId: id },
-        data: { clientName: input.name, clientNameKey: input.nameKey },
-      });
-      await prisma.order.updateMany({
-        where: { clientName: existing.name },
-        data: { clientName: input.name },
-      });
-      await prisma.mainOrder.updateMany({
-        where: { clientName: existing.name },
-        data: { clientName: input.name },
-      });
-    }
 
     publishEvent("clients_updated", { clientId: id });
 

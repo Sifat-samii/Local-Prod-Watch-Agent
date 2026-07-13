@@ -1,24 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
 import { buildAdminOverview } from "@/lib/admin-analytics";
-import { resolveAdminFiltersFromRequest } from "@/lib/admin-filters";
-import { listPerformanceShifts } from "@/lib/performance-report";
-import { getCurrentShift } from "@/lib/analytics";
+import { resolveAnalyticsRequestContext } from "@/lib/analytics/request-context";
+import { buildAnalyticsResponseMetadata } from "@/lib/analytics/dto";
+import {
+  adminOverviewCacheKey,
+  readAdminOverviewCache,
+} from "@/lib/admin-overview-cache";
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["admin"]);
-    const parsed = await resolveAdminFiltersFromRequest(req.nextUrl.searchParams);
+    const user = await requireSession(["admin"]);
+    const resolved = await resolveAnalyticsRequestContext({
+      searchParams: req.nextUrl.searchParams,
+      user,
+    });
 
-    if (parsed.error) {
-      return NextResponse.json({ error: parsed.error }, { status: 400 });
+    if ("error" in resolved) {
+      return NextResponse.json({ error: resolved.error }, { status: 400 });
     }
+    const { context } = resolved;
+    const parsed = {
+      filters: context.filters,
+      shiftWindow: context.window,
+      shifts: context.shifts,
+      currentShiftId: context.currentShift?.id ?? null,
+    };
 
-    const [overview, shifts, currentShift] = await Promise.all([
-      buildAdminOverview(parsed),
-      listPerformanceShifts(),
-      getCurrentShift(),
-    ]);
+    const cached = await readAdminOverviewCache(adminOverviewCacheKey(context), () =>
+      buildAdminOverview(parsed, context.now, context)
+    );
+    const overview = cached.value;
 
     if (!overview) {
       return NextResponse.json({ error: "Unable to build overview" }, { status: 404 });
@@ -26,9 +38,26 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       overview,
-      shifts,
-      currentShift,
-      filters: parsed.filters,
+      shifts: context.shifts,
+      currentShift: context.currentShift,
+      filters: context.filters,
+      meta: buildAnalyticsResponseMetadata({
+        generatedAt: new Date(overview.generatedAt),
+        workDate: context.filters.workDate,
+        shiftId: context.filters.shiftId,
+        windowStart: context.window.windowStart,
+        windowEnd: context.window.windowEnd,
+        isLive: context.isLive,
+        warnings: [
+          "Current-state metrics are snapshots; workflow milestone metrics use latest-cycle timestamps.",
+        ],
+      }),
+    }, {
+      headers: {
+        "Cache-Control": "private, no-store",
+        "X-Data-Cache": cached.cacheStatus,
+        "X-Data-Generated-At": overview.generatedAt,
+      },
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Error";

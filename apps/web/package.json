@@ -12,6 +12,7 @@
     "db:migrate:status": "dotenv -e .env.local -- prisma migrate status",
     "db:migrate:deploy": "dotenv -e .env.local -- prisma migrate deploy",
     "db:audit": "dotenv -e .env.local -- tsx scripts/audit-database.ts",
+    "db:phase2-backfill": "dotenv -e .env.local -- tsx scripts/backfill-phase2-facts.ts",
     "db:push": "dotenv -e .env.local -- prisma db push",
     "db:seed": "dotenv -e .env.local -- tsx prisma/seed.ts",
     "db:import-shifts": "dotenv -e .env.local -- tsx prisma/import-weekly-shifts.ts",

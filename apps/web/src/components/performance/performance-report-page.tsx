@@ -163,7 +163,8 @@ export function PerformanceReportPage({
   const [report, setReport] = useState<PerformanceReport | null>(null);
   const [shifts, setShifts] = useState<ShiftOption[]>([]);
   const [selectedShiftId, setSelectedShiftId] = useState<string | null>(null);
-  const [workDate, setWorkDate] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [tab, setTab] = useState<ReportTab>("overview");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -180,12 +181,20 @@ export function PerformanceReportPage({
       const params = new URLSearchParams();
       if (filterMode === "url") {
         const workDateParam = searchParams.get("workDate");
+        const fromDateParam = searchParams.get("fromDate");
+        const toDateParam = searchParams.get("toDate");
         const shiftIdParam = searchParams.get("shiftId");
         if (shiftIdParam) params.set("shiftId", shiftIdParam);
+        if (fromDateParam) params.set("fromDate", fromDateParam);
+        if (toDateParam) params.set("toDate", toDateParam);
         if (workDateParam) params.set("workDate", workDateParam);
       } else {
         if (selectedShiftId) params.set("shiftId", selectedShiftId);
-        if (workDate) params.set("workDate", workDate);
+        if (fromDate) {
+          params.set("workDate", fromDate);
+          params.set("fromDate", fromDate);
+        }
+        if (toDate) params.set("toDate", toDate);
       }
       const query = params.toString();
       const res = await fetch(`/api/performance/report${query ? `?${query}` : ""}`, {
@@ -204,8 +213,11 @@ export function PerformanceReportPage({
         if (!selectedShiftId && data.report?.window.shiftId) {
           setSelectedShiftId(data.report.window.shiftId);
         }
-        if (!workDate && data.report?.window.workDate) {
-          setWorkDate(data.report.window.workDate);
+        if (!fromDate && data.report?.window.workDate) {
+          setFromDate(data.report.window.workDate);
+        }
+        if (!toDate && data.report?.window.workDate) {
+          setToDate(data.report.window.workDate);
         }
       }
     } catch (e) {
@@ -218,7 +230,7 @@ export function PerformanceReportPage({
         setRefreshing(false);
       }
     }
-  }, [filterMode, searchParams, selectedShiftId, workDate]);
+  }, [filterMode, fromDate, searchParams, selectedShiftId, toDate]);
 
   useEffect(() => () => activeRequestRef.current?.abort(), []);
 
@@ -353,6 +365,8 @@ export function PerformanceReportPage({
       {filterMode === "url" && report ? (
         <AdminFilterBar
           workDate={report.window.workDate}
+          fromDate={report.window.workDate}
+          toDate={searchParams.get("toDate") ?? report.window.workDate}
           shiftId={report.window.shiftId}
           shifts={shifts}
           isLive={report.window.isLive}
@@ -369,6 +383,19 @@ export function PerformanceReportPage({
           <div>
             <label className="text-xs text-muted-foreground block mb-1">Shift</label>
             <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedShiftId(null)}
+                className={cn(
+                  "rounded-md border px-3 py-1.5 text-xs font-medium transition-colors",
+                  !selectedShiftId
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border/60 hover:bg-muted/40"
+                )}
+                aria-pressed={!selectedShiftId}
+              >
+                All
+              </button>
               {shifts.map((shift) => (
                 <button
                   key={shift.id}
@@ -387,14 +414,30 @@ export function PerformanceReportPage({
             </div>
           </div>
           <div>
-            <label htmlFor="perf-work-date" className="text-xs text-muted-foreground block mb-1">
-              Work date
+            <label htmlFor="perf-from-date" className="text-xs text-muted-foreground block mb-1">
+              From
             </label>
             <input
-              id="perf-work-date"
+              id="perf-from-date"
               type="date"
-              value={workDate}
-              onChange={(e) => setWorkDate(e.target.value)}
+              value={fromDate}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                if (toDate && e.target.value > toDate) setToDate(e.target.value);
+              }}
+              className="rounded-md border border-border/60 bg-background px-3 py-1.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="perf-to-date" className="text-xs text-muted-foreground block mb-1">
+              To
+            </label>
+            <input
+              id="perf-to-date"
+              type="date"
+              value={toDate}
+              min={fromDate || undefined}
+              onChange={(e) => setToDate(e.target.value)}
               className="rounded-md border border-border/60 bg-background px-3 py-1.5 text-sm"
             />
           </div>

@@ -9,6 +9,8 @@ import {
 import { getShifts } from "./analytics";
 import { getCurrentShiftFromHour } from "./performance";
 import { publishEvent } from "./realtime";
+import type { Prisma } from "@prisma/client";
+import { recordAuditEventInTransaction } from "./audit-event";
 
 const LIVE_OVERTIME_REFRESH_MIN_INTERVAL_MS = 30_000;
 const SHIFT_ID_BY_CODE: Record<string, string> = {
@@ -83,8 +85,11 @@ export async function resolveScheduledEndForEmployee(
   };
 }
 
-async function recalcSessionTotals(sessionId: string) {
-  const activities = await prisma.overtimeActivity.findMany({
+async function recalcSessionTotalsWithDb(
+  db: Pick<Prisma.TransactionClient, "overtimeActivity" | "overtimeSession">,
+  sessionId: string
+) {
+  const activities = await db.overtimeActivity.findMany({
     where: { overtimeSessionId: sessionId, isLive: false },
   });
   let totalProductionSeconds = 0;
@@ -94,10 +99,14 @@ async function recalcSessionTotals(sessionId: string) {
     else if (a.activityType === "qc") totalQcSeconds += a.durationSeconds;
   }
   const totalOvertimeSeconds = totalProductionSeconds + totalQcSeconds;
-  await prisma.overtimeSession.update({
+  await db.overtimeSession.update({
     where: { id: sessionId },
     data: { totalProductionSeconds, totalQcSeconds, totalOvertimeSeconds },
   });
+}
+
+async function recalcSessionTotals(sessionId: string) {
+  return recalcSessionTotalsWithDb(prisma, sessionId);
 }
 
 async function findOrCreateSession(bounds: ScheduledShiftBounds, overtimeStartedAt: Date, startMode: "auto" | "manual") {
@@ -360,47 +369,93 @@ export async function getOvertimeSessionsForWorkDate(workDate: string) {
   });
 }
 
-export async function endOvertimeSession(sessionId: string) {
-  const session = await prisma.overtimeSession.findUnique({ where: { id: sessionId } });
-  if (!session || session.status === "approved") return null;
-
-  await prisma.overtimeActivity.deleteMany({
-    where: { overtimeSessionId: sessionId, isLive: true },
+export async function endOvertimeSession(
+  sessionId: string,
+  audit?: { actorUserId: string; actorName?: string | null; requestId: string; reason?: string | null }
+) {
+  const updated = await prisma.$transaction(async (tx) => {
+    const session = await tx.overtimeSession.findUnique({ where: { id: sessionId } });
+    if (!session || session.status === "approved") return null;
+    await tx.overtimeActivity.deleteMany({
+      where: { overtimeSessionId: sessionId, isLive: true },
+    });
+    await recalcSessionTotalsWithDb(tx, sessionId);
+    const result = await tx.overtimeSession.update({
+      where: { id: sessionId },
+      data: {
+        status: "ended",
+        overtimeEndedAt: new Date(),
+      },
+      include: { activities: { orderBy: { startedAt: "desc" } } },
+    });
+    if (audit) {
+      await recordAuditEventInTransaction(tx, {
+        eventType: "overtime.ended",
+        entityType: "OvertimeSession",
+        entityId: sessionId,
+        actorUserId: audit.actorUserId,
+        actorName: audit.actorName,
+        source: "api.overtime",
+        correlationId: audit.requestId,
+        requestId: audit.requestId,
+        reason: audit.reason,
+        previousStatus: session.status,
+        newStatus: result.status,
+        previousState: { status: session.status, overtimeEndedAt: session.overtimeEndedAt },
+        newState: { status: result.status, overtimeEndedAt: result.overtimeEndedAt },
+      });
+    }
+    return result;
   });
-  await recalcSessionTotals(sessionId);
-
-  const updated = await prisma.overtimeSession.update({
-    where: { id: sessionId },
-    data: {
-      status: "ended",
-      overtimeEndedAt: new Date(),
-    },
-    include: { activities: { orderBy: { startedAt: "desc" } } },
-  });
+  if (!updated) return null;
   publishEvent("overtime_updated", { sessionId });
   return updated;
 }
 
-export async function approveOvertimeSession(sessionId: string, approvedById: string, notes?: string) {
-  const session = await prisma.overtimeSession.findUnique({ where: { id: sessionId } });
-  if (!session) return null;
-
-  await prisma.overtimeActivity.deleteMany({
-    where: { overtimeSessionId: sessionId, isLive: true },
+export async function approveOvertimeSession(
+  sessionId: string,
+  approvedById: string,
+  notes?: string,
+  audit?: { actorName?: string | null; requestId: string; reason?: string | null }
+) {
+  const updated = await prisma.$transaction(async (tx) => {
+    const session = await tx.overtimeSession.findUnique({ where: { id: sessionId } });
+    if (!session) return null;
+    await tx.overtimeActivity.deleteMany({
+      where: { overtimeSessionId: sessionId, isLive: true },
+    });
+    await recalcSessionTotalsWithDb(tx, sessionId);
+    const result = await tx.overtimeSession.update({
+      where: { id: sessionId },
+      data: {
+        status: "approved",
+        approvedById,
+        approvedAt: new Date(),
+        overtimeEndedAt: session.overtimeEndedAt ?? new Date(),
+        notes: notes ?? session.notes,
+      },
+      include: { activities: { orderBy: { startedAt: "desc" } } },
+    });
+    if (audit) {
+      await recordAuditEventInTransaction(tx, {
+        eventType: "overtime.approved",
+        entityType: "OvertimeSession",
+        entityId: sessionId,
+        actorUserId: approvedById,
+        actorName: audit.actorName,
+        source: "api.overtime",
+        correlationId: audit.requestId,
+        requestId: audit.requestId,
+        reason: audit.reason ?? notes ?? null,
+        previousStatus: session.status,
+        newStatus: result.status,
+        previousState: { status: session.status, approvedAt: session.approvedAt },
+        newState: { status: result.status, approvedAt: result.approvedAt },
+      });
+    }
+    return result;
   });
-  await recalcSessionTotals(sessionId);
-
-  const updated = await prisma.overtimeSession.update({
-    where: { id: sessionId },
-    data: {
-      status: "approved",
-      approvedById,
-      approvedAt: new Date(),
-      overtimeEndedAt: session.overtimeEndedAt ?? new Date(),
-      notes: notes ?? session.notes,
-    },
-    include: { activities: { orderBy: { startedAt: "desc" } } },
-  });
+  if (!updated) return null;
   publishEvent("overtime_updated", { sessionId });
   return updated;
 }

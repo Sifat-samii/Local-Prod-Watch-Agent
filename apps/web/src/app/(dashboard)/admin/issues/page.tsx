@@ -1,11 +1,11 @@
 import { Suspense } from "react";
 import { LoadingState } from "@/components/ui";
-import AdminIssuesContent from "./issues-content";
+import { OperationsWorkspace } from "@/components/admin/operations/operations-workspace";
 
 export default function AdminIssuesPage() {
   return (
     <Suspense fallback={<LoadingState message="Loading quality issues…" />}>
-      <AdminIssuesContent />
+      <OperationsWorkspace mode="issues" />
     </Suspense>
   );
 }

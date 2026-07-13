@@ -1,14 +1,26 @@
 import { prisma } from "./db";
+import { resolveIssuesForFlags } from "./issue-lifecycle";
 
 export async function clearWorkflowItemFlag(
   orderId: string,
   workflowItemId: string,
   flagType: string
 ): Promise<boolean> {
-  const result = await prisma.fileFlag.deleteMany({
-    where: { orderId, workflowItemId, flagType },
+  return prisma.$transaction(async (tx) => {
+    const flags = await tx.fileFlag.findMany({
+      where: { orderId, workflowItemId, flagType },
+      select: { id: true },
+    });
+    await resolveIssuesForFlags(
+      tx,
+      flags.map((flag) => flag.id),
+      "Source workflow marker cleared by verified workflow transition"
+    );
+    const result = await tx.fileFlag.deleteMany({
+      where: { orderId, workflowItemId, flagType },
+    });
+    return result.count > 0;
   });
-  return result.count > 0;
 }
 
 export async function markLatestRevertReclaimed(

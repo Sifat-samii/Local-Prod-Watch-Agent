@@ -4,7 +4,7 @@ import {
   getRosterDesignationBucket,
 } from "./employee-directory";
 import { getActiveFileCountsByEmployeeId } from "./employee-active-files";
-import { shiftCodeFromHour } from "./weekly-shift-roster-import";
+import { resolveRosterOnDutyRowsForDate, shiftCodeFromHour } from "./weekly-shift-roster-import";
 import { designerKeysMatch, qcKeysMatch } from "./folder-utils";
 import { isQcCompletedItem } from "./order-progress";
 import { isWithinWindow } from "./shift-window";
@@ -519,10 +519,13 @@ export async function buildRosterOnDutyEmployeeRows(
       shiftCode: true,
       shiftStartAt: true,
       shiftEndAt: true,
-    },
+      weekStart: true,
+      weekEnd: true,
+},
   });
 
-  const onDuty = assignments.filter(
+  const rosterRowsForNow = resolveRosterOnDutyRowsForDate(assignments, now);
+  const onDuty = rosterRowsForNow.filter(
     (row) => now >= row.shiftStartAt && now < row.shiftEndAt
   );
   if (onDuty.length === 0) return [];

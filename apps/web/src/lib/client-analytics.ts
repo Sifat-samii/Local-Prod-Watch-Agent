@@ -1,5 +1,4 @@
 import { prisma } from "./db";
-import { normalizeTargetKey } from "./client-target-times";
 import { getMainOrderTimeReports } from "./time-tracking-report";
 import { isQcCompletedItem } from "./order-progress";
 
@@ -10,6 +9,9 @@ export type ClientGapRollupRow = {
   categoryCount: number;
   filesWithTiming: number;
   avgGapMinutes: number | null;
+  avgProductionGapMinutes: number | null;
+  avgQcGapMinutes: number | null;
+  avgEditTimeGapMinutes: number | null;
   avgActualMinutes: number | null;
   slowFileCount: number;
 };
@@ -60,38 +62,19 @@ function average(values: number[]): number | null {
 }
 
 export async function buildClientGapRollup(limit = 30): Promise<ClientGapRollupRow[]> {
-  const [orders, targets] = await Promise.all([
-    prisma.order.findMany({
-      where: { clientName: { not: null } },
-      select: {
-        id: true,
-        clientName: true,
-        imageCategory: true,
-        avgEditMinutes: true,
-        workflowItems: {
-          where: { needQcAt: { not: null }, editDurationSeconds: { not: null } },
-          select: {
-            editDurationSeconds: true,
-            hasWrongFolderStatus: true,
-            fileFlags: { select: { flagType: true } },
-          },
-        },
-      },
-    }),
-    prisma.clientCategoryTargetTime.findMany(),
-  ]);
+  const mainOrders = await prisma.mainOrder.findMany({
+    where: { clientName: { not: null } },
+    orderBy: { registeredAt: "desc" },
+    select: {
+      id: true,
+      clientName: true,
+    },
+  });
+  const reportsByMainOrder = await getMainOrderTimeReports(mainOrders.map((order) => order.id));
+  const byClient = new Map<string, ClientGapRollupRow & { productionGaps: number[]; qcGaps: number[]; editTimeGaps: number[]; actuals: number[] }>();
 
-  const targetMap = new Map(
-    targets.map((row) => [
-      `${row.clientNameKey}::${row.imageCategoryKey}`,
-      row.productionMinutesPerImage ?? row.targetMinutesPerImage,
-    ])
-  );
-
-  const byClient = new Map<string, ClientGapRollupRow & { gaps: number[]; actuals: number[] }>();
-
-  for (const order of orders) {
-    const clientName = order.clientName?.trim();
+  for (const mainOrder of mainOrders) {
+    const clientName = mainOrder.clientName?.trim();
     if (!clientName) continue;
 
     const key = clientName;
@@ -103,41 +86,53 @@ export async function buildClientGapRollup(limit = 30): Promise<ClientGapRollupR
         categoryCount: 0,
         filesWithTiming: 0,
         avgGapMinutes: null,
+        avgProductionGapMinutes: null,
+        avgQcGapMinutes: null,
+        avgEditTimeGapMinutes: null,
         avgActualMinutes: null,
         slowFileCount: 0,
-        gaps: [],
+        productionGaps: [],
+        qcGaps: [],
+        editTimeGaps: [],
         actuals: [],
       });
     }
 
     const acc = byClient.get(key)!;
     acc.orderCount++;
-    acc.categoryCount++;
 
-    const targetKey = `${normalizeTargetKey(clientName)}::${normalizeTargetKey(order.imageCategory ?? "")}`;
-    const targetMinutes =
-      targetMap.get(targetKey) ?? order.avgEditMinutes;
+    const report = reportsByMainOrder.get(mainOrder.id);
+    if (!report) continue;
+    acc.categoryCount += report.categories.length;
 
-    for (const item of order.workflowItems) {
-      const editMinutes = (item.editDurationSeconds ?? 0) / 60;
-      acc.filesWithTiming++;
-      acc.actuals.push(editMinutes);
-      const gap = roundMinutes(editMinutes - targetMinutes);
-      acc.gaps.push(gap);
-      if (gap > 0.5) acc.slowFileCount++;
-      if (item.hasWrongFolderStatus) acc.slowFileCount++;
-      for (const flag of item.fileFlags) {
-        if (flag.flagType === "qc_revert" || flag.flagType === "correction") acc.slowFileCount++;
+    for (const category of report.categories) {
+      for (const file of category.files) {
+        if (file.allocatedProductionMinutes == null || file.gapProductionMinutes == null) {
+          continue;
+        }
+        acc.filesWithTiming++;
+        acc.actuals.push(file.allocatedProductionMinutes);
+        const gap = file.gapProductionMinutes;
+        acc.productionGaps.push(gap);
+        if (file.gapQcMinutes != null) acc.qcGaps.push(file.gapQcMinutes);
+        if (file.gapTotalMinutes != null) acc.editTimeGaps.push(file.gapTotalMinutes);
+        if (gap > 0.5) acc.slowFileCount++;
       }
     }
   }
 
   return [...byClient.values()]
-    .map(({ gaps, actuals, ...row }) => ({
-      ...row,
-      avgGapMinutes: average(gaps),
-      avgActualMinutes: average(actuals),
-    }))
+    .map(({ productionGaps, qcGaps, editTimeGaps, actuals, ...row }) => {
+      const avgProductionGapMinutes = average(productionGaps);
+      return {
+        ...row,
+        avgGapMinutes: avgProductionGapMinutes,
+        avgProductionGapMinutes,
+        avgQcGapMinutes: average(qcGaps),
+        avgEditTimeGapMinutes: average(editTimeGaps),
+        avgActualMinutes: average(actuals),
+      };
+    })
     .filter((row) => row.filesWithTiming > 0)
     .sort((a, b) => (b.avgGapMinutes ?? 0) - (a.avgGapMinutes ?? 0))
     .slice(0, limit);

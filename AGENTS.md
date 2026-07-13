@@ -60,11 +60,11 @@ packages/shared-types/ Shared enums and AgentEventPayload
 | Role | Routes |
 |------|--------|
 | shift_incharge | `/shift-incharge/shift-dashboard` (default), `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/qc2`, `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/hourly` |
-| admin | `/admin/overview` (default), `/admin/shift-dashboard`, `/admin/time-tracking`, `/admin/orders`, `/admin/qc2`, `/admin/clients`, `/admin/employees`, `/admin/shifts` |
+| admin | `/admin/overview` (default), `/admin/shift-dashboard`, `/admin/workflow`, `/admin/orders`, `/admin/issues`, `/admin/qc2`, `/admin/performance`, `/admin/employees`, `/admin/roster`, `/admin/overtime`, `/admin/clients`, `/admin/time-tracking` |
 
 Post-login redirect: shift_incharge → `/shift-incharge/shift-dashboard`; admin → `/admin/overview`. Route constants live in `apps/web/src/lib/dashboard-routes.ts`.
 
-`/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`. Legacy `/shift-incharge/shift` redirects to Shift Dashboard.
+`/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`. Legacy `/shift-incharge/shift` redirects to Shift Dashboard. Legacy `/admin/shifts` redirects to `/admin/performance`.
 
 ## Dev Commands
 
@@ -96,7 +96,7 @@ The original plan specified a .NET 8 Windows Service and PostgreSQL. The MVP cur
 - Next.js API routes for ingest, orders, analytics, auth, and SSE
 - Custom Tailwind UI components
 
-Do not assume .NET, shadcn/ui, or an offline agent queue exists in this repo.
+Do not assume .NET or shadcn/ui exists in this repo. The Node watch-agent has a durable offline SQLite WAL queue in `apps/watch-agent/src/queue.ts`.
 
 ## Current Workflow Conventions
 
@@ -110,12 +110,12 @@ Do not assume .NET, shadcn/ui, or an offline agent queue exists in this repo.
 - `_QC_Done` is the active first-QC completion folder; `_Done` is legacy compatibility only.
 - QC check folders are created as `_Need_QC/_CH_<QC_Name>_<ID>`.
 - Each main client folder registers as a `MainOrder` with one or more linked category `Order` rows.
-- `completed` is displayed as **QC Completed**. Final QC is additive via `WorkflowItem.hasFinalQc` (displayed as **QC Completed + Final QC**); `WorkflowItem.status` stays `completed`.
-- `final_qc` is an active status at the **category `Order`** and **`MainOrder`** level (set by QC2 arrangement), not a `WorkflowItem` status.
+- `completed` is displayed as **QC Completed**. Arrangement adds `WorkflowItem.hasFinalQc` (displayed as **QC Completed + Final QC**) while the item initially remains `completed`.
+- `final_qc` marks arranged category and main orders. The separate **Complete QC2** action writes `final_qc_completed` and `finalQcCompletedAt` for eligible workflow items/category orders; main-order status aggregates the completed categories.
 - QC2 (Final Delivery) is a manual per-category action on `/…/qc2`: **Arrange** moves `_QC_Done` files into `_Final Done/<main order>/Tiff/<category>/...` (client subfolders preserved), sets `hasFinalQc`, and moves the category to `final_qc`. It is preflight-gated, idempotent, cross-volume safe, and logged to `Qc2ArrangeRun`.
 - Final QC on a file is only set when it sits in the correct client subfolder under `_Final Done` (inventory-path aware), whether placed by QC2 Arrange or detected by reconciliation.
 - QC2 **Rename** edits delivered file names in place; it keeps `baseName` (so reconcile never clears Final QC), updates `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName`, and logs to `Qc2RenameLog`.
-- Ready to Upload is a manual **main-order** action after every file in every category has Final QC.
+- Ready to Upload is a manual **main-order** action after every category has completed QC2.
 - Category progress is QC Completed only (0–100%). Main order progress aggregates category QC progress.
 - Client/category target times come from `client_category_target_times`; missing matches create `missing_target_time`.
 

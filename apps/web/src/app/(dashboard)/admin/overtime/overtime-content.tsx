@@ -19,6 +19,7 @@ import { AdminExportButton } from "@/components/admin/admin-export-button";
 import { cn, formatDuration } from "@/lib/utils";
 
 type ShiftOption = { id: string; name: string };
+type AdminRangeFilters = { workDate: string; shiftId: string; fromDate?: string; toDate?: string };
 
 type OvertimeSession = {
   id: string;
@@ -79,7 +80,7 @@ export default function AdminOvertimeContent() {
 
   const [report, setReport] = useState<OvertimeReport | null>(null);
   const [shifts, setShifts] = useState<ShiftOption[]>([]);
-  const [filters, setFilters] = useState({ workDate: "", shiftId: "" });
+  const [filters, setFilters] = useState<AdminRangeFilters>({ workDate: "", shiftId: "" });
   const [statusFilter, setStatusFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -172,6 +173,8 @@ export default function AdminOvertimeContent() {
       {filters.workDate && filters.shiftId ? (
         <AdminFilterBar
           workDate={filters.workDate}
+          fromDate={filters.fromDate}
+          toDate={filters.toDate}
           shiftId={filters.shiftId}
           shifts={shifts}
           shiftName={shiftName}

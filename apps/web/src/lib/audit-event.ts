@@ -1,5 +1,6 @@
 import type { AuditEvent, Prisma } from "@prisma/client";
 import { prisma } from "./db";
+import { noteAuditWriteFailure } from "./phase2-observability";
 
 type AuditMetadata = string | Record<string, unknown> | unknown[];
 
@@ -22,6 +23,13 @@ export type RecordAuditEventInput = {
   correlationId?: string | null;
   metadata?: AuditMetadata | null;
   occurredAt?: Date;
+  idempotencyKey?: string | null;
+  requestId?: string | null;
+  reason?: string | null;
+  result?: "succeeded" | "failed" | "rejected";
+  previousState?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
+  newState?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
+  errorMessage?: string | null;
 };
 
 export type RecordAuditEventOptions = {
@@ -34,11 +42,8 @@ function serializeMetadata(metadata: AuditMetadata | null | undefined): string |
   return JSON.stringify(metadata);
 }
 
-export async function recordAuditEvent(
-  input: RecordAuditEventInput,
-  options: RecordAuditEventOptions = {}
-): Promise<AuditEvent | null> {
-  const data: Prisma.AuditEventUncheckedCreateInput = {
+function buildAuditData(input: RecordAuditEventInput): Prisma.AuditEventUncheckedCreateInput {
+  return {
     eventType: input.eventType,
     entityType: input.entityType,
     entityId: input.entityId,
@@ -57,12 +62,56 @@ export async function recordAuditEvent(
     correlationId: input.correlationId ?? null,
     metadata: serializeMetadata(input.metadata),
     occurredAt: input.occurredAt ?? new Date(),
+    idempotencyKey: input.idempotencyKey ?? null,
+    requestId: input.requestId ?? null,
+    reason: input.reason ?? null,
+    result: input.result ?? "succeeded",
+    previousState: input.previousState,
+    newState: input.newState,
+    errorMessage: input.errorMessage ?? null,
   };
+}
 
+export async function recordAuditEventInTransaction(
+  tx: Prisma.TransactionClient,
+  input: RecordAuditEventInput
+): Promise<AuditEvent> {
+  return tx.auditEvent.create({ data: buildAuditData(input) });
+}
+
+type AuditedCommandInput<T> = {
+  audit: RecordAuditEventInput | ((result: T) => RecordAuditEventInput);
+  execute: (tx: Prisma.TransactionClient) => Promise<T>;
+};
+
+export async function executeAuditedCommandInTransaction<T>(
+  tx: Prisma.TransactionClient,
+  input: AuditedCommandInput<T>
+): Promise<T> {
+  const result = await input.execute(tx);
+  const audit = typeof input.audit === "function" ? input.audit(result) : input.audit;
+  await recordAuditEventInTransaction(tx, audit);
+  return result;
+}
+
+export async function executeAuditedCommand<T>(input: AuditedCommandInput<T>): Promise<T> {
   try {
-    return await prisma.auditEvent.create({ data });
+    return await prisma.$transaction((tx) => executeAuditedCommandInTransaction(tx, input));
   } catch (error) {
-    if (options.throwOnError) throw error;
+    noteAuditWriteFailure();
+    throw error;
+  }
+}
+
+export async function recordAuditEvent(
+  input: RecordAuditEventInput,
+  options: RecordAuditEventOptions = {}
+): Promise<AuditEvent | null> {
+  try {
+    return await prisma.auditEvent.create({ data: buildAuditData(input) });
+  } catch (error) {
+    noteAuditWriteFailure();
+    if (options.throwOnError ?? true) throw error;
     console.error("Failed to record audit event", error);
     return null;
   }

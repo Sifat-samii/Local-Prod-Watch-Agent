@@ -1,4 +1,10 @@
 import { isFinalQcItem, type WorkflowItemProgressInput } from "./order-progress";
+import {
+  calculateStageBatchAllocations,
+  type StageAttemptInput,
+  type StageBatchAllocationResult,
+  type TimeTrackingStage,
+} from "./batch-time-allocation";
 
 export type TimeTrackingItemInput = {
   id: string;
@@ -12,6 +18,7 @@ export type TimeTrackingItemInput = {
   qcInProgressAt?: Date | null;
   /** Fallback QC1 start when `qcInProgressAt` was never persisted. */
   inQcAt?: Date | null;
+  inProgressAt?: Date | null;
   needQcAt: Date | null;
   completedAt: Date | null;
   finalQcAt: Date | null;
@@ -19,6 +26,10 @@ export type TimeTrackingItemInput = {
   durationInferred: boolean;
   status: string;
   hasFinalQc: boolean;
+  shiftId?: string | null;
+  correctionCount?: number;
+  /** Append-only attempts when available; milestone fields remain the legacy fallback. */
+  stageAttempts?: StageAttemptInput[];
 };
 
 export type ClientTargetMinutes = {
@@ -39,6 +50,9 @@ export type FileTimeBreakdown = {
   productionBatchSize: number;
   qc1BatchKey: string | null;
   qc1BatchSize: number;
+  correctionCount: number;
+  productionAttempts: FileAttemptTimeBreakdown[];
+  qc1Attempts: FileAttemptTimeBreakdown[];
   rawProductionMinutes: number | null;
   rawQc1Minutes: number | null;
   rawQc2Minutes: number | null;
@@ -52,6 +66,12 @@ export type FileTimeBreakdown = {
   gapProductionMinutes: number | null;
   gapQcMinutes: number | null;
   gapTotalMinutes: number | null;
+};
+
+export type FileAttemptTimeBreakdown = {
+  attemptNumber: number;
+  minutes: number;
+  batchSize: number;
 };
 
 export type BatchSummary = {
@@ -230,7 +250,37 @@ function averageAllocatedMinutes(
   return roundMinutes(values.reduce((sum, value) => sum + value, 0) / values.length);
 }
 
-/** Average of (QC1 + QC2) over files that have QC1; QC2 contributes 0 until Complete QC2. */
+function isFinalQcCompletedStatus(status: string): boolean {
+  return status === "final_qc_completed";
+}
+
+function hasCompletedTotalTiming(file: FileTimeBreakdown): boolean {
+  if (file.allocatedProductionMinutes == null || file.allocatedQc1Minutes == null) return false;
+  return !isFinalQcCompletedStatus(file.status) || file.allocatedQc2Minutes != null;
+}
+
+function averageCompletedTotalMinutes(files: FileTimeBreakdown[]): number | null {
+  return averageAllocatedMinutes(
+    files.filter(hasCompletedTotalTiming),
+    (file) => file.totalActualMinutes
+  );
+}
+
+function averageCompletedTargetMinutes(files: FileTimeBreakdown[]): number | null {
+  return averageAllocatedMinutes(
+    files.filter(hasCompletedTotalTiming),
+    (file) => file.targetTotalMinutes
+  );
+}
+
+function averageCompletedGapMinutes(files: FileTimeBreakdown[]): number | null {
+  return averageAllocatedMinutes(
+    files.filter(hasCompletedTotalTiming),
+    (file) => file.gapTotalMinutes
+  );
+}
+
+/** Average of completed QC1 + completed QC2 over files that completed QC1. */
 function averageQcStageMinutes(files: FileTimeBreakdown[]): number | null {
   const filesWithQc1 = files.filter((file) => file.allocatedQc1Minutes != null);
   if (filesWithQc1.length === 0) return null;
@@ -276,14 +326,175 @@ export function computeBatchAverageMinutes(
   return result;
 }
 
+function legacyAttemptForStage(
+  item: TimeTrackingItemInput,
+  stage: TimeTrackingStage
+): StageAttemptInput {
+  if (stage === "production") {
+    const inferredStart =
+      !item.inProgressAt && item.needQcAt && item.editDurationSeconds != null
+        ? new Date(item.needQcAt.getTime() - item.editDurationSeconds * 1000)
+        : null;
+    return {
+      workflowItemId: item.id,
+      stage,
+      attemptNumber: 1,
+      correctionCycle: 0,
+      employeeName: item.designerName,
+      shiftId: item.shiftId ?? null,
+      startedAt: item.inProgressAt ?? inferredStart,
+      completedAt: item.needQcAt,
+      completionStatus: item.needQcAt ? "need_qc" : null,
+      reliable: !item.durationInferred && item.inProgressAt != null,
+    };
+  }
+  if (stage === "qc1") {
+    const qc1End = item.completedAt ?? (isFinalQcItem(item) ? item.finalQcAt : null);
+    const qc1Start = resolveQc1StartAt(item) ??
+      (qc1End && item.qcDurationSeconds != null
+        ? new Date(qc1End.getTime() - item.qcDurationSeconds * 1000)
+        : null);
+    return {
+      workflowItemId: item.id,
+      stage,
+      attemptNumber: 1,
+      correctionCycle: 0,
+      employeeName: item.qcName,
+      shiftId: item.shiftId ?? null,
+      startedAt: qc1Start,
+      completedAt: qc1End,
+      completionStatus: item.completedAt || isFinalQcItem(item) ? "completed" : null,
+      reliable: !item.durationInferred && resolveQc1StartAt(item) != null,
+    };
+  }
+  return {
+    workflowItemId: item.id,
+    stage,
+    attemptNumber: 1,
+    correctionCycle: 0,
+    employeeName: "QC2",
+    shiftId: item.shiftId ?? null,
+    startedAt: item.finalQcAt,
+    completedAt: item.finalQcCompletedAt,
+    completionStatus: item.finalQcCompletedAt ? "final_qc_completed" : null,
+    reliable: true,
+  };
+}
+
+function attemptsForStage(items: TimeTrackingItemInput[], stage: TimeTrackingStage): StageAttemptInput[] {
+  return items.flatMap((item) => {
+    const persisted = item.stageAttempts?.filter((attempt) => attempt.stage === stage) ?? [];
+    if (persisted.length > 0) {
+      return stage === "qc1"
+        ? persisted.filter((attempt) => attempt.completionStatus !== "reverted")
+        : persisted;
+    }
+    return [legacyAttemptForStage(item, stage)];
+  });
+}
+
+function sumAllocatedSeconds(
+  result: StageBatchAllocationResult,
+  workflowItemId: string
+): number | null {
+  const values = result.allocations
+    .filter((allocation) => allocation.workflowItemId === workflowItemId)
+    .map((allocation) => allocation.allocatedSeconds)
+    .filter((value): value is number => value != null);
+  return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : null;
+}
+
+function rawAttemptSeconds(attempts: StageAttemptInput[]): number | null {
+  const values = attempts.flatMap((attempt) => {
+    if (!attempt.startedAt || !attempt.completedAt) return [];
+    const seconds = (attempt.completedAt.getTime() - attempt.startedAt.getTime()) / 1000;
+    return Number.isFinite(seconds) && seconds >= 0 ? [seconds] : [];
+  });
+  return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : null;
+}
+
+function latestAllocation(
+  result: StageBatchAllocationResult,
+  workflowItemId: string
+) {
+  return result.allocations
+    .filter((allocation) => allocation.workflowItemId === workflowItemId)
+    .sort((a, b) => b.attemptNumber - a.attemptNumber || b.attemptKey.localeCompare(a.attemptKey))[0];
+}
+
+function attemptBreakdowns(
+  result: StageBatchAllocationResult,
+  workflowItemId: string
+): FileAttemptTimeBreakdown[] {
+  return result.allocations
+    .filter(
+      (allocation) =>
+        allocation.workflowItemId === workflowItemId && allocation.allocatedSeconds != null
+    )
+    .sort(
+      (a, b) =>
+        a.attemptNumber - b.attemptNumber || a.attemptKey.localeCompare(b.attemptKey)
+    )
+    .map((allocation) => ({
+      attemptNumber: allocation.attemptNumber,
+      minutes: roundMinutes(secondsToMinutes(allocation.allocatedSeconds!)),
+      batchSize: allocation.batchSize,
+    }));
+}
+
+function allocationIsReliable(
+  results: StageBatchAllocationResult[],
+  workflowItemId: string
+): boolean {
+  return results.every(
+    (result) =>
+      !result.issues.some((issue) => issue.workflowItemId === workflowItemId) &&
+      result.allocations
+        .filter((allocation) => allocation.workflowItemId === workflowItemId)
+        .every((allocation) => allocation.reliable)
+  );
+}
+
+function allocationBatchSummaries(
+  result: StageBatchAllocationResult,
+  targetMinutes: number | null
+): BatchSummary[] {
+  return result.batches.map((batch) => {
+    const completed = batch.allocations
+      .map((allocation) => allocation.allocatedSeconds)
+      .filter((value): value is number => value != null);
+    const averageMinutes =
+      completed.length > 0
+        ? roundMinutes(secondsToMinutes(completed.reduce((sum, value) => sum + value, 0) / completed.length))
+        : 0;
+    return {
+      batchKey: batch.batchKey,
+      assignee: batch.employeeName,
+      batchSize: batch.batchSize,
+      averageMinutes,
+      targetMinutes,
+      gapMinutes: targetMinutes != null && completed.length > 0
+        ? roundMinutes(averageMinutes - targetMinutes)
+        : null,
+      fileIds: batch.fileIds,
+    };
+  });
+}
+
 /**
- * Average QC2 minutes per file for a main order (or category):
- * each file's Final Done (`finalQcAt`) to Complete QC2 (`finalQcCompletedAt`),
- * then average those durations across all files. Requires every counted file
- * to have Final QC and a Complete QC2 timestamp.
+ * Average allocated QC2 minutes for completed files in a main order/category.
+ * Active files remain in their start batch with no final duration.
  */
 export function computeQc2MinutesPerFile(input: {
-  items: Array<WorkflowItemProgressInput & { finalQcAt?: Date | null; finalQcCompletedAt?: Date | null }>;
+  items: Array<
+    WorkflowItemProgressInput & {
+      id?: string;
+      finalQcAt?: Date | null;
+      finalQcCompletedAt?: Date | null;
+      shiftId?: string | null;
+      stageAttempts?: StageAttemptInput[];
+    }
+  >;
   totalImageCount: number;
   readyToUploadAt: Date | null;
 }): { minutesPerFile: number | null; windowStart: Date | null; windowEnd: Date | null } {
@@ -292,34 +503,41 @@ export function computeQc2MinutesPerFile(input: {
     return { minutesPerFile: null, windowStart: null, windowEnd: null };
   }
 
-  const perFileSeconds = input.items
-    .map((item) =>
-      resolveEffectiveQc2DurationSeconds(
-        item as Pick<
-          TimeTrackingItemInput,
-          "hasFinalQc" | "finalQcAt" | "finalQcCompletedAt" | "status"
-        >
-      )
-    )
+  const attempts: StageAttemptInput[] = input.items.flatMap((item, index) => {
+    const persisted = item.stageAttempts?.filter((attempt) => attempt.stage === "qc2") ?? [];
+    if (persisted.length > 0) return persisted;
+    return [{
+      workflowItemId: item.id ?? `qc2-item-${index}`,
+      stage: "qc2" as const,
+      attemptNumber: 1,
+      correctionCycle: 0,
+      employeeName: "QC2",
+      shiftId: item.shiftId ?? null,
+      startedAt: item.finalQcAt ?? null,
+      completedAt: item.finalQcCompletedAt ?? null,
+      completionStatus: item.finalQcCompletedAt ? "final_qc_completed" : null,
+      reliable: true,
+    }];
+  });
+  const result = calculateStageBatchAllocations(attempts);
+  const perFileSeconds = [...new Set(attempts.map((attempt) => attempt.workflowItemId))]
+    .map((workflowItemId) => sumAllocatedSeconds(result, workflowItemId))
     .filter((value): value is number => value != null);
 
-  // Wait until every expected file has a Final QC to Complete QC2 span.
-  if (perFileSeconds.length === 0 || perFileSeconds.length < total) {
+  if (perFileSeconds.length === 0) {
     return { minutesPerFile: null, windowStart: null, windowEnd: null };
   }
 
-  const finalQcAtValues = input.items
-    .filter((item) => isFinalQcItem(item) && item.finalQcAt)
-    .map((item) => item.finalQcAt)
+  const finalQcAtValues = attempts
+    .map((attempt) => attempt.startedAt)
     .filter((value): value is Date => value instanceof Date);
 
   if (finalQcAtValues.length === 0) {
     return { minutesPerFile: null, windowStart: null, windowEnd: null };
   }
 
-  const finalQcCompletedAtValues = input.items
-    .filter((item) => isFinalQcItem(item) && item.finalQcCompletedAt)
-    .map((item) => item.finalQcCompletedAt)
+  const finalQcCompletedAtValues = attempts
+    .map((attempt) => attempt.completedAt)
     .filter((value): value is Date => value instanceof Date);
 
   if (finalQcCompletedAtValues.length === 0) {
@@ -372,24 +590,6 @@ export function resolveClientTarget(input: {
   return null;
 }
 
-function buildBatchSummaries(
-  batches: Map<string, { averageMinutes: number; batchSize: number; fileIds: string[] }>,
-  targetMinutes: number | null,
-  assigneeFromKey: (key: string) => string
-): BatchSummary[] {
-  return [...batches.entries()]
-    .map(([batchKey, batch]) => ({
-      batchKey,
-      assignee: assigneeFromKey(batchKey),
-      batchSize: batch.batchSize,
-      averageMinutes: batch.averageMinutes,
-      targetMinutes,
-      gapMinutes: targetMinutes != null ? roundMinutes(batch.averageMinutes - targetMinutes) : null,
-      fileIds: batch.fileIds,
-    }))
-    .sort((a, b) => (b.gapMinutes ?? -Infinity) - (a.gapMinutes ?? -Infinity));
-}
-
 /** Target minutes captured on the order at registration (not live client master data). */
 export function resolveOrderTargetTimes(order: {
   avgEditMinutes: number;
@@ -417,46 +617,46 @@ export function buildCategoryTimeReport(input: {
   readyToUploadAt: Date | null;
   now?: Date;
 }): CategoryTimeReport {
-  const reportNow = input.now ?? new Date();
   const qc2 = computeQc2MinutesPerFile({
     items: input.items,
     totalImageCount: input.totalImageCount,
     readyToUploadAt: input.readyToUploadAt,
   });
-  const productionBatches = computeBatchAverageMinutes(
-    input.items,
-    (item) => productionBatchKey(item.designerName, item.needQcAt),
-    (item) => item.editDurationSeconds
-  );
-
-  const qc1Batches = computeBatchAverageMinutes(
-    input.items,
-    (item) => qc1BatchKey(item.qcName, resolveQc1EndAt(item, reportNow)),
-    resolveEffectiveQc1DurationSeconds
-  );
+  const productionAttempts = attemptsForStage(input.items, "production");
+  const qc1Attempts = attemptsForStage(input.items, "qc1");
+  const qc2Attempts = attemptsForStage(input.items, "qc2");
+  const productionResult = calculateStageBatchAllocations(productionAttempts);
+  const qc1Result = calculateStageBatchAllocations(qc1Attempts);
+  const qc2Result = calculateStageBatchAllocations(qc2Attempts);
 
   const files: FileTimeBreakdown[] = input.items.map((item) => {
-    const prodKey = productionBatchKey(item.designerName, item.needQcAt);
-    const qcKey = qc1BatchKey(item.qcName, resolveQc1EndAt(item, reportNow));
-    const prodBatch = prodKey ? productionBatches.get(prodKey) : undefined;
-    const qcBatch = qcKey ? qc1Batches.get(qcKey) : undefined;
-    const effectiveQc1DurationSeconds = resolveEffectiveQc1DurationSeconds(item, reportNow);
-
-    const rawProductionMinutes =
-      item.editDurationSeconds != null ? roundMinutes(secondsToMinutes(item.editDurationSeconds)) : null;
-    const rawQc1Minutes =
-      effectiveQc1DurationSeconds != null
-        ? roundMinutes(secondsToMinutes(effectiveQc1DurationSeconds))
-        : null;
-
-    const allocatedProductionMinutes = prodBatch?.averageMinutes ?? rawProductionMinutes;
-    const allocatedQc1Minutes = qcBatch?.averageMinutes ?? rawQc1Minutes;
-    const effectiveQc2DurationSeconds = resolveEffectiveQc2DurationSeconds(item);
-    const rawQc2Minutes =
-      effectiveQc2DurationSeconds != null
-        ? roundMinutes(secondsToMinutes(effectiveQc2DurationSeconds))
-        : null;
-    const allocatedQc2Minutes = rawQc2Minutes;
+    const itemProductionAttempts = productionAttempts.filter((attempt) => attempt.workflowItemId === item.id);
+    const itemQc1Attempts = qc1Attempts.filter((attempt) => attempt.workflowItemId === item.id);
+    const itemQc2Attempts = qc2Attempts.filter((attempt) => attempt.workflowItemId === item.id);
+    const productionAllocation = latestAllocation(productionResult, item.id);
+    const qc1Allocation = latestAllocation(qc1Result, item.id);
+    const rawProductionSeconds = rawAttemptSeconds(itemProductionAttempts);
+    const rawQc1Seconds = rawAttemptSeconds(itemQc1Attempts);
+    const rawQc2Seconds = rawAttemptSeconds(itemQc2Attempts);
+    const allocatedProductionSeconds = sumAllocatedSeconds(productionResult, item.id);
+    const allocatedQc1Seconds = sumAllocatedSeconds(qc1Result, item.id);
+    const allocatedQc2Seconds = sumAllocatedSeconds(qc2Result, item.id);
+    const productionAttemptBreakdowns = attemptBreakdowns(productionResult, item.id);
+    const qc1AttemptBreakdowns = attemptBreakdowns(qc1Result, item.id);
+    const rawProductionMinutes = rawProductionSeconds != null
+      ? roundMinutes(secondsToMinutes(rawProductionSeconds))
+      : null;
+    const rawQc1Minutes = rawQc1Seconds != null ? roundMinutes(secondsToMinutes(rawQc1Seconds)) : null;
+    const rawQc2Minutes = rawQc2Seconds != null ? roundMinutes(secondsToMinutes(rawQc2Seconds)) : null;
+    const allocatedProductionMinutes = allocatedProductionSeconds != null
+      ? roundMinutes(secondsToMinutes(allocatedProductionSeconds))
+      : null;
+    const allocatedQc1Minutes = allocatedQc1Seconds != null
+      ? roundMinutes(secondsToMinutes(allocatedQc1Seconds))
+      : null;
+    const allocatedQc2Minutes = allocatedQc2Seconds != null
+      ? roundMinutes(secondsToMinutes(allocatedQc2Seconds))
+      : null;
 
     const totalActualMinutes = computeFileTotalActualMinutes({
       allocatedProductionMinutes,
@@ -489,11 +689,16 @@ export function buildCategoryTimeReport(input: {
       status: item.status,
       designerName: item.designerName,
       qcName: item.qcName,
-      reliable: !item.durationInferred,
-      productionBatchKey: prodKey,
-      productionBatchSize: prodBatch?.batchSize ?? (rawProductionMinutes != null ? 1 : 0),
-      qc1BatchKey: qcKey,
-      qc1BatchSize: qcBatch?.batchSize ?? (rawQc1Minutes != null ? 1 : 0),
+      reliable:
+        !item.durationInferred &&
+        allocationIsReliable([productionResult, qc1Result, qc2Result], item.id),
+      productionBatchKey: productionAllocation?.batchKey ?? null,
+      productionBatchSize: productionAllocation?.batchSize ?? 0,
+      qc1BatchKey: qc1Allocation?.batchKey ?? null,
+      qc1BatchSize: qc1Allocation?.batchSize ?? 0,
+      correctionCount: item.correctionCount ?? 0,
+      productionAttempts: productionAttemptBreakdowns,
+      qc1Attempts: qc1AttemptBreakdowns,
       rawProductionMinutes,
       rawQc1Minutes,
       rawQc2Minutes,
@@ -511,15 +716,9 @@ export function buildCategoryTimeReport(input: {
   });
 
   const sortedFiles = sortFileTimeBreakdowns(files);
-  const filesWithTotal = sortedFiles.filter((file) => file.totalActualMinutes != null);
+  const filesWithTotal = sortedFiles.filter(hasCompletedTotalTiming);
   const filesWithProduction = sortedFiles.filter((file) => file.allocatedProductionMinutes != null);
-  const averageActualMinutes =
-    filesWithTotal.length > 0
-      ? roundMinutes(
-          filesWithTotal.reduce((sum, file) => sum + (file.totalActualMinutes ?? 0), 0) /
-            filesWithTotal.length
-        )
-      : null;
+  const averageActualMinutes = averageCompletedTotalMinutes(sortedFiles);
   const averageProductionMinutes =
     filesWithProduction.length > 0
       ? roundMinutes(
@@ -531,11 +730,9 @@ export function buildCategoryTimeReport(input: {
   const averageQc2Minutes = qc2.minutesPerFile;
   const averageQcMinutes = averageQcStageMinutes(sortedFiles);
   const averageQcGapMinutes = averageAllocatedMinutes(sortedFiles, (file) => file.gapQcMinutes);
-  const averageTargetMinutes = input.target?.targetMinutesPerImage ?? null;
-  const averageGapMinutes =
-    averageActualMinutes != null && averageTargetMinutes != null
-      ? roundMinutes(averageActualMinutes - averageTargetMinutes)
-      : null;
+  const averageTargetMinutes =
+    averageCompletedTargetMinutes(sortedFiles) ?? input.target?.targetMinutesPerImage ?? null;
+  const averageGapMinutes = averageCompletedGapMinutes(sortedFiles);
 
   return {
     orderId: input.orderId,
@@ -550,15 +747,13 @@ export function buildCategoryTimeReport(input: {
     qc2WindowStart: qc2.windowStart?.toISOString() ?? null,
     qc2WindowEnd: qc2.windowEnd?.toISOString() ?? null,
     files: sortedFiles,
-    productionBatches: buildBatchSummaries(
-      productionBatches,
-      input.target?.productionMinutesPerImage ?? null,
-      (key) => key.split("::")[0] ?? key
+    productionBatches: allocationBatchSummaries(
+      productionResult,
+      input.target?.productionMinutesPerImage ?? null
     ),
-    qc1Batches: buildBatchSummaries(
-      qc1Batches,
-      input.target?.qcMinutesPerImage ?? null,
-      (key) => key.split("::")[0] ?? key
+    qc1Batches: allocationBatchSummaries(
+      qc1Result,
+      input.target?.qcMinutesPerImage ?? null
     ),
     summary: {
       filesTracked: sortedFiles.length,
@@ -607,6 +802,16 @@ export function buildMainOrderTimeReport(input: {
     totalImageCount,
     readyToUploadAt: input.readyToUploadAt,
   });
+  const allFinalQcComplete =
+    totalImageCount > 0 &&
+    allItems.length >= totalImageCount &&
+    allItems.every(
+      (item) =>
+        item.finalQcCompletedAt != null ||
+        item.stageAttempts?.some(
+          (attempt) => attempt.stage === "qc2" && attempt.completedAt != null
+        )
+    );
 
   const categories = input.categories.map((category) =>
     buildCategoryTimeReport({
@@ -625,8 +830,10 @@ export function buildMainOrderTimeReport(input: {
   );
 
   const allFiles = categories.flatMap((category) => category.files);
-  const filesWithTotal = allFiles.filter((file) => file.totalActualMinutes != null);
+  const filesWithTotal = allFiles.filter(hasCompletedTotalTiming);
   const filesWithProduction = allFiles.filter((file) => file.allocatedProductionMinutes != null);
+  const averageActualMinutes = averageCompletedTotalMinutes(allFiles);
+  const averageTargetMinutes = averageCompletedTargetMinutes(allFiles);
 
   return {
     mainOrderId: input.mainOrderId,
@@ -634,19 +841,13 @@ export function buildMainOrderTimeReport(input: {
     clientName: input.clientName,
     readyToUploadAt: input.readyToUploadAt?.toISOString() ?? null,
     totalImageCount,
-    allFinalQcComplete: qc2.minutesPerFile != null,
+    allFinalQcComplete,
     qc2MinutesPerFile: qc2.minutesPerFile,
     categories,
     summary: {
       filesTracked: allFiles.length,
       filesWithTotal: filesWithTotal.length,
-      averageActualMinutes:
-        filesWithTotal.length > 0
-          ? roundMinutes(
-              filesWithTotal.reduce((sum, file) => sum + (file.totalActualMinutes ?? 0), 0) /
-                filesWithTotal.length
-            )
-          : null,
+      averageActualMinutes,
       averageProductionMinutes:
         filesWithProduction.length > 0
           ? roundMinutes(
@@ -658,9 +859,8 @@ export function buildMainOrderTimeReport(input: {
       averageQc2Minutes: qc2.minutesPerFile,
       averageQcMinutes: averageQcStageMinutes(allFiles),
       averageQcGapMinutes: averageAllocatedMinutes(allFiles, (file) => file.gapQcMinutes),
-      averageTargetMinutes:
-        categories.find((category) => category.target)?.target?.targetMinutesPerImage ?? null,
-      averageGapMinutes: null,
+      averageTargetMinutes,
+      averageGapMinutes: averageCompletedGapMinutes(allFiles),
       slowFileCount: allFiles.filter((file) => (file.gapTotalMinutes ?? 0) > 0.01).length,
     },
   };

@@ -1,8 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { AlertCircle, Inbox, Lock } from "lucide-react";
-import { REALTIME_EVENT_TYPES, type RealtimeEvent } from "@/lib/realtime";
+import {
+  REALTIME_EVENT_TYPES,
+  shouldHandleRealtimeEvent,
+  type RealtimeEvent,
+  type RealtimeEventType,
+} from "@/lib/realtime";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
 import { cn } from "@/lib/utils";
 import { Spinner } from "./ui-primitives";
@@ -126,7 +131,7 @@ function useSseRefresh(
         es.onmessage = (e) => {
           try {
             const data = JSON.parse(e.data) as RealtimeEvent;
-            if (!data.type || !eventTypes.has(data.type)) return;
+            if (!data.type || !shouldHandleRealtimeEvent(data.type, eventTypes)) return;
             const event: RealtimeEvent = {
               type: data.type,
               payload: data.payload,
@@ -178,6 +183,8 @@ export type UseRealtimeOptions = {
   pollMs?: number;
   /** Extra refresh for clock-driven metrics (OT, roster on-duty, idle grace). Default 0. */
   timeRefreshMs?: number;
+  /** Limit this subscription to page domains. Defaults to all compatible events. */
+  eventTypes?: readonly RealtimeEventType[];
 };
 
 /** SSE + optional polling for live dashboard updates across the app. */
@@ -189,7 +196,12 @@ export function useRealtime(
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
 
-  useSseRefresh(onRefresh, REALTIME_EVENT_SET, pollMs);
+  const eventTypes = useMemo(
+    () => (options.eventTypes ? new Set<string>(options.eventTypes) : REALTIME_EVENT_SET),
+    [options.eventTypes]
+  );
+
+  useSseRefresh(onRefresh, eventTypes, pollMs);
 
   useEffect(() => {
     if (timeRefreshMs <= 0) return;

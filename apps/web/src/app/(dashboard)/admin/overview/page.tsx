@@ -1,15 +1,16 @@
 import { Suspense } from "react";
-import { LoadingState } from "@/components/ui";
 import { AgentStatusBadge } from "@/components/admin/agent-status-badge";
+import { AdminCommandCenterSkeleton } from "@/components/admin/admin-command-center-skeleton";
+import { AdminPageShell } from "@/components/admin/shell/admin-page-shell";
 import AdminOverviewContent from "./overview-content";
 
 export default function AdminOverviewPage() {
   return (
-    <div className="space-y-4">
+    <AdminPageShell>
       <AgentStatusBadge />
-      <Suspense fallback={<LoadingState message="Loading command center…" />}>
+      <Suspense fallback={<AdminCommandCenterSkeleton />}>
         <AdminOverviewContent />
       </Suspense>
-    </div>
+    </AdminPageShell>
   );
 }

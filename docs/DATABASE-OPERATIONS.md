@@ -175,7 +175,7 @@ Audit relation rules:
 - `actorEmployeeId` references `Employee.employeeId`, matching the current employee identity key.
 - `metadata` remains text until the JSONB cleanup phase.
 
-Application writes use `recordAuditEvent`. Audit insertion is best-effort by default: failures are logged and do not fail the primary production action. Tests can opt into throwing with `throwOnError`.
+Application writes use `recordAuditEvent`. Phase 2 changed audit failure from best-effort to strict: failures are counted, logged, and thrown. Sensitive database-only commands use `executeAuditedCommand` so the primary mutation and required audit commit or roll back together.
 
 Initial audited actions:
 
@@ -184,6 +184,42 @@ Initial audited actions:
 - Priority override
 - QC2 arrange execute
 - QC2 rename execute
+
+## Admin Phase 2 Append-Only Facts Migration
+
+The additive migration is:
+
+```text
+apps/web/prisma/migrations/20260713120000_phase_2_append_only_facts
+```
+
+It adds `WorkflowTransitionEvent`, `QualityReviewAttempt`, `IssueOccurrence`, `ReconciliationRun`, `ReconciliationRunItem`, and `HistoricalFactCoverage`; it also adds typed JSON state, request/reason/result, and idempotency fields to `AuditEvent`. It does not drop or rewrite operational columns. All new foreign keys have leading indexes. History cursor indexes follow verified item/order/time access patterns; no partial or speculative workload index was added.
+
+The new internal tables have RLS enabled with no Data API policies. Production Tracker continues to access them only through the server-side Prisma database owner. Append-only triggers block history updates/deletes while allowing only FK `SET NULL` cleanup. Issue occurrences and reconciliation run summaries remain mutable because they have explicit lifecycles.
+
+### Production deployment and backfill
+
+The backfill defaults to dry-run and reports expected source-derived row counts without requiring the Phase 2 tables:
+
+```powershell
+pnpm db:phase2-backfill
+```
+
+Production procedure:
+
+1. Stop web and watch-agent writers and confirm backup/PITR.
+2. Run the dry run and record expected transition, attempt, and legacy-issue counts.
+3. Review migration status and obtain explicit production approval.
+4. Run `pnpm db:migrate:deploy` and `pnpm db:generate`.
+5. Run `pnpm db:phase2-backfill -- --apply --batch-size=250`.
+6. Run the apply command a second time; all inserted counts must be zero.
+7. Run `pnpm db:audit`, tests, lint, and build before restarting writers.
+
+The backfill reconstructs only milestone transitions supported by persisted timestamps, correction-log rejections, completed QC1 outcomes, explicit QC2 completions, and legacy flags. Every reconstructed row is marked inferred or legacy/unknown. It does not claim historical first-pass completeness.
+
+### Rollback and forward-fix
+
+This additive history migration has no destructive down migration. If dual-writing causes an application regression, deploy a code rollback that stops Phase 2 writes; leave the new tables unused and preserve collected facts. Schema or trigger defects require a reviewed forward-fix migration. The idempotent backfill can resume safely after correction. Do not delete or rewrite append-only production facts to simulate rollback.
 
 ## Integration Test Teardown
 

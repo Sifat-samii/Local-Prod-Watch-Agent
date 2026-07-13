@@ -1,5 +1,7 @@
-import { LiveWorkflowPage } from "@/components/live-workflow/live-workflow-page";
+import { Suspense } from "react";
+import { LoadingState } from "@/components/ui";
+import { OperationsWorkspace } from "@/components/admin/operations/operations-workspace";
 
 export default function AdminWorkflowPage() {
-  return <LiveWorkflowPage readOnly />;
+  return <Suspense fallback={<LoadingState message="Loading workflow…"/>}><OperationsWorkspace mode="workflow" /></Suspense>;
 }

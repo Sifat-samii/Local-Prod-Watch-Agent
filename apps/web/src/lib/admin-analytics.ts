@@ -1,14 +1,15 @@
-import { prisma } from "./db";
 import { computeStatusCounts } from "./order-overview";
 import { isWithinWindow } from "./shift-window";
 import {
   buildPerformanceReport,
   itemTouchesWindow,
-  workflowItemTouchesWindowWhere,
+  loadPerformanceDatasetForWindow,
   type EmployeePerformanceRow,
   type PerformanceReport,
 } from "./performance-report";
 import type { ParsedAdminFilters } from "./admin-filters";
+import type { AnalyticsRequestContext } from "./analytics/request-context";
+import { analyticsRepository } from "./analytics/repositories/analytics-repository";
 
 export type AdminOverviewKpis = {
   activeMainOrders: number;
@@ -53,6 +54,8 @@ export type AdminAttentionItem = {
 export type AdminOverview = {
   filters: {
     workDate: string;
+    fromDate?: string;
+    toDate?: string;
     shiftId: string;
     shiftName: string;
     windowStart: string;
@@ -65,17 +68,38 @@ export type AdminOverview = {
   topEmployees: AdminLeaderboardRow[];
   topClients: AdminLeaderboardRow[];
   attention: AdminAttentionItem[];
+  commandCenter: {
+    workflow: Array<{ status: string; label: string; count: number }>;
+    performance: {
+      averageEditMinutes: number | null;
+      medianEditMinutes: number | null;
+      p75EditMinutes: number | null;
+      targetAchievementPercent: number | null;
+      sampleSize: number;
+    };
+    workforce: {
+      activeDesigners: number;
+      activeQc: number;
+      employeesWorking: number;
+      withoutTrackedActivity: number;
+      activeOvertime: number;
+    };
+    delivery: {
+      qcCompletedInWindow: number;
+      deliveryBacklog: number;
+      qc2Pending: number;
+      qc2CompletedInWindow: number;
+      readyToUpload: number | null;
+    };
+    issues: {
+      reverts: number;
+      corrections: number;
+      wrongFolder: number;
+    };
+    caveats: string[];
+  };
   generatedAt: string;
 };
-
-const ACTIVE_MAIN_STATUSES = new Set(["ready_to_upload", "uploaded"]);
-const ACTIVE_CATEGORY_STATUSES = new Set([
-  "ready_to_upload",
-  "uploaded",
-  "qc_done",
-  "final_qc",
-  "final_qc_completed",
-]);
 
 const STATUS_LABELS: Record<string, string> = {
   not_started: "Not started",
@@ -138,79 +162,35 @@ export function buildTopClientsByVolume(
 
 export async function buildAdminOverview(
   parsed: ParsedAdminFilters,
-  now = new Date()
+  now = new Date(),
+  context?: AnalyticsRequestContext
 ): Promise<AdminOverview | null> {
   if (!parsed.shiftWindow || parsed.error) return null;
 
   const { filters, shiftWindow } = parsed;
+  const [dataset, snapshot] = await Promise.all([
+    loadPerformanceDatasetForWindow(shiftWindow),
+    analyticsRepository.loadAdminOverviewSnapshot(),
+  ]);
   const report = await buildPerformanceReport({
     shiftId: filters.shiftId,
     workDate: filters.workDate,
     now,
+    context,
+    dataset,
+    includeDetails: false,
   });
   if (!report) return null;
 
   const window = shiftWindow;
-
-  const [
+  const {
     activeMainOrders,
     activeCategoryOrders,
     priorityOrders,
     openFlags,
     unreviewedReverts,
-    windowItems,
-  ] = await Promise.all([
-    prisma.mainOrder.count({
-      where: { status: { notIn: [...ACTIVE_MAIN_STATUSES] } },
-    }),
-    prisma.order.count({
-      where: { status: { notIn: [...ACTIVE_CATEGORY_STATUSES] } },
-    }),
-    prisma.order.findMany({
-      where: {
-        isPriority: true,
-        status: { notIn: [...ACTIVE_CATEGORY_STATUSES] },
-      },
-      select: {
-        id: true,
-        folderName: true,
-        mainOrderId: true,
-        clientName: true,
-      },
-      take: 20,
-    }),
-    prisma.fileFlag.findMany({
-      orderBy: { createdAt: "desc" },
-      include: {
-        order: { select: { id: true, folderName: true, mainOrderId: true } },
-      },
-      take: 30,
-    }),
-    prisma.fileRevertLog.findMany({
-      where: { reviewed: false },
-      include: {
-        order: { select: { id: true, folderName: true, mainOrderId: true } },
-      },
-      orderBy: { occurredAt: "desc" },
-      take: 30,
-    }),
-    prisma.workflowItem.findMany({
-      where: workflowItemTouchesWindowWhere(window),
-      select: {
-        status: true,
-        hasFinalQc: true,
-        designerName: true,
-        qcName: true,
-        hasWrongFolderStatus: true,
-        inProgressAt: true,
-        needQcAt: true,
-        qcInProgressAt: true,
-        completedAt: true,
-        finalQcAt: true,
-        order: { select: { clientName: true } },
-      },
-    }),
-  ]);
+  } = snapshot;
+  const windowItems = dataset.workflowItems;
 
   const touchedItems = windowItems.filter((item) => itemTouchesWindow(item, window, now));
   const statusCounts = computeStatusCounts(
@@ -239,6 +219,40 @@ export async function buildAdminOverview(
     openFlags.length +
     unreviewedReverts.length +
     report.shiftSummary.issues.wrongFolder;
+
+  const workflow = [
+    { status: "not_started", label: "Not Started", count: statusCounts.not_started ?? 0 },
+    { status: "in_progress", label: "In Progress", count: statusCounts.in_progress ?? 0 },
+    { status: "need_qc", label: "Need QC", count: statusCounts.need_qc ?? 0 },
+    {
+      status: "qc_in_progress",
+      label: "QC In Progress",
+      count: statusCounts.qc_in_progress ?? 0,
+    },
+    {
+      status: "need_correction",
+      label: "Need Correction",
+      count: statusCounts.need_correction ?? 0,
+    },
+    {
+      status: "completed",
+      label: "QC Completed",
+      count: (statusCounts.completed ?? 0) + (statusCounts.final_qc ?? 0),
+    },
+    {
+      status: "final_qc_completed",
+      label: "QC2 Completed",
+      count: statusCounts.final_qc_completed ?? 0,
+    },
+  ];
+
+  const activeDesigners = report.employees.filter(
+    (employee) => employee.roles.includes("designer") && employee.filesActive > 0
+  ).length;
+  const activeQc = report.employees.filter(
+    (employee) => employee.roles.includes("qc") && employee.filesActive > 0
+  ).length;
+  const employeesWorking = report.employees.filter((employee) => employee.filesActive > 0).length;
 
   const attention: AdminAttentionItem[] = [
     ...priorityOrders.map((order) => ({
@@ -287,6 +301,8 @@ export async function buildAdminOverview(
   return {
     filters: {
       workDate: report.window.workDate,
+      fromDate: filters.fromDate,
+      toDate: filters.toDate,
       shiftId: report.window.shiftId,
       shiftName: report.window.shiftName,
       windowStart: report.window.windowStart,
@@ -312,6 +328,40 @@ export async function buildAdminOverview(
     topEmployees: buildTopEmployeesBySubmissions(report.employees),
     topClients: buildTopClientsByVolume(clientFiles),
     attention: attention.slice(0, 25),
+    commandCenter: {
+      workflow,
+      performance: {
+        averageEditMinutes: report.canonicalMetrics.editTime.average,
+        medianEditMinutes: report.canonicalMetrics.editTime.median,
+        p75EditMinutes: report.canonicalMetrics.editTime.p75,
+        targetAchievementPercent:
+          report.canonicalMetrics.targets.achievementRatePercent,
+        sampleSize: report.canonicalMetrics.editTime.sampleSize,
+      },
+      workforce: {
+        activeDesigners,
+        activeQc,
+        employeesWorking,
+        withoutTrackedActivity: Math.max(
+          0,
+          report.shiftSummary.roster.onDuty - report.shiftSummary.roster.employeesWithActivity
+        ),
+        activeOvertime: report.shiftSummary.overtime.activeSessions,
+      },
+      delivery: {
+        qcCompletedInWindow: report.shiftSummary.throughput.qcCompleted,
+        deliveryBacklog: (statusCounts.completed ?? 0) + (statusCounts.final_qc ?? 0),
+        qc2Pending: statusCounts.final_qc ?? 0,
+        qc2CompletedInWindow: report.canonicalMetrics.qc2Completed,
+        readyToUpload: null,
+      },
+      issues: report.shiftSummary.issues,
+      caveats: [
+        "Workflow queues are current snapshots within the selected-window population.",
+        "Ready-to-Upload portfolio count is not part of the Phase 1A Overview summary.",
+        "Elapsed timing is not productive time.",
+      ],
+    },
     generatedAt: new Date().toISOString(),
   };
 }

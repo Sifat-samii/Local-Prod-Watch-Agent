@@ -138,7 +138,7 @@ export async function upsertClientCategoryTargetTimes(
 }
 
 export async function upsertClientCategoryTiming(
-  prisma: PrismaClient,
+  prisma: Pick<PrismaClient, "clientCategoryTargetTime">,
   client: { id: string; name: string; nameKey: string },
   input: { imageCategory: string; imageCategoryKey: string } & ResolvedCategoryTimings
 ) {

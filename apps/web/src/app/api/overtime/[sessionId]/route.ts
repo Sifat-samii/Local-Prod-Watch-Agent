@@ -6,6 +6,7 @@ import {
   serializeOvertimeSession,
 } from "@/lib/overtime-tracking";
 import { prisma } from "@/lib/db";
+import { randomUUID } from "node:crypto";
 
 type RouteContext = { params: Promise<{ sessionId: string }> };
 
@@ -31,15 +32,25 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     const user = await requireSession(["shift_incharge", "admin"]);
     const { sessionId } = await context.params;
     const body = (await req.json()) as { action?: string; notes?: string };
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
 
     if (body.action === "approve") {
-      const session = await approveOvertimeSession(sessionId, user.id, body.notes);
+      const session = await approveOvertimeSession(sessionId, user.id, body.notes, {
+        actorName: user.username,
+        requestId,
+        reason: body.notes,
+      });
       if (!session) return NextResponse.json({ error: "Not found" }, { status: 404 });
       return NextResponse.json({ session: serializeOvertimeSession(session) });
     }
 
     if (body.action === "end") {
-      const session = await endOvertimeSession(sessionId);
+      const session = await endOvertimeSession(sessionId, {
+        actorUserId: user.id,
+        actorName: user.username,
+        requestId,
+        reason: body.notes,
+      });
       if (!session) return NextResponse.json({ error: "Not found or already approved" }, { status: 404 });
       return NextResponse.json({ session: serializeOvertimeSession(session) });
     }
@@ -63,13 +74,18 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 
 export async function POST(req: NextRequest, context: RouteContext) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    const user = await requireSession(["shift_incharge", "admin"]);
     const { sessionId } = await context.params;
     const body = (await req.json()) as { action?: string };
     if (body.action !== "end") {
       return NextResponse.json({ error: "Use POST with action end" }, { status: 400 });
     }
-    const session = await endOvertimeSession(sessionId);
+    const session = await endOvertimeSession(sessionId, {
+      actorUserId: user.id,
+      actorName: user.username,
+      requestId: req.headers.get("x-request-id") ?? randomUUID(),
+      reason: "End overtime through existing API",
+    });
     if (!session) return NextResponse.json({ error: "Not found or already approved" }, { status: 404 });
     return NextResponse.json({ session: serializeOvertimeSession(session) });
   } catch (e) {

@@ -301,26 +301,27 @@ export async function renameFinalDoneFiles(
 
       await fs.rename(sourceFull, targetFull);
 
-      await prisma.workflowItem.update({
-        where: { id: entry.itemId },
-        data: {
-          finalQcFileName: entry.toFileName,
-          finalQcRelativePath: entry.toRelativePath,
-          deliveryFileName: entry.toFileName,
-        },
-      });
-
-      await prisma.qc2RenameLog.create({
-        data: {
-          orderId,
-          mainOrderId: order.mainOrderId,
-          workflowItemId: entry.itemId,
-          triggeredById: options.triggeredById ?? null,
-          fromRelativePath: entry.fromRelativePath,
-          toRelativePath: entry.toRelativePath,
-          fromFileName: entry.fromFileName,
-          toFileName: entry.toFileName,
-        },
+      await prisma.$transaction(async (tx) => {
+        await tx.workflowItem.update({
+          where: { id: entry.itemId! },
+          data: {
+            finalQcFileName: entry.toFileName,
+            finalQcRelativePath: entry.toRelativePath,
+            deliveryFileName: entry.toFileName,
+          },
+        });
+        await tx.qc2RenameLog.create({
+          data: {
+            orderId,
+            mainOrderId: order.mainOrderId,
+            workflowItemId: entry.itemId,
+            triggeredById: options.triggeredById ?? null,
+            fromRelativePath: entry.fromRelativePath,
+            toRelativePath: entry.toRelativePath,
+            fromFileName: entry.fromFileName,
+            toFileName: entry.toFileName,
+          },
+        });
       });
 
       renamed++;
@@ -332,22 +333,26 @@ export async function renameFinalDoneFiles(
   }
 
   if (renamed > 0) {
-    await recordAuditEvent({
-      eventType: "qc2.rename_executed",
-      entityType: "Order",
-      entityId: orderId,
-      orderId,
-      mainOrderId: order.mainOrderId,
-      actorUserId: options.triggeredById ?? null,
-      source: "qc2.rename",
-      metadata: {
-        mode: "execute",
-        renamed,
-        skipped,
-        failed,
-        files,
+    await recordAuditEvent(
+      {
+        eventType: "qc2.rename_executed",
+        entityType: "Order",
+        entityId: orderId,
+        orderId,
+        mainOrderId: order.mainOrderId,
+        actorUserId: options.triggeredById ?? null,
+        source: "qc2.rename",
+        result: failed > 0 ? "failed" : "succeeded",
+        metadata: {
+          mode: "execute",
+          renamed,
+          skipped,
+          failed,
+          files,
+        },
       },
-    });
+      { throwOnError: true }
+    );
 
     publishEvent("qc2_renamed", {
       orderId,

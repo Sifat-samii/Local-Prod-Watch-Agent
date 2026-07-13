@@ -2,7 +2,8 @@ import { prisma } from "./db";
 import { canMainOrderReadyToUpload, recalculateMainOrderStatus } from "./main-order";
 import { computeCategoryDisplayStatus, isCategoryFinalQcComplete } from "./order-progress";
 import { publishEvent } from "./realtime";
-import { recordAuditEvent } from "./audit-event";
+import { recordAuditEventInTransaction } from "./audit-event";
+import { recordWorkflowTransitionFact } from "./phase2-facts";
 
 export type Qc2CompleteResult =
   | {
@@ -55,9 +56,10 @@ export async function completeOrderQc2(
   const completedAt = order.finalQcCompletedAt ?? new Date();
 
   await prisma.$transaction(async (tx) => {
-    await tx.workflowItem.updateMany({
+    const itemUpdate = await tx.workflowItem.updateMany({
       where: {
         orderId,
+        status: { not: "final_qc_completed" },
         OR: [{ hasFinalQc: true }, { status: "final_qc" }, { status: "final_qc_completed" }],
       },
       data: {
@@ -66,12 +68,56 @@ export async function completeOrderQc2(
       },
     });
 
+    for (const item of itemUpdate.count > 0 ? order.workflowItems : []) {
+      if (
+        item.status === "final_qc_completed" ||
+        (!item.hasFinalQc && item.status !== "final_qc")
+      ) {
+        continue;
+      }
+      await recordWorkflowTransitionFact(tx, {
+        item: { id: item.id, orderId, status: item.status },
+        nextStatus: "final_qc_completed",
+        context: {
+          source: "qc2",
+          actorUserId: options.triggeredById ?? null,
+          correlationId:
+            "qc2-complete:" + orderId + ":" + completedAt.toISOString(),
+          occurredAt: completedAt,
+          processedAt: new Date(),
+        },
+      });
+    }
+
     await tx.order.update({
       where: { id: orderId },
       data: {
         status: "final_qc_completed",
         finalQcCompletedAt: completedAt,
         finalQcCompletedById: options.triggeredById ?? null,
+      },
+    });
+    await recordAuditEventInTransaction(tx, {
+      eventType: "qc2.completed",
+      entityType: "Order",
+      entityId: orderId,
+      orderId,
+      mainOrderId: order.mainOrderId,
+      actorUserId: options.triggeredById ?? null,
+      source: "qc2.complete",
+      previousStatus: order.status,
+      newStatus: "final_qc_completed",
+      correlationId: "qc2-complete:" + orderId + ":" + completedAt.toISOString(),
+      idempotencyKey: "qc2-complete:" + orderId,
+      requestId: "qc2-complete:" + orderId + ":" + completedAt.toISOString(),
+      previousState: { status: order.status },
+      newState: {
+        status: "final_qc_completed",
+        completedAt: completedAt.toISOString(),
+      },
+      metadata: {
+        completedAt: completedAt.toISOString(),
+        completedFiles: order.workflowItems.length,
       },
     });
   });
@@ -106,22 +152,6 @@ export async function completeOrderQc2(
         computeCategoryDisplayStatus(category.workflowItems, category.totalImageCount, category.status)
       )
     : [];
-
-  await recordAuditEvent({
-    eventType: "qc2.completed",
-    entityType: "Order",
-    entityId: orderId,
-    orderId,
-    mainOrderId: order.mainOrderId,
-    actorUserId: options.triggeredById ?? null,
-    source: "qc2.complete",
-    previousStatus: order.status,
-    newStatus: updatedOrder?.status ?? "final_qc_completed",
-    metadata: {
-      completedAt: completedAt.toISOString(),
-      completedFiles: updatedOrder?.workflowItems.length ?? order.workflowItems.length,
-    },
-  });
 
   publishEvent("qc2_completed", {
     orderId,

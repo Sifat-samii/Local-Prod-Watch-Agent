@@ -7,6 +7,8 @@ import {
   validateCreateClientInput,
 } from "@/lib/clients";
 import { publishEvent } from "@/lib/realtime";
+import { executeAuditedCommand } from "@/lib/audit-event";
+import { randomUUID } from "node:crypto";
 
 export async function GET(req: NextRequest) {
   try {
@@ -63,7 +65,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(["shift_incharge", "admin"]);
     const body = await req.json();
     const input = validateCreateClientInput(body);
 
@@ -72,16 +74,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "A client with this name already exists" }, { status: 409 });
     }
 
-    const client = await prisma.client.create({
-      data: {
-        name: input.name,
-        nameKey: input.nameKey,
-        code: input.code,
-        contactPerson: input.contactPerson,
-        email: input.email,
-        phone: input.phone,
-        status: input.status,
-      },
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
+    const client = await executeAuditedCommand({
+      execute: (tx) =>
+        tx.client.create({
+          data: {
+            name: input.name,
+            nameKey: input.nameKey,
+            code: input.code,
+            contactPerson: input.contactPerson,
+            email: input.email,
+            phone: input.phone,
+            status: input.status,
+          },
+        }),
+      audit: (created) => ({
+        eventType: "client.created",
+        entityType: "Client",
+        entityId: created.id,
+        actorUserId: session.id,
+        actorName: session.username,
+        source: "api.clients",
+        correlationId: requestId,
+        requestId,
+        reason: typeof body.reason === "string" ? body.reason : null,
+        newState: {
+          name: created.name,
+          code: created.code,
+          status: created.status,
+        },
+      }),
     });
 
     publishEvent("clients_updated", { clientId: client.id });

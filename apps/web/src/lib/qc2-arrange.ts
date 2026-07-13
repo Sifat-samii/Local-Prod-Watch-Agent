@@ -5,7 +5,7 @@ import { getBaseName, isImageFile, isQcDoneFolder } from "./folder-utils";
 import { reconcileFinalDoneFromDisk } from "./order-reconcile";
 import { recalculateOrderStatus } from "./workflow-reset";
 import { publishEvent } from "./realtime";
-import { recordAuditEvent } from "./audit-event";
+import { recordAuditEventInTransaction } from "./audit-event";
 import {
   buildArrangePreflight,
   planDeliveryMoves,
@@ -283,57 +283,61 @@ export async function arrangeOrderToFinalDone(
 
   const runStatus = failed > 0 ? (moved > 0 ? "partial" : "failed") : "completed";
 
-  const run = await prisma.qc2ArrangeRun.create({
-    data: {
-      orderId,
-      mainOrderId: ctx.order.mainOrderId,
-      triggeredById: options.triggeredById ?? null,
-      mode: "execute",
-      status: runStatus,
-      movedCount: moved,
-      skippedCount: skipped,
-      failedCount: failed,
-      detailsJson: JSON.stringify(files),
-      completedAt: new Date(),
-    },
-  });
-
-  if (moved > 0) {
-    await prisma.order.update({
-      where: { id: orderId },
+  const committed = await prisma.$transaction(async (tx) => {
+    const run = await tx.qc2ArrangeRun.create({
       data: {
-        finalQcArrangedAt: new Date(),
-        finalQcArrangedById: options.triggeredById ?? null,
+        orderId,
+        mainOrderId: ctx.order.mainOrderId,
+        triggeredById: options.triggeredById ?? null,
+        mode: "execute",
+        status: runStatus,
+        movedCount: moved,
+        skippedCount: skipped,
+        failedCount: failed,
+        detailsJson: JSON.stringify(files),
+        completedAt: new Date(),
       },
     });
-  }
-
-  const refreshed = await prisma.order.findUnique({
-    where: { id: orderId },
-    select: { status: true },
+    if (moved > 0) {
+      await tx.order.update({
+        where: { id: orderId },
+        data: {
+          finalQcArrangedAt: new Date(),
+          finalQcArrangedById: options.triggeredById ?? null,
+        },
+      });
+    }
+    const refreshed = await tx.order.findUnique({
+      where: { id: orderId },
+      select: { status: true },
+    });
+    await recordAuditEventInTransaction(tx, {
+      eventType: "qc2.arrange_executed",
+      entityType: "Order",
+      entityId: orderId,
+      orderId,
+      mainOrderId: ctx.order.mainOrderId,
+      actorUserId: options.triggeredById ?? null,
+      source: "qc2.arrange",
+      previousStatus: ctx.order.status,
+      newStatus: refreshed?.status ?? ctx.order.status,
+      correlationId: run.id,
+      requestId: run.id,
+      previousState: { status: ctx.order.status },
+      newState: { status: refreshed?.status ?? ctx.order.status },
+      metadata: {
+        runId: run.id,
+        mode: "execute",
+        status: runStatus,
+        moved,
+        skipped,
+        failed,
+        files,
+      },
+    });
+    return { run, refreshed };
   });
-
-  await recordAuditEvent({
-    eventType: "qc2.arrange_executed",
-    entityType: "Order",
-    entityId: orderId,
-    orderId,
-    mainOrderId: ctx.order.mainOrderId,
-    actorUserId: options.triggeredById ?? null,
-    source: "qc2.arrange",
-    previousStatus: ctx.order.status,
-    newStatus: refreshed?.status ?? ctx.order.status,
-    correlationId: run.id,
-    metadata: {
-      runId: run.id,
-      mode: "execute",
-      status: runStatus,
-      moved,
-      skipped,
-      failed,
-      files,
-    },
-  });
+  const { run, refreshed } = committed;
 
   publishEvent("qc2_arranged", {
     orderId,

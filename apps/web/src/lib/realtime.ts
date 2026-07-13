@@ -7,6 +7,8 @@ export const REALTIME_EVENT_TYPES = [
   "order_deleted",
   "qc2_arranged",
   "qc2_renamed",
+  "qc2_completed",
+  "issues_updated",
   "overtime_updated",
   "shift_roster_updated",
   "clients_updated",
@@ -17,6 +19,13 @@ export type RealtimeEventType = (typeof REALTIME_EVENT_TYPES)[number];
 
 export function isRealtimeEventType(type: string): type is RealtimeEventType {
   return (REALTIME_EVENT_TYPES as readonly string[]).includes(type);
+}
+
+export function shouldHandleRealtimeEvent(
+  type: string,
+  allowedTypes: ReadonlySet<string>
+): boolean {
+  return allowedTypes.has(type);
 }
 
 type Listener = (data: unknown) => void;

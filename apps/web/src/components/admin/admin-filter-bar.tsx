@@ -14,6 +14,8 @@ export type AdminShiftOption = {
 
 export function AdminFilterBar({
   workDate,
+  fromDate,
+  toDate,
   shiftId,
   shifts,
   isLive,
@@ -24,6 +26,8 @@ export function AdminFilterBar({
   className,
 }: {
   workDate: string;
+  fromDate?: string;
+  toDate?: string;
   shiftId: string;
   shifts: AdminShiftOption[];
   isLive?: boolean;
@@ -36,24 +40,30 @@ export function AdminFilterBar({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const [localDate, setLocalDate] = useState(workDate);
+  const [localFromDate, setLocalFromDate] = useState(fromDate ?? workDate);
+  const [localToDate, setLocalToDate] = useState(toDate ?? fromDate ?? workDate);
   const [localShift, setLocalShift] = useState(shiftId);
 
   useEffect(() => {
-    setLocalDate(workDate);
+    setLocalFromDate(fromDate ?? workDate);
+    setLocalToDate(toDate ?? fromDate ?? workDate);
     setLocalShift(shiftId);
-  }, [workDate, shiftId]);
+  }, [fromDate, shiftId, toDate, workDate]);
 
   const applyFilters = useCallback(
-    (next: { workDate?: string; shiftId?: string }) => {
+    (next: { fromDate?: string; toDate?: string; shiftId?: string }) => {
+      const nextFromDate = next.fromDate ?? localFromDate;
+      const nextToDate = next.toDate ?? localToDate;
       const params = adminFiltersToSearchParams({
-        workDate: next.workDate ?? localDate,
+        workDate: nextFromDate,
+        fromDate: nextFromDate,
+        toDate: nextToDate,
         shiftId: next.shiftId ?? localShift,
       });
       const qs = params.toString();
       router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
     },
-    [localDate, localShift, pathname, router]
+    [localFromDate, localShift, localToDate, pathname, router]
   );
 
   return (
@@ -66,18 +76,24 @@ export function AdminFilterBar({
       <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1">
-            <Label htmlFor="admin-work-date" className="text-[11px] text-muted-foreground">
-              Work date
+            <Label htmlFor="admin-from-date" className="text-[11px] text-muted-foreground">
+              From
             </Label>
             <div className="relative">
               <CalendarDays className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
-                id="admin-work-date"
+                id="admin-from-date"
                 type="date"
-                value={localDate}
+                value={localFromDate}
                 onChange={(e) => {
-                  setLocalDate(e.target.value);
-                  if (e.target.value) applyFilters({ workDate: e.target.value });
+                  const nextFromDate = e.target.value;
+                  setLocalFromDate(nextFromDate);
+                  if (localToDate && nextFromDate > localToDate) {
+                    setLocalToDate(nextFromDate);
+                    applyFilters({ fromDate: nextFromDate, toDate: nextFromDate });
+                  } else if (nextFromDate) {
+                    applyFilters({ fromDate: nextFromDate });
+                  }
                 }}
                 className="h-9 rounded-lg border border-border bg-card pl-8 pr-3 text-sm"
               />
@@ -85,24 +101,64 @@ export function AdminFilterBar({
           </div>
 
           <div className="space-y-1">
-            <Label htmlFor="admin-shift" className="text-[11px] text-muted-foreground">
-              Shift
+            <Label htmlFor="admin-to-date" className="text-[11px] text-muted-foreground">
+              To
             </Label>
-            <select
-              id="admin-shift"
-              value={localShift}
+            <input
+              id="admin-to-date"
+              type="date"
+              value={localToDate}
+              min={localFromDate || undefined}
               onChange={(e) => {
-                setLocalShift(e.target.value);
-                applyFilters({ shiftId: e.target.value });
+                setLocalToDate(e.target.value);
+                if (e.target.value) applyFilters({ toDate: e.target.value });
               }}
-              className="h-9 min-w-[140px] rounded-lg border border-border bg-card px-3 text-sm"
-            >
-              {shifts.map((shift) => (
-                <option key={shift.id} value={shift.id}>
-                  {shift.name}
-                </option>
-              ))}
-            </select>
+              className="h-9 rounded-lg border border-border bg-card px-3 text-sm"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium text-muted-foreground">Shift</div>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalShift("");
+                  applyFilters({ shiftId: "" });
+                }}
+                className={cn(
+                  "h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                  !localShift
+                    ? "border-primary/40 bg-primary-muted text-primary"
+                    : "border-border/60 bg-card text-muted-foreground hover:text-foreground"
+                )}
+                aria-pressed={!localShift}
+              >
+                All
+              </button>
+              {shifts.map((shift) => {
+                const active = localShift === shift.id;
+                return (
+                  <button
+                    key={shift.id}
+                    type="button"
+                    onClick={() => {
+                      setLocalShift(shift.id);
+                      applyFilters({ shiftId: shift.id });
+                    }}
+                    className={cn(
+                      "h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                      active
+                        ? "border-primary/40 bg-primary-muted text-primary"
+                        : "border-border/60 bg-card text-muted-foreground hover:text-foreground"
+                    )}
+                    aria-pressed={active}
+                  >
+                    {shift.name}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {onRefresh ? (

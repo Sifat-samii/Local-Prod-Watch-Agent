@@ -72,7 +72,7 @@ function isActiveRoute(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-export function DashboardNav({ user, links }: { user: SessionUser; links: AppNavLink[] }) {
+export function DashboardNav({ user, links }: { user: SessionUser; links: readonly AppNavLink[] }) {
   const pathname = usePathname();
   const router = useRouter();
   const compactNav = links.length > 8;

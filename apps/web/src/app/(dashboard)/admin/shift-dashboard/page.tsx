@@ -1,5 +1,7 @@
-import { ShiftDashboardPage } from "@/components/shift-dashboard/shift-dashboard-page";
+import { Suspense } from "react";
+import { LoadingState } from "@/components/ui";
+import AdminOverviewContent from "../overview/overview-content";
 
 export default function AdminShiftDashboardPage() {
-  return <ShiftDashboardPage />;
+  return <Suspense fallback={<LoadingState message="Loading shift control room…"/>}><AdminOverviewContent variant="shift" /></Suspense>;
 }

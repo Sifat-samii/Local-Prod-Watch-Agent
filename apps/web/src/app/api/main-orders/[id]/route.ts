@@ -4,7 +4,8 @@ import { prisma } from "@/lib/db";
 import { canMainOrderReadyToUpload, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 import { computeCategoryDisplayStatus } from "@/lib/order-progress";
 import { publishEvent } from "@/lib/realtime";
-import { recordAuditEvent } from "@/lib/audit-event";
+import { executeAuditedCommand } from "@/lib/audit-event";
+import { randomUUID } from "node:crypto";
 import { disableAgentWatchesForMainOrder } from "@/lib/event-router";
 
 export async function PATCH(
@@ -41,24 +42,39 @@ export async function PATCH(
       );
     }
 
-    const updated = await prisma.mainOrder.update({
-      where: { id },
-      data: {
-        status: "ready_to_upload",
-        readyToUploadAt: new Date(),
-        readyToUploadById: session.id,
-      },
-    });
-
-    await recordAuditEvent({
-      eventType: "main_order.ready_to_upload_marked",
-      entityType: "MainOrder",
-      entityId: id,
-      mainOrderId: id,
-      actorUserId: session.id,
-      source: "api.main-orders",
-      previousStatus: mainOrder.status,
-      newStatus: updated.status,
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
+    const updated = await executeAuditedCommand({
+      execute: (tx) =>
+        tx.mainOrder.update({
+          where: { id },
+          data: {
+            status: "ready_to_upload",
+            readyToUploadAt: new Date(),
+            readyToUploadById: session.id,
+          },
+        }),
+      audit: (result) => ({
+        eventType: "main_order.ready_to_upload_marked",
+        entityType: "MainOrder",
+        entityId: id,
+        mainOrderId: id,
+        actorUserId: session.id,
+        actorName: session.username,
+        source: "api.main-orders",
+        previousStatus: mainOrder.status,
+        newStatus: result.status,
+        correlationId: requestId,
+        requestId,
+        reason: typeof body.reason === "string" ? body.reason : null,
+        previousState: {
+          status: mainOrder.status,
+          readyToUploadAt: mainOrder.readyToUploadAt,
+        },
+        newState: {
+          status: result.status,
+          readyToUploadAt: result.readyToUploadAt,
+        },
+      }),
     });
 
     await disableAgentWatchesForMainOrder(id);

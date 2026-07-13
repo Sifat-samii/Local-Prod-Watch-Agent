@@ -4,15 +4,18 @@ import { prisma } from "@/lib/db";
 import { publishEvent } from "@/lib/realtime";
 import { purgeDesignerFromOrder } from "@/lib/remove-designer-from-order";
 import { deleteQcFolder } from "@/lib/designer-folders";
+import { recordAuditEvent } from "@/lib/audit-event";
+import { randomUUID } from "node:crypto";
 
 export async function DELETE(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireSession(["shift_incharge"]);
+    const session = await requireSession(["shift_incharge"]);
     const { id: orderId } = await params;
     const body = await req.json();
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
     const { assignmentId, assignmentType } = body as { assignmentId?: string; assignmentType?: "designer" | "qc" };
 
     if (!assignmentId) {
@@ -34,6 +37,23 @@ export async function DELETE(
         where: { orderId, folderType: "qc", folderName: assignment.qcName },
       });
       await prisma.orderAssignedQc.delete({ where: { id: assignment.id } });
+      await recordAuditEvent(
+        {
+          eventType: "order.assignment_removed",
+          entityType: "OrderAssignedQc",
+          entityId: assignment.id,
+          orderId,
+          actorUserId: session.id,
+          actorName: session.username,
+          source: "api.orders.assignments",
+          correlationId: requestId,
+          requestId,
+          reason: typeof body.reason === "string" ? body.reason : null,
+          previousState: { assignmentType: "qc", qcName: assignment.qcName },
+          newState: { removed: true, folderDeleted },
+        },
+        { throwOnError: true }
+      );
 
       publishEvent("order_updated", {
         orderId,
@@ -57,6 +77,30 @@ export async function DELETE(
     }
 
     const result = await purgeDesignerFromOrder(orderId, assignment.designerName);
+    await recordAuditEvent(
+      {
+        eventType: "order.assignment_removed",
+        entityType: "OrderAssignedDesigner",
+        entityId: assignment.id,
+        orderId,
+        actorUserId: session.id,
+        actorName: session.username,
+        source: "api.orders.assignments",
+        correlationId: requestId,
+        requestId,
+        reason: typeof body.reason === "string" ? body.reason : null,
+        previousState: {
+          assignmentType: "designer",
+          designerName: assignment.designerName,
+        },
+        newState: {
+          removed: true,
+          resetFileCount: result.resetFileCount,
+          folderDeleted: result.folderDeleted,
+        },
+      },
+      { throwOnError: true }
+    );
 
     publishEvent("order_updated", {
       orderId,

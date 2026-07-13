@@ -1,7 +1,16 @@
 import { prisma } from "./db";
 import { recalculateMainOrderStatus } from "./main-order";
+import { recordAuditEventInTransaction } from "./audit-event";
 
-export async function deleteOrderById(orderId: string) {
+export async function deleteOrderById(
+  orderId: string,
+  audit?: {
+    actorUserId: string;
+    actorName?: string | null;
+    reason: string;
+    requestId: string;
+  }
+) {
   const order = await prisma.$transaction(async (tx) => {
     const existingOrder = await tx.order.findUnique({
       where: { id: orderId },
@@ -22,6 +31,27 @@ export async function deleteOrderById(orderId: string) {
     // cleanup, and the transaction prevents a partially deleted order.
     await tx.overtimeActivity.deleteMany({ where: { orderId } });
     await tx.agentWatch.deleteMany({ where: { orderId } });
+    if (audit) {
+      await recordAuditEventInTransaction(tx, {
+        eventType: "order.deleted",
+        entityType: "Order",
+        entityId: orderId,
+        orderId,
+        mainOrderId: existingOrder.mainOrderId,
+        actorUserId: audit.actorUserId,
+        actorName: audit.actorName,
+        source: "api.orders",
+        correlationId: audit.requestId,
+        requestId: audit.requestId,
+        reason: audit.reason,
+        previousState: {
+          folderName: existingOrder.folderName,
+          status: existingOrder.status,
+          totalImageCount: existingOrder.totalImageCount,
+        },
+        newState: { deleted: true },
+      });
+    }
     await tx.order.delete({ where: { id: orderId } });
 
     // Session totals are denormalized, so keep them in sync when an order's

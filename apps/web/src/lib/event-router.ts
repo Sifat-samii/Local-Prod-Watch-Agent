@@ -58,6 +58,8 @@ import { reconcileOrderFromDisk, reconcileFinalDoneFromDisk } from "./order-reco
 import { prisma } from "./db";
 import { isClosedOrderStatus } from "./order-status";
 import { NoShiftConfiguredError } from "./shift-resolve";
+import { withWorkflowFactContext } from "./workflow-fact-context";
+import { runTrackedReconciliation } from "./reconciliation-history";
 
 
 
@@ -265,7 +267,22 @@ export async function routeAgentEvent(
   }
 
   try {
-    return await routeAgentEventInner(payload, prefetchedOrder, options);
+    const receivedAt = new Date();
+    return await withWorkflowFactContext(
+      {
+        source: payload.eventType === "reconciliation" ? "reconciliation" : "file_event",
+        eventId: payload.eventId ?? null,
+        correlationId: payload.eventId ?? null,
+        occurredAt: new Date(payload.occurredAt),
+        receivedAt,
+        processedAt: new Date(),
+        reason:
+          payload.eventType === "reconciliation"
+            ? "Agent-requested filesystem reconciliation"
+            : null,
+      },
+      () => routeAgentEventInner(payload, prefetchedOrder, options)
+    );
   } catch (error) {
     if (error instanceof NoShiftConfiguredError) {
       return { ok: false, error: "No shift configured in database", refreshTier: "none" as RefreshTier };
@@ -338,16 +355,19 @@ async function routeAgentEventInner(
 
 
   if (payload.eventType === "reconciliation") {
-
-    if (payload.reconcileScope === "final_done") {
-
-      await reconcileFinalDoneFromDisk(order.id);
-
-    } else {
-
-      await reconcileOrderFromDisk(order.id, orderPath);
-
-    }
+    await runTrackedReconciliation({
+      orderIds: [order.id],
+      scope: payload.reconcileScope === "final_done" ? "final_done" : "order",
+      source: "agent",
+      reason: "Agent-requested filesystem reconciliation",
+      correlationId: payload.eventId ?? null,
+      operation: async () => {
+        if (payload.reconcileScope === "final_done") {
+          return reconcileFinalDoneFromDisk(order.id);
+        }
+        return reconcileOrderFromDisk(order.id, orderPath);
+      },
+    });
 
     return { ok: true, refreshTier: "instant" as RefreshTier };
 

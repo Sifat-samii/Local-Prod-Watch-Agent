@@ -31,14 +31,18 @@ Post-login defaults: **Shift Incharge** → `/shift-incharge/shift-dashboard`; *
 | Shift Incharge | `/shift-incharge/hourly` | Rolling employee performance report |
 | Admin | `/admin/overview` | Executive KPIs and attention queue |
 | Admin | `/admin/shift-dashboard` | Same shift dashboard as shift_incharge |
-| Admin | `/admin/time-tracking` | Time tracking with client rollup |
+| Admin | `/admin/workflow` | Read-only Live Workflow investigation |
 | Admin | `/admin/orders` | Order analysis |
+| Admin | `/admin/issues` | Shift issues, reverts, and review queue |
 | Admin | `/admin/qc2` | QC2 Final Delivery — same panel as shift_incharge |
+| Admin | `/admin/performance` | Shift performance analytics and export |
 | Admin | `/admin/employees` | Employee performance |
+| Admin | `/admin/roster` | Weekly roster import and comparison |
+| Admin | `/admin/overtime` | Overtime sessions, approval, and export |
 | Admin | `/admin/clients` | Client registry |
-| Admin | `/admin/shifts` | Shift overview |
+| Admin | `/admin/time-tracking` | Time tracking with client rollup |
 
-Legacy redirect: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`.
+Legacy redirects: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`; `/admin/shifts` → `/admin/performance`.
 
 ## Quick Start
 
@@ -121,7 +125,8 @@ not_started
 
 QC2 Final Delivery (manual arrange): _QC_Done files move into _Final Done,
 Final QC overlay hasFinalQc = true (QC Completed + Final QC),
-category/main order status -> final_qc
+category/main order status -> final_qc,
+then Complete QC2 -> final_qc_completed
 
 qc_in_progress -> need_correction -> in_progress
 qc_in_progress -> need_qc + qc_revert
@@ -136,8 +141,9 @@ Key rules:
 - Moving a QC In Progress file into `_Need_Correction` changes it to `need_correction`.
 - Moving a Need Correction file back to a designer folder changes it to `in_progress`.
 - Moving a QC In Progress file into `_QC_Done` changes it to `completed` (displayed as **QC Completed**); the category order becomes `qc_done` when all files are complete.
-- QC2 (Final Delivery): from the **QC2** page, pressing **Arrange to Final Done** on a QC-Completed category moves its `_QC_Done` files into `_Final Done/<main order>/Tiff/<category>/...`, recreating the client's original subfolder structure. Each arranged file gets `hasFinalQc: true` (displayed as **QC Completed + Final QC**) while `status` stays `completed`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged. Delivered files can be renamed in place from the delivery tree.
-- Ready to Upload is a manual **main-order** action on the Registered Orders page after all categories have every file at Final QC.
+- QC2 (Final Delivery): from the **QC2** page, pressing **Arrange to Final Done** on a QC-Completed category moves its `_QC_Done` files into `_Final Done/<main order>/Tiff/<category>/...`, recreating the client's original subfolder structure. Each arranged file gets `hasFinalQc: true` (displayed as **QC Completed + Final QC**) while initially remaining `completed`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged. Delivered files can be renamed in place from the delivery tree.
+- **Complete QC2** is a separate per-category action after every file has Final QC. It records `finalQcCompletedAt` and changes eligible workflow items and the category to `final_qc_completed`.
+- Ready to Upload is a manual **main-order** action on the Registered Orders page after every category has completed QC2.
 - Invalid folder moves keep the last correct primary status and add secondary `wrong_folder`.
 - Same-basename supported image replacements update the displayed filename/extension without creating a duplicate workflow item.
 

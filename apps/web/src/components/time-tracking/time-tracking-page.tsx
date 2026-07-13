@@ -1,8 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, ClipboardCheck, Clock, FileStack, Layers, Search, Timer } from "lucide-react";
 import {
+  CalendarDays,
+  ChevronRight,
+  ClipboardCheck,
+  Clock,
+  Download,
+  FileStack,
+  Layers,
+  Search,
+  Timer,
+} from "lucide-react";
+import {
+  Button,
   Card,
   CardHeader,
   CardTitle,
@@ -32,6 +43,13 @@ interface MainOrderOption {
   categoryOrders: CategoryOrderOption[];
 }
 
+interface ShiftOption {
+  id: string;
+  name: string;
+  startHour: number;
+  endHour: number;
+}
+
 interface BatchSummary {
   batchKey: string;
   assignee: string;
@@ -39,6 +57,12 @@ interface BatchSummary {
   averageMinutes: number;
   targetMinutes: number | null;
   gapMinutes: number | null;
+}
+
+interface FileAttemptTimeBreakdown {
+  attemptNumber: number;
+  minutes: number;
+  batchSize: number;
 }
 
 interface FileTimeBreakdown {
@@ -60,6 +84,9 @@ interface FileTimeBreakdown {
   gapQcMinutes: number | null;
   productionBatchSize: number;
   qc1BatchSize: number;
+  correctionCount: number;
+  productionAttempts: FileAttemptTimeBreakdown[];
+  qc1Attempts: FileAttemptTimeBreakdown[];
   reliable: boolean;
 }
 
@@ -103,6 +130,15 @@ interface MainOrderReport {
   summary: CategoryReport["summary"];
 }
 
+interface ClientGapRollup {
+  clientName: string;
+  avgGapMinutes: number | null;
+  avgProductionGapMinutes: number | null;
+  avgQcGapMinutes: number | null;
+  avgEditTimeGapMinutes: number | null;
+  filesWithTiming: number;
+}
+
 type DetailTab = "order_files" | "production_timing" | "qc_timing";
 
 const DETAIL_TABS: Array<{
@@ -138,13 +174,90 @@ function gapLabel(minutes: number | null) {
   return `${sign}${minutes.toFixed(2)} min`;
 }
 
-function qcStageSub(summary: CategoryReport["summary"]) {
-  const parts = ["QC1 + QC2 vs client QC"];
-  if (summary.averageQc2Minutes != null) {
-    parts.push(`final-only ${formatMinutes(summary.averageQc2Minutes)}`);
+function ClientGapChart({
+  title,
+  subtitle,
+  rows,
+  getGap,
+}: {
+  title: string;
+  subtitle: string;
+  rows: ClientGapRollup[];
+  getGap: (row: ClientGapRollup) => number | null;
+}) {
+  const chartRows = [...rows]
+    .filter((row) => getGap(row) != null)
+    .sort((a, b) => (getGap(b) ?? 0) - (getGap(a) ?? 0))
+    .slice(0, 12);
+  const maxAbsGap = Math.max(0.1, ...chartRows.map((row) => Math.abs(getGap(row) ?? 0)));
+
+  if (chartRows.length === 0) return null;
+
+  return (
+    <Card className="h-full p-4">
+      <h3 className="mb-1 text-sm font-semibold">{title}</h3>
+      <p className="mb-4 min-h-[2rem] text-xs text-muted-foreground">{subtitle}</p>
+      <div className="space-y-2">
+        {chartRows.map((row) => {
+          const gap = getGap(row);
+          const isSlow = (gap ?? 0) > 0.5;
+
+          return (
+            <div
+              key={row.clientName}
+              className="grid grid-cols-[minmax(56px,0.85fr)_minmax(0,1.45fr)_72px] items-center gap-2 text-sm"
+            >
+              <span className="truncate font-medium" title={row.clientName}>
+                {row.clientName}
+              </span>
+              <div className="h-2 overflow-hidden rounded-full bg-muted/40">
+                <div
+                  className={cn("h-full rounded-full", isSlow ? "bg-red-500" : "bg-primary")}
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(8, (Math.abs(gap ?? 0) / maxAbsGap) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+              <span
+                className={cn(
+                  "text-right text-xs font-medium tabular-nums",
+                  isSlow ? "text-danger" : "text-foreground"
+                )}
+              >
+                {gap != null ? gapLabel(gap) : "—"}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+function todayInputValue() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")}`;
+}
+
+function buildFilterQuery(fromDate: string, toDate: string, shiftIds: string[]) {
+  const params = new URLSearchParams();
+  if (fromDate) params.set("fromDate", fromDate);
+  if (toDate) params.set("toDate", toDate);
+  if ((fromDate || toDate) && shiftIds.length > 0) {
+    params.set("shiftIds", shiftIds.join(","));
   }
-  if (summary.averageQcGapMinutes != null) {
-    parts.push(`gap ${gapLabel(summary.averageQcGapMinutes)}`);
+  const query = params.toString();
+  return query ? `&${query}` : "";
+}
+
+function qc2StageSub(summary: CategoryReport["summary"]) {
+  const parts = ["Final QC -> Complete QC2"];
+  if (summary.averageQcMinutes != null) {
+    parts.push(`QC total ${formatMinutes(summary.averageQcMinutes)}`);
   }
   return parts.join(" - ");
 }
@@ -159,6 +272,44 @@ function fileQc1Minutes(file: FileTimeBreakdown): number | null {
 
 function fileQc2Minutes(file: FileTimeBreakdown): number | null {
   return file.allocatedQc2Minutes ?? file.rawQc2Minutes ?? null;
+}
+
+function AttemptTimeCell({
+  attempts,
+  fallbackMinutes,
+  fallbackBatchSize,
+  correctionCount,
+}: {
+  attempts: FileAttemptTimeBreakdown[];
+  fallbackMinutes: number | null;
+  fallbackBatchSize: number;
+  correctionCount: number;
+}) {
+  const displayedAttempts =
+    attempts.length > 0
+      ? attempts
+      : fallbackMinutes != null
+        ? [{ attemptNumber: 1, minutes: fallbackMinutes, batchSize: fallbackBatchSize }]
+        : [];
+
+  if (displayedAttempts.length === 0 && correctionCount === 0) return <>—</>;
+
+  return (
+    <div className="space-y-0.5 whitespace-nowrap">
+      {displayedAttempts.map((attempt, index) => (
+        <div key={`${attempt.attemptNumber}-${index}`} className="tabular-nums">
+          {index > 0 ? "+ " : ""}
+          {formatMinutes(attempt.minutes)}
+          {attempt.batchSize > 1 ? ` (×${attempt.batchSize})` : ""}
+        </div>
+      ))}
+      {correctionCount > 0 ? (
+        <div className="pt-0.5 text-[10px] font-semibold text-warning">
+          Correction ({correctionCount}x)
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function fileTotalMinutes(file: FileTimeBreakdown): number | null {
@@ -369,14 +520,20 @@ function FileTimeTable({
               </td>
               <td className="max-w-[140px] truncate">{file.designerName ?? "—"}</td>
               <td className="tabular-nums">
-                {prodMinutes != null
-                  ? `${formatMinutes(prodMinutes)}${file.productionBatchSize > 1 ? ` (×${file.productionBatchSize})` : ""}`
-                  : "—"}
+                <AttemptTimeCell
+                  attempts={file.productionAttempts ?? []}
+                  fallbackMinutes={prodMinutes}
+                  fallbackBatchSize={file.productionBatchSize}
+                  correctionCount={file.correctionCount ?? 0}
+                />
               </td>
               <td className="tabular-nums">
-                {qc1Minutes != null
-                  ? `${formatMinutes(qc1Minutes)}${file.qc1BatchSize > 1 ? ` (×${file.qc1BatchSize})` : ""}`
-                  : "—"}
+                <AttemptTimeCell
+                  attempts={file.qc1Attempts ?? []}
+                  fallbackMinutes={qc1Minutes}
+                  fallbackBatchSize={file.qc1BatchSize}
+                  correctionCount={file.correctionCount ?? 0}
+                />
               </td>
               <td className="tabular-nums">
                 {qc2Minutes != null ? formatMinutes(qc2Minutes) : "—"}
@@ -594,10 +751,12 @@ function FilterButton({
 
 export function TimeTrackingPage({ showClientRollup = false }: { showClientRollup?: boolean }) {
   const [mainOrders, setMainOrders] = useState<MainOrderOption[]>([]);
-  const [clientRollup, setClientRollup] = useState<
-    Array<{ clientName: string; avgGapMinutes: number | null; filesWithTiming: number }>
-  >([]);
+  const [shifts, setShifts] = useState<ShiftOption[]>([]);
+  const [clientRollup, setClientRollup] = useState<ClientGapRollup[]>([]);
   const [search, setSearch] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [selectedShiftIds, setSelectedShiftIds] = useState<string[]>([]);
   const [selectedMainOrderId, setSelectedMainOrderId] = useState<string | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("order_files");
@@ -607,6 +766,11 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
   const mainOrdersRequestRef = useRef<AbortController | null>(null);
   const reportRequestRef = useRef<AbortController | null>(null);
 
+  const filterQuery = useMemo(
+    () => buildFilterQuery(fromDate, toDate, selectedShiftIds),
+    [fromDate, selectedShiftIds, toDate]
+  );
+
   const loadMainOrders = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     mainOrdersRequestRef.current?.abort();
@@ -614,7 +778,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
     mainOrdersRequestRef.current = controller;
     try {
       const requests = [
-        fetch("/api/analytics/time-tracking?list=mainOrders", {
+        fetch(`/api/analytics/time-tracking?list=mainOrders${filterQuery}`, {
           cache: "no-store",
           signal: controller.signal,
         }),
@@ -632,6 +796,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
       const data = await ordersRes.json();
       if (controller.signal.aborted) return;
       setMainOrders(data.mainOrders ?? []);
+      setShifts(data.shifts ?? []);
       if (rollupRes?.ok) {
         const rollupData = await rollupRes.json();
         if (!controller.signal.aborted) setClientRollup(rollupData.clients ?? []);
@@ -644,7 +809,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
         setLoading(false);
       }
     }
-  }, [showClientRollup]);
+  }, [filterQuery, showClientRollup]);
 
   const loadReport = useCallback(async (mainOrderId: string, silent = false) => {
     if (!silent) setReportLoading(true);
@@ -653,7 +818,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
     reportRequestRef.current = controller;
     try {
       const res = await fetch(
-        `/api/analytics/time-tracking?mainOrderId=${encodeURIComponent(mainOrderId)}`,
+        `/api/analytics/time-tracking?mainOrderId=${encodeURIComponent(mainOrderId)}${filterQuery}`,
         { cache: "no-store", signal: controller.signal }
       );
       const data = await res.json();
@@ -666,7 +831,7 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
         setReportLoading(false);
       }
     }
-  }, []);
+  }, [filterQuery]);
 
   useEffect(() => {
     return () => {
@@ -751,6 +916,19 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
     setDetailTab("order_files");
   }
 
+  function toggleShift(shiftId: string) {
+    if (!fromDate && !toDate) {
+      const today = todayInputValue();
+      setFromDate(today);
+      setToDate(today);
+    }
+    setSelectedShiftIds((current) => {
+      return current.includes(shiftId)
+        ? current.filter((id) => id !== shiftId)
+        : [...current, shiftId];
+    });
+  }
+
   return (
     <div className="w-full space-y-6 animate-fade-in">
       <PageHeader
@@ -762,46 +940,102 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
             Variance report
           </span>
         }
-      />
-
-      {showClientRollup && clientRollup.length > 0 ? (
-        <Card className="p-4">
-          <h3 className="text-sm font-semibold mb-1">Avg production gap by client</h3>
-          <p className="text-xs text-muted-foreground mb-4">
-            Clients ranked by average edit-time gap vs target (submitted files).
-          </p>
-          <div className="space-y-2">
-            {clientRollup.slice(0, 12).map((row) => (
-              <div
-                key={row.clientName}
-                className="grid grid-cols-[minmax(120px,1fr)_minmax(0,2fr)_80px] items-center gap-3 text-sm"
-              >
-                <span className="truncate font-medium">{row.clientName}</span>
-                <div className="h-2 rounded-full bg-muted/40 overflow-hidden">
-                  <div
-                    className={cn(
-                      "h-full rounded-full",
-                      (row.avgGapMinutes ?? 0) > 0.5 ? "bg-red-500" : "bg-primary"
-                    )}
-                    style={{
-                      width: `${Math.min(100, Math.max(8, ((row.avgGapMinutes ?? 0) / Math.max(...clientRollup.map((c) => c.avgGapMinutes ?? 0), 0.1)) * 100))}%`,
-                    }}
-                  />
-                </div>
-                <span
-                  className={cn(
-                    "text-right tabular-nums text-xs font-medium",
-                    (row.avgGapMinutes ?? 0) > 0.5 ? "text-danger" : "text-foreground"
-                  )}
-                >
-                  {row.avgGapMinutes != null ? gapLabel(row.avgGapMinutes) : "—"}
-                </span>
+      >
+        <div className="flex max-w-full flex-wrap items-end justify-end gap-2">
+          <div className="flex items-end gap-2">
+            <div>
+              <label htmlFor="time-from-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                From
+              </label>
+              <div className="relative">
+                <CalendarDays className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <input
+                  id="time-from-date"
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="h-9 rounded-lg border border-border bg-card pl-8 pr-2 text-xs"
+                />
               </div>
-            ))}
+            </div>
+            <div>
+              <label htmlFor="time-to-date" className="mb-1 block text-[11px] font-medium text-muted-foreground">
+                To
+              </label>
+              <input
+                id="time-to-date"
+                type="date"
+                value={toDate}
+                min={fromDate || undefined}
+                onChange={(e) => setToDate(e.target.value)}
+                className="h-9 rounded-lg border border-border bg-card px-2 text-xs"
+              />
+            </div>
           </div>
-        </Card>
-      ) : null}
 
+          <div>
+            <div className="mb-1 text-[11px] font-medium text-muted-foreground">Shift</div>
+            <div className="flex flex-wrap justify-end gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedShiftIds([])}
+                className={cn(
+                  "h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                  selectedShiftIds.length === 0
+                    ? "border-primary/40 bg-primary-muted text-primary"
+                    : "border-border/60 bg-card text-muted-foreground hover:text-foreground"
+                )}
+              >
+                All
+              </button>
+              {shifts.map((shift) => (
+                <button
+                  key={shift.id}
+                  type="button"
+                  onClick={() => toggleShift(shift.id)}
+                  className={cn(
+                    "h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                    selectedShiftIds.includes(shift.id)
+                      ? "border-primary/40 bg-primary-muted text-primary"
+                      : "border-border/60 bg-card text-muted-foreground hover:text-foreground"
+                  )}
+                  aria-pressed={selectedShiftIds.includes(shift.id)}
+                >
+                  {shift.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <Button type="button" variant="secondary" size="sm" className="h-9" disabled>
+            <Download className="mr-1.5 h-3.5 w-3.5" />
+            Export report
+          </Button>
+        </div>
+      </PageHeader>
+
+      {showClientRollup && !filterQuery && clientRollup.length > 0 ? (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+          <ClientGapChart
+            title="Avg production gap by client"
+            subtitle="Clients ranked by average production gap vs production target."
+            rows={clientRollup}
+            getGap={(row) => row.avgProductionGapMinutes ?? row.avgGapMinutes}
+          />
+          <ClientGapChart
+            title="Avg QC gap by client"
+            subtitle="Clients ranked by average QC1 + QC2 gap vs client QC target."
+            rows={clientRollup}
+            getGap={(row) => row.avgQcGapMinutes}
+          />
+          <ClientGapChart
+            title="Avg edit time gap by client"
+            subtitle="Clients ranked by average production + QC gap vs total target."
+            rows={clientRollup}
+            getGap={(row) => row.avgEditTimeGapMinutes}
+          />
+        </div>
+      ) : null}
       <div className="grid w-full min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(220px,0.48fr)_minmax(0,1.52fr)]">
         <Card className="min-w-0 flex flex-col gap-3 p-4">
           <CardHeader className="!mb-0">
@@ -917,6 +1151,33 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
 
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
                 <StatCard
+                  label="Avg production time"
+                  sub="Designer -> Need QC"
+                  value={
+                    displaySummary.averageProductionMinutes != null
+                      ? formatMinutes(displaySummary.averageProductionMinutes)
+                      : "-"
+                  }
+                />
+                <StatCard
+                  label="Avg QC1 time"
+                  sub="QC In Progress -> QC Completed"
+                  value={
+                    displaySummary.averageQc1Minutes != null
+                      ? formatMinutes(displaySummary.averageQc1Minutes)
+                      : "-"
+                  }
+                />
+                <StatCard
+                  label="Avg QC2 time"
+                  sub={qc2StageSub(displaySummary)}
+                  value={
+                    displaySummary.averageQc2Minutes != null
+                      ? formatMinutes(displaySummary.averageQc2Minutes)
+                      : "-"
+                  }
+                />
+                <StatCard
                   label="Avg edit time"
                   sub="Prod + QC1 + QC2 (when Complete)"
                   value={
@@ -940,40 +1201,6 @@ export function TimeTrackingPage({ showClientRollup = false }: { showClientRollu
                     (displaySummary.averageGapMinutes ?? 0) > 0.01
                       ? "danger"
                       : (displaySummary.averageGapMinutes ?? 0) < -0.01
-                        ? "success"
-                        : undefined
-                  }
-                />
-                <StatCard
-                  label="Avg production time"
-                  sub="Designer → Need QC"
-                  value={
-                    displaySummary.averageProductionMinutes != null
-                      ? formatMinutes(displaySummary.averageProductionMinutes)
-                      : "—"
-                  }
-                />
-                <StatCard
-                  label="Avg QC1 time"
-                  sub="QC In Progress → QC Completed"
-                  value={
-                    displaySummary.averageQc1Minutes != null
-                      ? formatMinutes(displaySummary.averageQc1Minutes)
-                      : "—"
-                  }
-                />
-                <StatCard
-                  label="Avg QC2 time"
-                  sub={qcStageSub(displaySummary)}
-                  value={
-                    displaySummary.averageQcMinutes != null
-                      ? formatMinutes(displaySummary.averageQcMinutes)
-                      : "-"
-                  }
-                  accent={
-                    (displaySummary.averageQcGapMinutes ?? 0) > 0.01
-                      ? "danger"
-                      : (displaySummary.averageQcGapMinutes ?? 0) < -0.01
                         ? "success"
                         : undefined
                   }

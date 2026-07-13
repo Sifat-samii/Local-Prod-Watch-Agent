@@ -3,12 +3,14 @@ import { requireSession } from "@/lib/auth";
 import { validateUpsertCategoryInput } from "@/lib/clients";
 import { prisma } from "@/lib/db";
 import { publishEvent } from "@/lib/realtime";
+import { executeAuditedCommand } from "@/lib/audit-event";
+import { randomUUID } from "node:crypto";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(["shift_incharge", "admin"]);
     const { id } = await context.params;
     const body = await req.json();
 
@@ -45,15 +47,42 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       }
     }
 
-    const category = await prisma.clientCategoryTargetTime.update({
-      where: { id },
-      data: {
-        imageCategory: input.imageCategory,
-        imageCategoryKey: input.imageCategoryKey,
-        targetMinutesPerImage: input.targetMinutesPerImage,
-        productionMinutesPerImage: input.productionMinutesPerImage,
-        qcMinutesPerImage: input.qcMinutesPerImage,
-      },
+    const requestId = req.headers.get("x-request-id") ?? randomUUID();
+    const category = await executeAuditedCommand({
+      execute: (tx) =>
+        tx.clientCategoryTargetTime.update({
+          where: { id },
+          data: {
+            imageCategory: input.imageCategory,
+            imageCategoryKey: input.imageCategoryKey,
+            targetMinutesPerImage: input.targetMinutesPerImage,
+            productionMinutesPerImage: input.productionMinutesPerImage,
+            qcMinutesPerImage: input.qcMinutesPerImage,
+          },
+        }),
+      audit: (updated) => ({
+        eventType: "client.target_time_updated",
+        entityType: "ClientCategoryTargetTime",
+        entityId: id,
+        actorUserId: session.id,
+        actorName: session.username,
+        source: "api.client-target-times",
+        correlationId: requestId,
+        requestId,
+        reason: typeof body.reason === "string" ? body.reason : null,
+        previousState: {
+          imageCategory: existing.imageCategory,
+          targetMinutesPerImage: existing.targetMinutesPerImage,
+          productionMinutesPerImage: existing.productionMinutesPerImage,
+          qcMinutesPerImage: existing.qcMinutesPerImage,
+        },
+        newState: {
+          imageCategory: updated.imageCategory,
+          targetMinutesPerImage: updated.targetMinutesPerImage,
+          productionMinutesPerImage: updated.productionMinutesPerImage,
+          qcMinutesPerImage: updated.qcMinutesPerImage,
+        },
+      }),
     });
 
     publishEvent("target_times_updated", { categoryId: category.id, clientId: existing.clientId });

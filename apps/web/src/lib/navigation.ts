@@ -20,7 +20,42 @@ export type AppNavLink = {
   icon: NavIconKey;
 };
 
-const SHIFT_INCHARGE_LINKS: AppNavLink[] = [
+export type AdminNavigationPermission =
+  | "admin.command.view"
+  | "admin.operations.view"
+  | "admin.delivery.manage"
+  | "admin.people.view"
+  | "admin.people.manage"
+  | "admin.clients.manage"
+  | "admin.analytics.view";
+
+export type NavMatchStrategy = "exact" | "prefix";
+
+export type AdminNavAlias = {
+  href: string;
+  match: NavMatchStrategy;
+};
+
+export type AdminNavItem = AppNavLink & {
+  id: string;
+  permission: AdminNavigationPermission;
+  aliases: readonly AdminNavAlias[];
+  activeMatch: NavMatchStrategy;
+  visibility: "current";
+};
+
+export type AdminNavGroup = {
+  id: "command" | "operations" | "delivery" | "people" | "clients";
+  label: string;
+  items: readonly AdminNavItem[];
+};
+
+/**
+ * Shift Incharge navigation is intentionally unchanged by the Admin Phase 0
+ * shell work. Keep this list flat because the existing production navbar is a
+ * separate, stable experience.
+ */
+export const SHIFT_INCHARGE_LINKS: readonly AppNavLink[] = [
   { href: "/shift-incharge/shift-dashboard", label: "Dashboard", icon: "layoutDashboard" },
   { href: "/shift-incharge/production", label: "Workflow", icon: "clipboardList" },
   { href: "/shift-incharge/orders", label: "Orders", icon: "package" },
@@ -30,22 +65,205 @@ const SHIFT_INCHARGE_LINKS: AppNavLink[] = [
   { href: "/shift-incharge/hourly", label: "Performance", icon: "clock" },
 ];
 
-const ADMIN_LINKS: AppNavLink[] = [
-  { href: "/admin/overview", label: "Overview", icon: "barChart3" },
-  { href: "/admin/workflow", label: "Workflow", icon: "clipboardList" },
-  { href: "/admin/performance", label: "Performance", icon: "clock" },
-  { href: "/admin/shift-dashboard", label: "Dashboard", icon: "layoutDashboard" },
-  { href: "/admin/orders", label: "Orders", icon: "package" },
-  { href: "/admin/qc2", label: "QC2", icon: "packageCheck" },
-  { href: "/admin/issues", label: "Issues", icon: "alertTriangle" },
-  { href: "/admin/overtime", label: "Overtime", icon: "alarmClock" },
-  { href: "/admin/roster", label: "Roster", icon: "calendarDays" },
-  { href: "/admin/employees", label: "Staff", icon: "users" },
-  { href: "/admin/clients", label: "Clients", icon: "building2" },
-  { href: "/admin/time-tracking", label: "Time", icon: "timer" },
+/**
+ * Current Admin destinations only. Future audit routes are deliberately absent
+ * until their data, permissions, and pages exist.
+ *
+ * Permission keys are Phase 0 architecture vocabulary. Existing middleware and
+ * server role checks remain the authorization source of truth in this phase.
+ */
+export const ADMIN_NAVIGATION_GROUPS: readonly AdminNavGroup[] = [
+  {
+    id: "command",
+    label: "Command",
+    items: [
+      {
+        id: "overview",
+        href: "/admin/overview",
+        label: "Overview",
+        icon: "barChart3",
+        permission: "admin.command.view",
+        aliases: [{ href: "/admin", match: "exact" }],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+    ],
+  },
+  {
+    id: "operations",
+    label: "Operations",
+    items: [
+      {
+        id: "shift-dashboard",
+        href: "/admin/shift-dashboard",
+        label: "Shift Dashboard",
+        icon: "layoutDashboard",
+        permission: "admin.operations.view",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "workflow",
+        href: "/admin/workflow",
+        label: "Workflow",
+        icon: "clipboardList",
+        permission: "admin.operations.view",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "orders",
+        href: "/admin/orders",
+        label: "Orders",
+        icon: "package",
+        permission: "admin.operations.view",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "issues",
+        href: "/admin/issues",
+        label: "Issues",
+        icon: "alertTriangle",
+        permission: "admin.operations.view",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+    ],
+  },
+  {
+    id: "delivery",
+    label: "Delivery",
+    items: [
+      {
+        id: "qc2",
+        href: "/admin/qc2",
+        label: "QC2 Final Delivery",
+        icon: "packageCheck",
+        permission: "admin.delivery.manage",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+    ],
+  },
+  {
+    id: "people",
+    label: "People",
+    items: [
+      {
+        id: "performance",
+        href: "/admin/performance",
+        label: "Performance",
+        icon: "clock",
+        permission: "admin.people.view",
+        aliases: [{ href: "/admin/shifts", match: "exact" }],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "staff",
+        href: "/admin/employees",
+        label: "Staff",
+        icon: "users",
+        permission: "admin.people.view",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "roster",
+        href: "/admin/roster",
+        label: "Roster",
+        icon: "calendarDays",
+        permission: "admin.people.manage",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "overtime",
+        href: "/admin/overtime",
+        label: "Overtime",
+        icon: "alarmClock",
+        permission: "admin.people.manage",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+    ],
+  },
+  {
+    id: "clients",
+    label: "Clients & Timing",
+    items: [
+      {
+        id: "clients",
+        href: "/admin/clients",
+        label: "Clients",
+        icon: "building2",
+        permission: "admin.clients.manage",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+      {
+        id: "time-tracking",
+        href: "/admin/time-tracking",
+        label: "Time Tracking",
+        icon: "timer",
+        permission: "admin.analytics.view",
+        aliases: [],
+        activeMatch: "prefix",
+        visibility: "current",
+      },
+    ],
+  },
 ];
 
-export function getNavLinks(role: UserRole): AppNavLink[] {
-  return role === "admin" ? ADMIN_LINKS : SHIFT_INCHARGE_LINKS;
+function normalizePathname(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith("/")) return pathname.slice(0, -1);
+  return pathname;
 }
 
+export function pathMatchesNavigationTarget(
+  pathname: string,
+  href: string,
+  strategy: NavMatchStrategy
+): boolean {
+  const current = normalizePathname(pathname);
+  const target = normalizePathname(href);
+  if (strategy === "exact") return current === target;
+  return current === target || current.startsWith(`${target}/`);
+}
+
+export function isAdminNavItemActive(pathname: string, item: AdminNavItem): boolean {
+  if (pathMatchesNavigationTarget(pathname, item.href, item.activeMatch)) return true;
+  return item.aliases.some((alias) =>
+    pathMatchesNavigationTarget(pathname, alias.href, alias.match)
+  );
+}
+
+export function getAdminNavigationGroups(role: UserRole): readonly AdminNavGroup[] {
+  if (role !== "admin") return [];
+  return ADMIN_NAVIGATION_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => item.visibility === "current"),
+  })).filter((group) => group.items.length > 0);
+}
+
+export function getShiftInchargeNavLinks(): readonly AppNavLink[] {
+  return SHIFT_INCHARGE_LINKS;
+}
+
+/** Backward-compatible flat accessor for callers that do not render groups. */
+export function getNavLinks(role: UserRole): readonly AppNavLink[] {
+  if (role === "admin") {
+    return getAdminNavigationGroups(role).flatMap((group) => group.items);
+  }
+  return SHIFT_INCHARGE_LINKS;
+}

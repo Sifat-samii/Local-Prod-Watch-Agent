@@ -3,10 +3,11 @@ import { requireSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { importWeeklyShiftRoster } from "@/lib/weekly-shift-roster-import";
 import { publishEvent } from "@/lib/realtime";
+import { randomUUID } from "node:crypto";
 
 export async function POST(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(["shift_incharge", "admin"]);
 
     const formData = await req.formData();
     const file = formData.get("file");
@@ -23,6 +24,15 @@ export async function POST(req: NextRequest) {
     const result = await importWeeklyShiftRoster(prisma, csv, {
       role: roleParam,
       sourceFileName: file.name,
+      audit: {
+        actorUserId: session.id,
+        actorName: session.username,
+        requestId: req.headers.get("x-request-id") ?? randomUUID(),
+        reason:
+          typeof formData.get("reason") === "string"
+            ? String(formData.get("reason"))
+            : null,
+      },
     });
 
     publishEvent("shift_roster_updated", result);

@@ -34,6 +34,8 @@ export type IssuesHourlyBucket = {
 export type IssuesReport = {
   filters: {
     workDate: string;
+    fromDate?: string;
+    toDate?: string;
     shiftId: string;
     shiftName: string;
     windowStart: string;
@@ -272,6 +274,8 @@ export async function buildIssuesReport(
   return {
     filters: {
       workDate: window.workDate,
+      fromDate: parsed.filters.fromDate,
+      toDate: parsed.filters.toDate,
       shiftId: parsed.filters.shiftId,
       shiftName: currentShift?.name ?? parsed.filters.shiftId,
       windowStart: windowStart.toISOString(),

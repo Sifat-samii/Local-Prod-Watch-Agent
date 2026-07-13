@@ -20,7 +20,6 @@ export async function deleteTestOrderById(orderId: string): Promise<void> {
     })
   ).map((activity) => activity.overtimeSessionId);
 
-  await prisma.auditEvent.deleteMany({ where: { orderId } });
   await prisma.overtimeActivity.deleteMany({ where: { orderId } });
   for (const sessionId of overtimeSessionIds) {
     const remainingActivities = await prisma.overtimeActivity.count({
@@ -36,6 +35,7 @@ export async function deleteTestOrderById(orderId: string): Promise<void> {
   await prisma.processedAgentEvent.deleteMany({ where: { orderId } });
   await prisma.agentWatch.deleteMany({ where: { orderId } });
   await prisma.fileEvent.deleteMany({ where: { orderId } });
+  await prisma.issueOccurrence.deleteMany({ where: { orderId } });
   await prisma.fileFlag.deleteMany({ where: { orderId } });
   await prisma.fileInstance.deleteMany({ where: { workflowItem: { orderId } } });
   await prisma.fileRevertLog.deleteMany({ where: { orderId } });
@@ -67,7 +67,6 @@ export async function deleteTestMainOrderById(mainOrderId: string): Promise<void
   for (const { id } of orders) {
     await deleteTestOrderById(id);
   }
-  await prisma.auditEvent.deleteMany({ where: { mainOrderId } });
   await prisma.mainOrder.deleteMany({ where: { id: mainOrderId } });
 }
 

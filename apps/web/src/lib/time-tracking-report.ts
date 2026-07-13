@@ -1,9 +1,14 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
+import { getShifts } from "./analytics";
 import {
-  backfillMissingQcDurationSecondsForOrder,
-  backfillMissingQcDurationSecondsForOrders,
-} from "./workflow-transitions";
+  getShiftWindowForWorkDate,
+  itemTouchesWindow,
+  workflowItemTouchesWindowWhere,
+} from "./performance-report";
+import type { ShiftWindow } from "./shift-window";
+import { computeQcDurationSeconds } from "./workflow-transitions";
+import { getDesignerFolderFromPath } from "./folder-utils";
 import {
   buildCategoryTimeReport,
   buildMainOrderTimeReport,
@@ -13,6 +18,121 @@ import {
   type TimeTrackingItemInput,
 } from "./time-tracking";
 
+export type TimeTrackingReportFilters = {
+  fromDate?: string | null;
+  toDate?: string | null;
+  shiftIds?: string[];
+};
+
+type ResolvedTimeTrackingFilters = {
+  windows: Array<Pick<ShiftWindow, "windowStart" | "windowEnd">>;
+};
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidDateOnly(value: string | null | undefined): value is string {
+  if (!value || !DATE_RE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  return (
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day
+  );
+}
+
+function datesBetween(fromDate: string, toDate: string): string[] {
+  const [fromYear, fromMonth, fromDay] = fromDate.split("-").map(Number);
+  const [toYear, toMonth, toDay] = toDate.split("-").map(Number);
+  const start = new Date(fromYear, fromMonth - 1, fromDay);
+  const end = new Date(toYear, toMonth - 1, toDay);
+  if (start > end) return datesBetween(toDate, fromDate);
+
+  const dates: string[] = [];
+  const cursor = new Date(start);
+  while (cursor <= end) {
+    dates.push(
+      `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(
+        cursor.getDate()
+      ).padStart(2, "0")}`
+    );
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return dates;
+}
+
+async function resolveTimeTrackingFilters(
+  filters?: TimeTrackingReportFilters
+): Promise<ResolvedTimeTrackingFilters> {
+  const from = filters?.fromDate?.trim() || null;
+  const to = filters?.toDate?.trim() || null;
+  if (!from && !to) return { windows: [] };
+  if ((from && !isValidDateOnly(from)) || (to && !isValidDateOnly(to))) {
+    throw new Error("Invalid date range");
+  }
+
+  const fromDate = from ?? to!;
+  const toDate = to ?? from!;
+  const shiftIds = [...new Set(filters?.shiftIds?.filter(Boolean) ?? [])];
+  const dates = datesBetween(fromDate, toDate);
+
+  if (shiftIds.length === 0) {
+    return {
+      windows: dates.map((date) => {
+        const [year, month, day] = date.split("-").map(Number);
+        const windowStart = new Date(year, month - 1, day, 0, 0, 0, 0);
+        const windowEnd = new Date(windowStart);
+        windowEnd.setDate(windowEnd.getDate() + 1);
+        return { windowStart, windowEnd };
+      }),
+    };
+  }
+
+  const shifts = await getShifts();
+  const selectedShifts = shifts.filter((shift) => shiftIds.includes(shift.id));
+  if (selectedShifts.length === 0) throw new Error("Invalid shift selection");
+  return {
+    windows: dates.flatMap((date) =>
+      selectedShifts.map((shift) => getShiftWindowForWorkDate(shift, date))
+    ),
+  };
+}
+
+function itemMatchesWindows(
+  item: Pick<
+    TimeTrackingItemInput,
+    | "inProgressAt"
+    | "needQcAt"
+    | "qcInProgressAt"
+    | "inQcAt"
+    | "completedAt"
+    | "finalQcAt"
+    | "finalQcCompletedAt"
+  >,
+  windows: ResolvedTimeTrackingFilters["windows"]
+): boolean {
+  if (windows.length === 0) return true;
+  const now = new Date();
+  return windows.some((window) =>
+    itemTouchesWindow(
+      {
+        ...item,
+        inProgressAt: item.inProgressAt ?? null,
+        qcInProgressAt: item.qcInProgressAt ?? item.inQcAt ?? null,
+      },
+      window,
+      now
+    )
+  );
+}
+
+function workflowItemWindowWhere(
+  windows: ResolvedTimeTrackingFilters["windows"]
+): Prisma.WorkflowItemWhereInput | undefined {
+  if (windows.length === 0) return undefined;
+  return { OR: windows.map((window) => workflowItemTouchesWindowWhere(window)) };
+}
+
 const workflowItemSelect = {
   id: true,
   baseName: true,
@@ -21,6 +141,7 @@ const workflowItemSelect = {
   qcName: true,
   editDurationSeconds: true,
   qcDurationSeconds: true,
+  inProgressAt: true,
   qcInProgressAt: true,
   inQcAt: true,
   needQcAt: true,
@@ -30,27 +151,216 @@ const workflowItemSelect = {
   durationInferred: true,
   status: true,
   hasFinalQc: true,
-} as const;
+  fileEvents: {
+    where: { eventType: { in: ["in_progress", "need_qc", "qc_in_progress", "completed"] } },
+    select: { id: true, eventType: true, shiftId: true, occurredAt: true, filePath: true },
+    orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
+  },
+  workflowTransitionEvents: {
+    where: { nextStatus: { in: ["in_progress", "need_qc"] } },
+    select: {
+      id: true,
+      previousStatus: true,
+      nextStatus: true,
+      actorName: true,
+      occurredAt: true,
+      isInferred: true,
+    },
+    orderBy: [{ occurredAt: "asc" }, { id: "asc" }],
+  },
+  qualityReviewAttempts: {
+    where: { stage: { in: ["qc1", "qc2"] } },
+    select: {
+      stage: true,
+      attemptNumber: true,
+      reviewerName: true,
+      startedAt: true,
+      resolvedAt: true,
+      outcome: true,
+      isInferred: true,
+      reviewerUser: { select: { username: true } },
+    },
+    orderBy: [{ stage: "asc" }, { attemptNumber: "asc" }],
+  },
+  correctionLogs: {
+    select: {
+      correctionNumber: true,
+      reclaimedByDesigner: true,
+      reclaimedAt: true,
+      correctionDurationSeconds: true,
+    },
+    orderBy: { correctionNumber: "asc" },
+  },
+} satisfies Prisma.WorkflowItemSelect;
 
-function mapWorkflowItem(item: {
-  id: string;
-  baseName: string;
-  rawFileName: string;
-  designerName: string | null;
-  qcName: string | null;
-  editDurationSeconds: number | null;
-  qcDurationSeconds: number | null;
-  qcInProgressAt: Date | null;
-  inQcAt: Date | null;
-  needQcAt: Date | null;
-  completedAt: Date | null;
-  finalQcAt: Date | null;
-  finalQcCompletedAt: Date | null;
-  durationInferred: boolean;
-  status: string;
-  hasFinalQc: boolean;
-}): TimeTrackingItemInput {
-  return item;
+type SelectedWorkflowItem = Prisma.WorkflowItemGetPayload<{ select: typeof workflowItemSelect }>;
+
+function mapWorkflowItem(
+  item: SelectedWorkflowItem,
+  fallbackShiftId: string | null,
+  orderFolderPath: string
+): TimeTrackingItemInput {
+  const inferredQcDuration =
+    item.qcDurationSeconds ??
+    computeQcDurationSeconds(
+      item.qcInProgressAt ?? item.inQcAt,
+      item.completedAt ?? item.finalQcAt ?? item.finalQcCompletedAt
+    );
+  const eventAt = (eventType: string, at: Date | null) => {
+    if (!at) return null;
+    return [...item.fileEvents]
+      .filter((event) => event.eventType === eventType)
+      .sort(
+        (a, b) =>
+          Math.abs(a.occurredAt.getTime() - at.getTime()) -
+          Math.abs(b.occurredAt.getTime() - at.getTime())
+      )[0] ?? null;
+  };
+  const shiftAt = (eventType: string, at: Date | null): string | null => {
+    if (!at) return fallbackShiftId;
+    return eventAt(eventType, at)?.shiftId ?? fallbackShiftId;
+  };
+
+  const productionAttempts = [] as NonNullable<TimeTrackingItemInput["stageAttempts"]>;
+  const transitions = [...item.workflowTransitionEvents].sort(
+    (a, b) => a.occurredAt.getTime() - b.occurredAt.getTime() || a.id.localeCompare(b.id)
+  );
+  const productionMilestones =
+    transitions.length > 0
+      ? transitions
+      : item.fileEvents
+          .filter((event) => event.eventType === "in_progress" || event.eventType === "need_qc")
+          .map((event) => ({
+            id: event.id,
+            previousStatus: "legacy_event",
+            nextStatus: event.eventType,
+            actorName: null,
+            occurredAt: event.occurredAt,
+            isInferred: false,
+          }))
+          .sort(
+            (a, b) =>
+              a.occurredAt.getTime() - b.occurredAt.getTime() || a.id.localeCompare(b.id)
+          );
+  let productionAttemptNumber = 0;
+  for (let index = 0; index < productionMilestones.length; index++) {
+    const start = productionMilestones[index]!;
+    if (start.nextStatus !== "in_progress") continue;
+    productionAttemptNumber++;
+    const end = productionMilestones.slice(index + 1).find(
+      (transition) =>
+        transition.nextStatus === "need_qc" || transition.nextStatus === "in_progress"
+    );
+    const startEvent = eventAt("in_progress", start.occurredAt);
+    productionAttempts.push({
+      workflowItemId: item.id,
+      stage: "production",
+      attemptNumber: productionAttemptNumber,
+      correctionCycle: productionAttemptNumber - 1,
+      employeeName:
+        (startEvent?.filePath
+          ? getDesignerFolderFromPath(orderFolderPath, startEvent.filePath)
+          : null) ?? start.actorName ?? item.designerName,
+      shiftId: shiftAt("in_progress", start.occurredAt),
+      startedAt: start.occurredAt,
+      completedAt: end?.nextStatus === "need_qc" ? end.occurredAt : null,
+      completionStatus: end?.nextStatus === "need_qc" ? "need_qc" : null,
+      reliable: !start.isInferred && (end == null || !end.isInferred),
+    });
+  }
+
+  for (const correction of item.correctionLogs) {
+    const attemptNumber = correction.correctionNumber + 1;
+    if (productionAttempts.some((attempt) => attempt.attemptNumber === attemptNumber)) continue;
+    const completedAt =
+      correction.reclaimedAt && correction.correctionDurationSeconds != null
+        ? new Date(correction.reclaimedAt.getTime() + correction.correctionDurationSeconds * 1000)
+        : null;
+    productionAttempts.push({
+      workflowItemId: item.id,
+      stage: "production",
+      attemptNumber,
+      correctionCycle: correction.correctionNumber,
+      employeeName: correction.reclaimedByDesigner ?? item.designerName,
+      shiftId: shiftAt("in_progress", correction.reclaimedAt),
+      startedAt: correction.reclaimedAt,
+      completedAt,
+      completionStatus: completedAt ? "need_qc" : null,
+      reliable: false,
+    });
+  }
+
+  const qualityAttempts: NonNullable<TimeTrackingItemInput["stageAttempts"]> =
+    item.qualityReviewAttempts.map((attempt) => {
+      const stage = attempt.stage === "qc2" ? ("qc2" as const) : ("qc1" as const);
+      const startedAt =
+        stage === "qc2" ? attempt.startedAt ?? item.finalQcAt : attempt.startedAt;
+      return {
+        workflowItemId: item.id,
+        stage,
+        attemptNumber: attempt.attemptNumber,
+        correctionCycle: Math.max(0, attempt.attemptNumber - 1),
+        employeeName:
+          attempt.reviewerName ??
+          attempt.reviewerUser?.username ??
+          (stage === "qc1" ? item.qcName : "QC2"),
+        shiftId: shiftAt(stage === "qc1" ? "qc_in_progress" : "final_qc", startedAt),
+        startedAt,
+        completedAt: attempt.resolvedAt,
+        completionStatus: attempt.outcome,
+        reliable: !attempt.isInferred,
+      };
+    });
+  if (item.status === "qc_in_progress") {
+    const nextAttemptNumber =
+      Math.max(
+        0,
+        ...qualityAttempts
+          .filter((attempt) => attempt.stage === "qc1")
+          .map((attempt) => attempt.attemptNumber)
+      ) + 1;
+    qualityAttempts.push({
+      workflowItemId: item.id,
+      stage: "qc1",
+      attemptNumber: nextAttemptNumber,
+      correctionCycle: Math.max(0, nextAttemptNumber - 1),
+      employeeName: item.qcName,
+      shiftId: shiftAt("qc_in_progress", item.qcInProgressAt ?? item.inQcAt),
+      startedAt: item.qcInProgressAt ?? item.inQcAt,
+      completedAt: null,
+      completionStatus: null,
+      reliable: true,
+    });
+  }
+
+  return {
+    id: item.id,
+    baseName: item.baseName,
+    rawFileName: item.rawFileName,
+    designerName: item.designerName,
+    qcName: item.qcName,
+    editDurationSeconds: item.editDurationSeconds,
+    qcDurationSeconds: inferredQcDuration,
+    inProgressAt: item.inProgressAt,
+    qcInProgressAt: item.qcInProgressAt,
+    inQcAt: item.inQcAt,
+    needQcAt: item.needQcAt,
+    completedAt: item.completedAt,
+    finalQcAt: item.finalQcAt,
+    finalQcCompletedAt: item.finalQcCompletedAt,
+    durationInferred:
+      item.durationInferred || (item.qcDurationSeconds == null && inferredQcDuration != null),
+    status: item.status,
+    hasFinalQc: item.hasFinalQc,
+    shiftId: fallbackShiftId,
+    correctionCount: Math.max(
+      item.correctionLogs.length,
+      item.qualityReviewAttempts.filter(
+        (attempt) => attempt.stage === "qc1" && attempt.outcome === "rejected"
+      ).length
+    ),
+    stageAttempts: [...productionAttempts, ...qualityAttempts],
+  };
 }
 
 function resolveOrderTarget(order: {
@@ -76,7 +386,11 @@ type MainOrderReportHeader = {
   readyToUploadAt: Date | null;
 };
 
-export async function getCategoryTimeReport(orderId: string): Promise<CategoryTimeReport | null> {
+export async function getCategoryTimeReport(
+  orderId: string,
+  filters?: TimeTrackingReportFilters
+): Promise<CategoryTimeReport | null> {
+  const resolvedFilters = await resolveTimeTrackingFilters(filters);
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
@@ -92,16 +406,20 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
   });
 
   if (!order) return null;
+  const windowWhere = workflowItemWindowWhere(resolvedFilters.windows);
 
-  // Persist missing QC1 durations, then reload so the report uses fresh values.
-  await backfillMissingQcDurationSecondsForOrder(orderId);
   const workflowItems = await prisma.workflowItem.findMany({
-    where: { orderId },
+    where: {
+      orderId,
+      ...(windowWhere ? { AND: [windowWhere] } : {}),
+    },
     select: workflowItemSelect,
     orderBy: { baseName: "asc" },
   });
 
-  const items = workflowItems.map(mapWorkflowItem);
+  const items = workflowItems
+    .map((item) => mapWorkflowItem(item, order.shiftId, order.folderPath))
+    .filter((item) => itemMatchesWindows(item, resolvedFilters.windows));
   const target = resolveOrderTarget({
     avgEditMinutes: order.avgEditMinutes,
     productionMinutesPerImage: order.productionMinutesPerImage,
@@ -115,7 +433,7 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
     orderId: order.id,
     folderName: order.folderName,
     imageCategory: order.imageCategory,
-    totalImageCount: order.totalImageCount,
+    totalImageCount: resolvedFilters.windows.length > 0 ? items.length : order.totalImageCount,
     status: order.status,
     assignedDesigners: order.assignedDesigners.map((designer) => designer.designerName),
     assignedQcCount: order.assignedQcs.length,
@@ -127,13 +445,14 @@ export async function getCategoryTimeReport(orderId: string): Promise<CategoryTi
 
 function buildMainOrderReport(
   mainOrder: MainOrderReportHeader,
-  orders: TimeReportOrder[]
+  orders: TimeReportOrder[],
+  options?: { filtered?: boolean }
 ): MainOrderTimeReport {
   const categories = orders.map((order) => ({
     orderId: order.id,
     folderName: order.folderName,
     imageCategory: order.imageCategory,
-    totalImageCount: order.totalImageCount,
+    totalImageCount: options?.filtered ? order.workflowItems.length : order.totalImageCount,
     avgEditMinutes: order.avgEditMinutes,
     status: order.status,
     assignedDesigners: order.assignedDesigners.map((designer) => designer.designerName),
@@ -143,7 +462,9 @@ function buildMainOrderReport(
       productionMinutesPerImage: order.productionMinutesPerImage,
       qcMinutesPerImage: order.qcMinutesPerImage,
     }),
-    items: order.workflowItems.map(mapWorkflowItem),
+    items: order.workflowItems.map((item) =>
+      mapWorkflowItem(item, order.shiftId, order.folderPath)
+    ),
   }));
 
   const report = buildMainOrderTimeReport({
@@ -154,24 +475,18 @@ function buildMainOrderReport(
     categories,
   });
 
-  if (report.summary.averageActualMinutes != null) {
-    const targets = categories.map((c) => c.target?.targetMinutesPerImage).filter((v): v is number => v != null);
-    const avgTarget =
-      targets.length > 0 ? targets.reduce((sum, value) => sum + value, 0) / targets.length : null;
-    report.summary.averageTargetMinutes = avgTarget;
-    report.summary.averageGapMinutes =
-      avgTarget != null ? Math.round((report.summary.averageActualMinutes - avgTarget) * 100) / 100 : null;
-  }
-
   return report;
 }
 
 /** Batch loader used by client analytics to avoid one full report query per main order. */
 export async function getMainOrderTimeReports(
-  mainOrderIds: string[]
+  mainOrderIds: string[],
+  filters?: TimeTrackingReportFilters
 ): Promise<Map<string, MainOrderTimeReport>> {
   const ids = [...new Set(mainOrderIds.filter(Boolean))];
   if (ids.length === 0) return new Map();
+  const resolvedFilters = await resolveTimeTrackingFilters(filters);
+  const windowWhere = workflowItemWindowWhere(resolvedFilters.windows);
 
   const mainOrders = await prisma.mainOrder.findMany({
     where: { id: { in: ids } },
@@ -180,17 +495,19 @@ export async function getMainOrderTimeReports(
       mainFolderName: true,
       clientName: true,
       readyToUploadAt: true,
-      categoryOrders: { select: { id: true } },
     },
   });
 
-  await backfillMissingQcDurationSecondsForOrders(
-    mainOrders.flatMap((mainOrder) => mainOrder.categoryOrders.map((order) => order.id))
-  );
-
   const orders = await prisma.order.findMany({
     where: { mainOrderId: { in: mainOrders.map((mainOrder) => mainOrder.id) } },
-    include: timeReportOrderInclude,
+    include: {
+      ...timeReportOrderInclude,
+      workflowItems: {
+        select: workflowItemSelect,
+        orderBy: { baseName: "asc" },
+        ...(windowWhere ? { where: windowWhere } : {}),
+      },
+    },
     orderBy: [{ mainOrderId: "asc" }, { orderCategoryName: "asc" }],
   });
   const ordersByMainOrder = new Map<string, TimeReportOrder[]>();
@@ -204,13 +521,18 @@ export async function getMainOrderTimeReports(
   return new Map(
     mainOrders.map((mainOrder) => [
       mainOrder.id,
-      buildMainOrderReport(mainOrder, ordersByMainOrder.get(mainOrder.id) ?? []),
+      buildMainOrderReport(mainOrder, ordersByMainOrder.get(mainOrder.id) ?? [], {
+        filtered: resolvedFilters.windows.length > 0,
+      }),
     ])
   );
 }
 
-export async function getMainOrderTimeReport(mainOrderId: string): Promise<MainOrderTimeReport | null> {
-  const reports = await getMainOrderTimeReports([mainOrderId]);
+export async function getMainOrderTimeReport(
+  mainOrderId: string,
+  filters?: TimeTrackingReportFilters
+): Promise<MainOrderTimeReport | null> {
+  const reports = await getMainOrderTimeReports([mainOrderId], filters);
   return reports.get(mainOrderId) ?? null;
 }
 
@@ -229,8 +551,23 @@ export type MainOrderTimeTrackingListItem = {
   _count: { categoryOrders: number };
 };
 
-export async function listMainOrdersForTimeTracking(): Promise<MainOrderTimeTrackingListItem[]> {
+export async function listMainOrdersForTimeTracking(
+  filters?: TimeTrackingReportFilters
+): Promise<MainOrderTimeTrackingListItem[]> {
+  const resolvedFilters = await resolveTimeTrackingFilters(filters);
+  const windowWhere = workflowItemWindowWhere(resolvedFilters.windows);
   return prisma.mainOrder.findMany({
+    where: windowWhere
+      ? {
+          categoryOrders: {
+            some: {
+              workflowItems: {
+                some: windowWhere,
+              },
+            },
+          },
+        }
+      : undefined,
     orderBy: { registeredAt: "desc" },
     select: {
       id: true,

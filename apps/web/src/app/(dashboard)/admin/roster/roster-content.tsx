@@ -23,6 +23,7 @@ import { ShiftRosterPopup } from "@/components/shift-roster-popup";
 import type { RosterComparisonRow } from "@/lib/roster-analytics";
 
 type ShiftOption = { id: string; name: string };
+type AdminRangeFilters = { workDate: string; shiftId: string; fromDate?: string; toDate?: string };
 
 type RosterReport = {
   workDate: string;
@@ -61,7 +62,7 @@ export default function AdminRosterContent() {
 
   const [report, setReport] = useState<RosterReport | null>(null);
   const [shifts, setShifts] = useState<ShiftOption[]>([]);
-  const [filters, setFilters] = useState({ workDate: "", shiftId: "" });
+  const [filters, setFilters] = useState<AdminRangeFilters>({ workDate: "", shiftId: "" });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -147,6 +148,8 @@ export default function AdminRosterContent() {
       {filters.workDate && filters.shiftId ? (
         <AdminFilterBar
           workDate={filters.workDate}
+          fromDate={filters.fromDate}
+          toDate={filters.toDate}
           shiftId={filters.shiftId}
           shifts={shifts}
           shiftName={shiftName}

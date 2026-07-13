@@ -3,6 +3,11 @@ import { getExtension, isImageFile } from "./folder-utils";
 import { markCorrectionPickup, markCorrectionSubmitted } from "./correction-workflow";
 import { prisma } from "./db";
 import { WRONG_FOLDER_CLEAR_FIELDS } from "./wrong-folder-recovery";
+import {
+  recordWorkflowTransitionFact,
+  updateWorkflowItemWithFacts,
+} from "./phase2-facts";
+import { createIssueForFlag } from "./issue-lifecycle";
 
 export { WRONG_FOLDER_CLEAR_FIELDS };
 
@@ -264,69 +269,81 @@ export async function applyNeedCorrectionSubmitTransition(
 ): Promise<boolean> {
   if (item.status !== "qc_in_progress" || !item.qcName) return false;
 
-  await prisma.fileInstance.deleteMany({
-    where: { workflowItemId: item.id, folderType: "qc" },
-  });
-
-  await prisma.workflowItem.update({
-    where: { id: item.id },
-    data: buildNeedCorrectionPatch(),
-  });
-
-  await prisma.fileInstance.create({
-    data: {
-      workflowItemId: item.id,
-      fileName: options.fileName,
-      relativePath: options.relativePath,
-      folderType: "need_correction",
-      statusAtDetect: "need_correction",
-      designerName: item.designerName,
-      qcName: item.qcName,
-      detectedAt: options.occurredAt,
-    },
-  });
-
-  const previousCorrections = await prisma.correctionLog.count({
-    where: { workflowItemId: item.id },
-  });
-  const correctionNumber = previousCorrections + 1;
-
-  await prisma.correctionLog.create({
-    data: {
-      orderId: item.orderId,
-      workflowItemId: item.id,
-      fileName: options.fileName,
-      baseName: item.baseName,
-      correctionNumber,
-      designerName: item.designerName,
-      qcName: item.qcName,
-      filePath: options.filePath,
-      occurredAt: options.occurredAt,
-    },
-  });
-
-  const existingCorrectionFlag = await prisma.fileFlag.findFirst({
-    where: { orderId: item.orderId, workflowItemId: item.id, flagType: "correction" },
-    orderBy: { createdAt: "desc" },
-  });
-  if (existingCorrectionFlag) {
-    await prisma.fileFlag.update({
-      where: { id: existingCorrectionFlag.id },
-      data: { details: `correction x ${correctionNumber}`, fileName: options.fileName },
+  const applied = await prisma.$transaction(async (tx) => {
+    const statusUpdate = await tx.workflowItem.updateMany({
+      where: { id: item.id, status: item.status },
+      data: buildNeedCorrectionPatch() as Prisma.WorkflowItemUpdateManyMutationInput,
     });
-  } else {
-    await prisma.fileFlag.create({
+    if (statusUpdate.count === 0) return false;
+
+    await tx.fileInstance.deleteMany({
+      where: { workflowItemId: item.id, folderType: "qc" },
+    });
+
+    const previousCorrections = await tx.correctionLog.count({
+      where: { workflowItemId: item.id },
+    });
+    const correctionNumber = previousCorrections + 1;
+    const correction = await tx.correctionLog.create({
       data: {
         orderId: item.orderId,
         workflowItemId: item.id,
-        flagType: "correction",
-        details: `correction x ${correctionNumber}`,
         fileName: options.fileName,
+        baseName: item.baseName,
+        correctionNumber,
+        designerName: item.designerName,
+        qcName: item.qcName,
+        filePath: options.filePath,
+        occurredAt: options.occurredAt,
       },
     });
-  }
 
-  return true;
+    await recordWorkflowTransitionFact(tx, {
+      item,
+      nextStatus: "need_correction",
+      attemptNumber: correctionNumber,
+      correctionLogId: correction.id,
+    });
+
+    await tx.fileInstance.create({
+      data: {
+        workflowItemId: item.id,
+        fileName: options.fileName,
+        relativePath: options.relativePath,
+        folderType: "need_correction",
+        statusAtDetect: "need_correction",
+        designerName: item.designerName,
+        qcName: item.qcName,
+        detectedAt: options.occurredAt,
+      },
+    });
+
+    const existingCorrectionFlag = await tx.fileFlag.findFirst({
+      where: { orderId: item.orderId, workflowItemId: item.id, flagType: "correction" },
+      orderBy: { createdAt: "desc" },
+    });
+    if (existingCorrectionFlag) {
+      await createIssueForFlag(tx, existingCorrectionFlag);
+      await tx.fileFlag.update({
+        where: { id: existingCorrectionFlag.id },
+        data: { details: `correction x ${correctionNumber}`, fileName: options.fileName },
+      });
+    } else {
+      const flag = await tx.fileFlag.create({
+        data: {
+          orderId: item.orderId,
+          workflowItemId: item.id,
+          flagType: "correction",
+          details: `correction x ${correctionNumber}`,
+          fileName: options.fileName,
+        },
+      });
+      await createIssueForFlag(tx, flag);
+    }
+    return true;
+  });
+
+  return applied;
 }
 
 export function buildCompletedPatch(options: {
@@ -378,14 +395,15 @@ export async function applyCorrectionPickupTransition(
     });
   }
 
-  await prisma.workflowItem.update({
-    where: { id: item.id },
-    data: buildNeedCorrectionPickupPatch({
+  await updateWorkflowItemWithFacts(
+    item,
+    buildNeedCorrectionPickupPatch({
       fileName: options.fileName,
       designerLabel: options.designerLabel,
       occurredAt: options.occurredAt,
     }),
-  });
+    { nextStatus: "in_progress" }
+  );
   await markCorrectionPickup(item.id, options.designerLabel, options.occurredAt);
   return true;
 }
@@ -403,15 +421,16 @@ export async function applyNeedQcSubmitTransition(
     item.claimedAt,
     options.occurredAt
   );
-  await prisma.workflowItem.update({
-    where: { id: item.id },
-    data: buildNeedQcSubmitPatch({
+  await updateWorkflowItemWithFacts(
+    item,
+    buildNeedQcSubmitPatch({
       fileName: options.fileName,
       occurredAt: options.occurredAt,
       needQcAt: options.occurredAt,
       editDurationSeconds,
       durationInferred,
     }),
-  });
+    { nextStatus: "need_qc" }
+  );
   return true;
 }

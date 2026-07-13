@@ -1,133 +1,143 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { useSearchParams } from "next/navigation";
 import {
+  Activity,
   AlertTriangle,
-  Clock,
-  Layers,
-  Package,
-  Timer,
-  TrendingUp,
+  CheckCircle2,
+  ClipboardCheck,
+  Layers3,
+  PackageCheck,
+  TimerReset,
   Users,
 } from "lucide-react";
-import {
-  Card,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-  PageHeader,
-  StatusBadge,
-  useRealtime,
-} from "@/components/ui";
+import { Card, EmptyState, ErrorState, PageHeader, useRealtime } from "@/components/ui";
+import { AdminAttentionCenter } from "@/components/admin/admin-attention-center";
+import { AdminChartCard } from "@/components/admin/admin-chart-card";
+import { AdminCommandCenterSkeleton } from "@/components/admin/admin-command-center-skeleton";
+import { AdminCommandSection } from "@/components/admin/admin-command-section";
+import { AdminDataFreshness } from "@/components/admin/shell/admin-data-freshness";
 import { AdminFilterBar } from "@/components/admin/admin-filter-bar";
 import { AdminKpiCard } from "@/components/admin/admin-kpi-card";
-import { AdminChartCard } from "@/components/admin/admin-chart-card";
+import { AdminMetricCard } from "@/components/admin/admin-metric-card";
+import { AdminMetricDefinition } from "@/components/admin/shell/admin-metric-definition";
+import { AdminWorkflowOverview } from "@/components/admin/admin-workflow-overview";
 import { formatMinutes } from "@/lib/utils";
 import type { AdminOverview } from "@/lib/admin-analytics";
+import {
+  COMMAND_CENTER_DRILLDOWNS,
+  workflowDrilldownHref,
+} from "@/lib/admin-command-center";
 
 type ShiftOption = { id: string; name: string; startHour: number; endHour: number };
-
 type OverviewResponse = {
   overview: AdminOverview;
   shifts: ShiftOption[];
   currentShift: ShiftOption | null;
-  filters: { workDate: string; shiftId: string };
+  filters: { workDate: string; shiftId: string; fromDate?: string; toDate?: string };
   error?: string;
 };
 
+const ADMIN_OVERVIEW_REALTIME_EVENTS = [
+  "activity_instant",
+  "activity_deferred",
+  "order_created",
+  "order_updated",
+  "order_deleted",
+  "qc2_arranged",
+  "qc2_renamed",
+  "qc2_completed",
+  "overtime_updated",
+  "shift_roster_updated",
+  "clients_updated",
+  "target_times_updated",
+  "issues_updated",
+] as const;
+
 function ChartLoading() {
-  return <div className="h-[240px] rounded-md bg-muted/15 animate-pulse" aria-hidden />;
+  return <div className="h-[240px] animate-pulse rounded-md bg-muted/20" aria-hidden />;
 }
 
 const ThroughputLineChart = dynamic(
   () =>
     import("@/components/charts/throughput-line-chart").then(
-      (mod) => mod.ThroughputLineChart
-    ),
-  { ssr: false, loading: ChartLoading }
-);
-
-const StatusDonutChart = dynamic(
-  () =>
-    import("@/components/charts/status-donut-chart").then(
-      (mod) => mod.StatusDonutChart
-    ),
-  { ssr: false, loading: ChartLoading }
-);
-
-const EmployeeLeaderboardChart = dynamic(
-  () =>
-    import("@/components/charts/employee-leaderboard-chart").then(
-      (mod) => mod.EmployeeLeaderboardChart
-    ),
-  { ssr: false, loading: ChartLoading }
-);
-
-const ClientVolumeBarChart = dynamic(
-  () =>
-    import("@/components/charts/employee-leaderboard-chart").then(
-      (mod) => mod.ClientVolumeBarChart
+      (module) => module.ThroughputLineChart
     ),
   { ssr: false, loading: ChartLoading }
 );
 
 function formatWindowLabel(start: string, end: string): string {
-  const fmt = (iso: string) =>
-    new Date(iso).toLocaleString(undefined, {
+  const format = (value: string) =>
+    new Date(value).toLocaleString(undefined, {
       month: "short",
       day: "numeric",
       hour: "numeric",
       minute: "2-digit",
     });
-  return `${fmt(start)} – ${fmt(end)}`;
+  return `${format(start)} – ${format(end)}`;
 }
 
-function attentionSeverityClass(severity: string): string {
-  if (severity === "critical") return "border-red-500/40 bg-red-500/5";
-  if (severity === "warning") return "border-amber-500/35 bg-amber-500/5";
-  return "border-border/70 bg-card/60";
+function countStatus(overview: AdminOverview, status: string): number {
+  return overview.commandCenter.workflow.find((row) => row.status === status)?.count ?? 0;
 }
 
-export default function AdminOverviewContent() {
+function filteredHref(pathname: string, workDate: string, shiftId: string): string {
+  const params = new URLSearchParams({ workDate, shiftId });
+  return `${pathname}?${params.toString()}`;
+}
+
+export default function AdminOverviewContent({ variant = "executive" }: { variant?: "executive" | "shift" }) {
   const [data, setData] = useState<OverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-
+  const requestRef = useRef<AbortController | null>(null);
   const searchParams = useSearchParams();
   const filterKey = searchParams.toString();
 
-  const load = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
-    setError("");
-    try {
-      const qs = filterKey ? `?${filterKey}` : "";
-      const res = await fetch(`/api/admin/overview${qs}`);
-      const json = (await res.json()) as OverviewResponse;
-      if (!res.ok) {
-        setError(json.error ?? "Failed to load overview");
-        setData(null);
-        return;
+  const load = useCallback(
+    async (isRefresh = false) => {
+      if (isRefresh) setRefreshing(true);
+      else setLoading(true);
+      requestRef.current?.abort();
+      const controller = new AbortController();
+      requestRef.current = controller;
+      setError("");
+      try {
+        const response = await fetch(`/api/admin/overview${filterKey ? `?${filterKey}` : ""}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        const body = (await response.json()) as OverviewResponse;
+        if (!response.ok) {
+          setError(body.error ?? "Failed to load Command Center");
+          if (!isRefresh) setData(null);
+          return;
+        }
+        if (!controller.signal.aborted) setData(body);
+      } catch (loadError) {
+        if (loadError instanceof Error && loadError.name === "AbortError") return;
+        setError("Failed to load Command Center");
+        if (!isRefresh) setData(null);
+      } finally {
+        if (requestRef.current === controller) {
+          requestRef.current = null;
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-      setData(json);
-    } catch {
-      setError("Failed to load overview");
-      setData(null);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [filterKey]);
+    },
+    [filterKey]
+  );
 
   useEffect(() => {
     void load();
-  }, [load, filterKey]);
+    return () => requestRef.current?.abort();
+  }, [load]);
 
-  useRealtime(() => load(true));
+  useRealtime(() => load(true), { eventTypes: ADMIN_OVERVIEW_REALTIME_EVENTS });
 
   const throughputData = useMemo(
     () =>
@@ -140,152 +150,212 @@ export default function AdminOverviewContent() {
     [data]
   );
 
-  if (loading && !data) {
-    return <LoadingState message="Loading command center…" />;
-  }
-
-  if (error && !data) {
-    return <ErrorState message={error} />;
-  }
-
+  if (loading && !data) return <AdminCommandCenterSkeleton />;
+  if (error && !data) return <ErrorState message={error} />;
   if (!data?.overview) {
-    return <EmptyState message="No overview data for this shift. Try another date or shift." />;
+    return <EmptyState message="No Command Center data is available for this shift window." />;
   }
 
   const { overview, shifts } = data;
-  const gap = overview.kpis.avgProductionGapMinutes;
+  const command = overview.commandCenter;
+  const liveFreshness = overview.filters.isLive ? "live" : "window";
+  const performanceHref = filteredHref(
+    COMMAND_CENTER_DRILLDOWNS.performance,
+    overview.filters.workDate,
+    overview.filters.shiftId
+  );
+  const employeesHref = filteredHref(
+    COMMAND_CENTER_DRILLDOWNS.employees,
+    overview.filters.workDate,
+    overview.filters.shiftId
+  );
 
   return (
     <div className="space-y-5">
-      <PageHeader
-        title="Command Center"
-        description="Executive floor health for the selected shift window."
-      />
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <PageHeader
+          title={variant === "shift" ? "Shift Control Room" : "Command Center"}
+          description={variant === "shift" ? "Live queues, staffing signals, risks, and supported actions for the selected shift." : "Current operations, attention signals, workforce state, and delivery readiness."}
+        />
+        <AdminDataFreshness
+          generatedAt={overview.generatedAt}
+          isLive={overview.filters.isLive}
+          warning={error || undefined}
+          className="shrink-0 lg:max-w-md"
+        />
+      </div>
 
       <AdminFilterBar
         workDate={overview.filters.workDate}
+        fromDate={overview.filters.fromDate}
+        toDate={overview.filters.toDate}
         shiftId={overview.filters.shiftId}
         shifts={shifts}
         isLive={overview.filters.isLive}
         shiftName={overview.filters.shiftName}
-        windowLabel={formatWindowLabel(
-          overview.filters.windowStart,
-          overview.filters.windowEnd
-        )}
+        windowLabel={formatWindowLabel(overview.filters.windowStart, overview.filters.windowEnd)}
         onRefresh={() => load(true)}
         refreshing={refreshing}
+        className="mb-0"
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-6">
-        <AdminKpiCard
-          label="Active main orders"
-          value={overview.kpis.activeMainOrders}
-          icon={Layers}
-        />
-        <AdminKpiCard
-          label="Category orders"
-          value={overview.kpis.activeCategoryOrders}
-          icon={Package}
-        />
-        <AdminKpiCard
-          label="Submitted to QC"
-          value={overview.kpis.submittedToQc}
-          hint={`${overview.kpis.qcCompleted} QC completed`}
-          icon={TrendingUp}
-          tone="info"
-        />
-        <AdminKpiCard
-          label="Active files"
-          value={overview.kpis.filesInProduction}
-          hint={`${overview.kpis.filesInQc} in QC · ${overview.kpis.needCorrection} need correction`}
-          icon={Users}
-        />
-        <AdminKpiCard
-          label="Avg production gap"
-          value={gap != null ? formatMinutes(gap) : "—"}
-          hint="vs client target at submission"
-          icon={Clock}
-          tone={gap != null && gap > 0 ? "warning" : "success"}
-        />
-        <AdminKpiCard
-          label="Open issues"
-          value={overview.kpis.openIssues}
-          hint={`${overview.kpis.activeOvertimeSessions} active OT`}
-          icon={AlertTriangle}
-          tone={overview.kpis.openIssues > 0 ? "warning" : "default"}
-        />
-        <AdminKpiCard
-          label="Roster on duty"
-          value={overview.kpis.rosterOnDuty}
-          hint={`${overview.kpis.employeesWithActivity} with activity`}
-          icon={Users}
-        />
-        <AdminKpiCard
-          label="OT sessions"
-          value={overview.kpis.activeOvertimeSessions}
-          icon={Timer}
-          tone={overview.kpis.activeOvertimeSessions > 0 ? "info" : "default"}
-        />
-      </div>
-
-      <div className="grid gap-4 xl:grid-cols-2">
-        <AdminChartCard title="Hourly throughput" subtitle="Edits, submissions, and QC completions">
-          <ThroughputLineChart data={throughputData} />
-        </AdminChartCard>
-        <AdminChartCard title="File status mix" subtitle="Files touching this shift window">
-          <StatusDonutChart data={overview.statusDistribution} />
-        </AdminChartCard>
-        <AdminChartCard title="Top designers" subtitle="Submissions this shift">
-          <EmployeeLeaderboardChart data={overview.topEmployees} />
-        </AdminChartCard>
-        <AdminChartCard title="Top clients" subtitle="File volume in window">
-          <ClientVolumeBarChart data={overview.topClients} />
-        </AdminChartCard>
-      </div>
-
-      <Card className="overflow-hidden">
-        <div className="border-b border-border/70 px-4 py-3">
-          <h2 className="text-base font-semibold">Needs attention</h2>
-          <p className="text-xs text-muted-foreground">
-            Priority orders, open flags, unreviewed reverts, and slow active designers
-          </p>
+      <AdminCommandSection
+        title="Executive snapshot"
+        description="Supported current-state signals for immediate management action."
+      >
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-8">
+          <AdminKpiCard
+            label="Active orders"
+            value={overview.kpis.activeMainOrders}
+            icon={Layers3}
+            freshness="snapshot"
+            href={COMMAND_CENTER_DRILLDOWNS.orders}
+            actionLabel="Open orders"
+            definition={<AdminMetricDefinition label="Active orders">Current main orders not Ready to Upload or Uploaded.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="Active files"
+            value={overview.kpis.filesInProduction}
+            icon={Activity}
+            freshness={liveFreshness}
+            href={COMMAND_CENTER_DRILLDOWNS.workflow}
+            actionLabel="Open workflow"
+            definition={<AdminMetricDefinition label="Active files">Files currently in production or QC within the selected-window population.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="Need QC"
+            value={countStatus(overview, "need_qc")}
+            icon={ClipboardCheck}
+            freshness="snapshot"
+            href={workflowDrilldownHref("need_qc")}
+            actionLabel="Review queue"
+            definition={<AdminMetricDefinition label="Need QC">Current Need QC queue; this is not the count of submissions in the window.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="QC in progress"
+            value={countStatus(overview, "qc_in_progress")}
+            icon={TimerReset}
+            freshness="snapshot"
+            href={workflowDrilldownHref("qc_in_progress")}
+            actionLabel="Review QC"
+            definition={<AdminMetricDefinition label="QC in progress">Files whose current workflow status is QC In Progress.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="Need correction"
+            value={overview.kpis.needCorrection}
+            icon={AlertTriangle}
+            tone={overview.kpis.needCorrection > 0 ? "warning" : "default"}
+            freshness="snapshot"
+            href={`${COMMAND_CENTER_DRILLDOWNS.issues}?type=correction`}
+            actionLabel="Review issues"
+            definition={<AdminMetricDefinition label="Need correction">Current correction queue. Historical correction volume is shown separately.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="Delivery backlog"
+            value={command.delivery.deliveryBacklog}
+            icon={PackageCheck}
+            freshness="snapshot"
+            href={COMMAND_CENTER_DRILLDOWNS.qc2}
+            actionLabel="Open QC2"
+            definition={<AdminMetricDefinition label="Delivery backlog">QC-completed or arranged files in the selected-window population awaiting delivery closure.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="Ready to upload"
+            value=""
+            emptyLabel="Open Orders for status"
+            icon={CheckCircle2}
+            freshness="snapshot"
+            href={COMMAND_CENTER_DRILLDOWNS.orders}
+            actionLabel="Open orders"
+            definition={<AdminMetricDefinition label="Ready to Upload">The Phase 1A Overview summary does not expose a portfolio Ready count.</AdminMetricDefinition>}
+          />
+          <AdminKpiCard
+            label="Active workforce"
+            value={overview.kpis.employeesWithActivity}
+            hint={`${overview.kpis.rosterOnDuty} rostered`}
+            icon={Users}
+            freshness={liveFreshness}
+            href={employeesHref}
+            actionLabel="Open staff"
+            definition={<AdminMetricDefinition label="Active workforce">Distinct employees with submissions, QC completions, or active files in the window.</AdminMetricDefinition>}
+          />
         </div>
-        {overview.attention.length === 0 ? (
-          <div className="p-6">
-            <EmptyState message="No items need immediate attention." />
+      </AdminCommandSection>
+
+      <AdminCommandSection
+        title="Live workflow overview"
+        description="Distribution of current file states; this is not a conversion funnel."
+        action={{ href: COMMAND_CENTER_DRILLDOWNS.workflow, label: "Investigate workflow" }}
+      >
+        <Card className="p-4">
+          <AdminWorkflowOverview rows={command.workflow} />
+        </Card>
+      </AdminCommandSection>
+
+      <AdminCommandSection
+        title="Production performance"
+        description={`Elapsed-time and throughput metrics for the selected shift window · n=${command.performance.sampleSize}`}
+        action={{ href: performanceHref, label: "Open performance" }}
+      >
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(20rem,1fr)]">
+          <AdminChartCard
+            title="Hourly throughput"
+            subtitle="Starts, QC submissions, and QC1 completions"
+            height={240}
+          >
+            <ThroughputLineChart data={throughputData} />
+          </AdminChartCard>
+          <div className="grid grid-cols-2 gap-3">
+            <AdminMetricCard label="Average edit" value={command.performance.averageEditMinutes == null ? null : formatMinutes(command.performance.averageEditMinutes)} context="Elapsed time" />
+            <AdminMetricCard label="Median" value={command.performance.medianEditMinutes == null ? null : formatMinutes(command.performance.medianEditMinutes)} context="P50 elapsed" />
+            <AdminMetricCard label="P75" value={command.performance.p75EditMinutes == null ? null : formatMinutes(command.performance.p75EditMinutes)} context="75% at or below" />
+            <AdminMetricCard label="Target achievement" value={command.performance.targetAchievementPercent == null ? null : `${command.performance.targetAchievementPercent}%`} context="Eligible submissions" tone={command.performance.targetAchievementPercent != null && command.performance.targetAchievementPercent < 70 ? "warning" : "success"} />
           </div>
-        ) : (
-          <ul className="divide-y divide-border/60">
-            {overview.attention.map((item) => (
-              <li
-                key={item.id}
-                className={`flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between ${attentionSeverityClass(item.severity)}`}
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge status={item.kind.replace(/_/g, " ")} />
-                    <span className="text-sm font-medium">{item.title}</span>
-                  </div>
-                  <p className="mt-1 truncate text-sm text-muted-foreground">{item.details}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
-                  {item.createdAt ? (
-                    <span>{new Date(item.createdAt).toLocaleString()}</span>
-                  ) : null}
-                  {item.orderId ? (
-                    <Link
-                      href={`/admin/orders?orderId=${item.orderId}`}
-                      className="font-medium text-primary hover:underline"
-                    >
-                      View order
-                    </Link>
-                  ) : null}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
+        </div>
+      </AdminCommandSection>
+
+      <AdminCommandSection
+        title="Attention center"
+        description="Only persisted flags, priority orders, unreviewed reverts, and supported pace signals."
+        action={{ href: COMMAND_CENTER_DRILLDOWNS.issues, label: "View all issues" }}
+      >
+        <Card className="overflow-hidden p-3">
+          <AdminAttentionCenter items={overview.attention} />
+        </Card>
+      </AdminCommandSection>
+
+      <AdminCommandSection
+        title="Workforce snapshot"
+        description="Tracked activity and current assignments; no attendance or absence inference."
+        action={{ href: employeesHref, label: "Open staff analytics" }}
+      >
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <AdminMetricCard label="Active designers" value={command.workforce.activeDesigners} context="Currently editing" href={employeesHref} />
+          <AdminMetricCard label="Active QC" value={command.workforce.activeQc} context="Currently in QC" href={employeesHref} />
+          <AdminMetricCard label="Currently working" value={command.workforce.employeesWorking} context="Active files now" href={employeesHref} />
+          <AdminMetricCard label="No tracked activity" value={command.workforce.withoutTrackedActivity} context="Rostered minus activity" href={COMMAND_CENTER_DRILLDOWNS.roster} />
+          <AdminMetricCard label="Active overtime" value={command.workforce.activeOvertime} context="Current OT sessions" href={COMMAND_CENTER_DRILLDOWNS.overtime} tone={command.workforce.activeOvertime > 0 ? "warning" : "default"} />
+        </div>
+      </AdminCommandSection>
+
+      <AdminCommandSection
+        title="Delivery status"
+        description="QC1/QC2 milestones available in the selected summary population."
+        action={{ href: COMMAND_CENTER_DRILLDOWNS.qc2, label: "Open final delivery" }}
+      >
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <AdminMetricCard label="QC completed" value={command.delivery.qcCompletedInWindow} context="Completed in window" href={workflowDrilldownHref("completed")} />
+          <AdminMetricCard label="Delivery backlog" value={command.delivery.deliveryBacklog} context="Awaiting delivery closure" href={COMMAND_CENTER_DRILLDOWNS.qc2} tone={command.delivery.deliveryBacklog > 0 ? "warning" : "default"} />
+          <AdminMetricCard label="QC2 pending" value={command.delivery.qc2Pending} context="Arranged, awaiting Complete QC2" href={COMMAND_CENTER_DRILLDOWNS.qc2} />
+          <AdminMetricCard label="QC2 completed" value={command.delivery.qc2CompletedInWindow} context="Completed in window" href={workflowDrilldownHref("final_qc_completed")} tone="success" />
+        </div>
+      </AdminCommandSection>
+
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        Scope note: Phase 1A provides work-date and shift filtering for this summary. Client,
+        priority, order, and category investigation continues in Orders and Workflow until a
+        canonical portfolio-scoping contract is introduced.
+      </p>
     </div>
   );
 }

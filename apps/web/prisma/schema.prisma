@@ -15,16 +15,21 @@ model User {
   role         String
   createdAt    DateTime @default(now())
 
-  mainOrdersRegistered     MainOrder[]       @relation("MainOrderRegisteredBy")
-  mainOrdersReadyToUpload  MainOrder[]       @relation("MainOrderReadyToUploadBy")
-  ordersRegistered         Order[]           @relation("OrderRegisteredBy")
-  ordersReadyToUpload      Order[]           @relation("OrderReadyToUploadBy")
-  ordersFinalQcArranged    Order[]           @relation("OrderFinalQcArrangedBy")
-  ordersFinalQcCompleted   Order[]           @relation("OrderFinalQcCompletedBy")
-  overtimeSessionsApproved OvertimeSession[] @relation("OvertimeSessionApprovedBy")
-  qc2ArrangeRunsTriggered  Qc2ArrangeRun[]   @relation("Qc2ArrangeRunTriggeredBy")
-  qc2RenameLogsTriggered   Qc2RenameLog[]    @relation("Qc2RenameLogTriggeredBy")
-  auditEvents              AuditEvent[]      @relation("AuditEventActorUser")
+  mainOrdersRegistered     MainOrder[]               @relation("MainOrderRegisteredBy")
+  mainOrdersReadyToUpload  MainOrder[]               @relation("MainOrderReadyToUploadBy")
+  ordersRegistered         Order[]                   @relation("OrderRegisteredBy")
+  ordersReadyToUpload      Order[]                   @relation("OrderReadyToUploadBy")
+  ordersFinalQcArranged    Order[]                   @relation("OrderFinalQcArrangedBy")
+  ordersFinalQcCompleted   Order[]                   @relation("OrderFinalQcCompletedBy")
+  overtimeSessionsApproved OvertimeSession[]         @relation("OvertimeSessionApprovedBy")
+  qc2ArrangeRunsTriggered  Qc2ArrangeRun[]           @relation("Qc2ArrangeRunTriggeredBy")
+  qc2RenameLogsTriggered   Qc2RenameLog[]            @relation("Qc2RenameLogTriggeredBy")
+  auditEvents              AuditEvent[]              @relation("AuditEventActorUser")
+  workflowTransitionEvents WorkflowTransitionEvent[] @relation("WorkflowTransitionActorUser")
+  qualityReviewAttempts    QualityReviewAttempt[]    @relation("QualityReviewActorUser")
+  issueOccurrencesActed    IssueOccurrence[]         @relation("IssueOccurrenceActingUser")
+  issueOccurrencesOwned    IssueOccurrence[]         @relation("IssueOccurrenceOwnerUser")
+  reconciliationRuns       ReconciliationRun[]       @relation("ReconciliationRunActorUser")
 }
 
 model Employee {
@@ -35,9 +40,14 @@ model Employee {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  weeklyShiftAssignments WeeklyShiftAssignment[]
-  overtimeSessions       OvertimeSession[]
-  auditEvents            AuditEvent[]            @relation("AuditEventActorEmployee")
+  weeklyShiftAssignments   WeeklyShiftAssignment[]
+  overtimeSessions         OvertimeSession[]
+  auditEvents              AuditEvent[]              @relation("AuditEventActorEmployee")
+  workflowTransitionEvents WorkflowTransitionEvent[] @relation("WorkflowTransitionActorEmployee")
+  qualityReviewAttempts    QualityReviewAttempt[]    @relation("QualityReviewActorEmployee")
+  issueOccurrencesActed    IssueOccurrence[]         @relation("IssueOccurrenceActingEmployee")
+  issueOccurrencesOwned    IssueOccurrence[]         @relation("IssueOccurrenceOwnerEmployee")
+  reconciliationRuns       ReconciliationRun[]       @relation("ReconciliationRunActorEmployee")
 
   @@index([name])
   @@index([designation])
@@ -105,11 +115,14 @@ model MainOrder {
   deliveryTreeJson       String?
   deliveryTreeCapturedAt DateTime?
 
-  categoryOrders     Order[]
-  overtimeActivities OvertimeActivity[]
-  qc2ArrangeRuns     Qc2ArrangeRun[]
-  qc2RenameLogs      Qc2RenameLog[]
-  auditEvents        AuditEvent[]
+  categoryOrders           Order[]
+  overtimeActivities       OvertimeActivity[]
+  qc2ArrangeRuns           Qc2ArrangeRun[]
+  qc2RenameLogs            Qc2RenameLog[]
+  auditEvents              AuditEvent[]
+  workflowTransitionEvents WorkflowTransitionEvent[]
+  qualityReviewAttempts    QualityReviewAttempt[]
+  issueOccurrences         IssueOccurrence[]
 
   @@index([status])
   @@index([registeredAt])
@@ -152,22 +165,26 @@ model Order {
   finalQcCompletedBy        User?      @relation("OrderFinalQcCompletedBy", fields: [finalQcCompletedById], references: [id], onDelete: SetNull)
   deliveryFolderMapJson     String?
 
-  assignedDesigners    OrderAssignedDesigner[]
-  assignedQcs          OrderAssignedQc[]
-  discoveredDesigners  OrderDiscoveredDesigner[]
-  workflowItems        WorkflowItem[]
-  workflowFolders      WorkflowFolder[]
-  fileEvents           FileEvent[]
-  fileFlags            FileFlag[]
-  fileRevertLogs       FileRevertLog[]
-  correctionLogs       CorrectionLog[]
-  hourlyPerformance    HourlyPerformance[]
-  qc2ArrangeRuns       Qc2ArrangeRun[]
-  qc2RenameLogs        Qc2RenameLog[]
-  agentWatch           AgentWatch?
-  processedAgentEvents ProcessedAgentEvent[]
-  overtimeActivities   OvertimeActivity[]
-  auditEvents          AuditEvent[]
+  assignedDesigners        OrderAssignedDesigner[]
+  assignedQcs              OrderAssignedQc[]
+  discoveredDesigners      OrderDiscoveredDesigner[]
+  workflowItems            WorkflowItem[]
+  workflowFolders          WorkflowFolder[]
+  fileEvents               FileEvent[]
+  fileFlags                FileFlag[]
+  fileRevertLogs           FileRevertLog[]
+  correctionLogs           CorrectionLog[]
+  hourlyPerformance        HourlyPerformance[]
+  qc2ArrangeRuns           Qc2ArrangeRun[]
+  qc2RenameLogs            Qc2RenameLog[]
+  agentWatch               AgentWatch?
+  processedAgentEvents     ProcessedAgentEvent[]
+  overtimeActivities       OvertimeActivity[]
+  auditEvents              AuditEvent[]
+  workflowTransitionEvents WorkflowTransitionEvent[]
+  qualityReviewAttempts    QualityReviewAttempt[]
+  issueOccurrences         IssueOccurrence[]
+  reconciliationRunItems   ReconciliationRunItem[]
 
   @@index([mainOrderId])
   @@index([mainOrderId, registeredAt])
@@ -302,14 +319,18 @@ model WorkflowItem {
   workstationName        String?
   windowsUsername        String?
 
-  fileInstances      FileInstance[]
-  fileEvents         FileEvent[]
-  fileFlags          FileFlag[]
-  revertLogs         FileRevertLog[]
-  correctionLogs     CorrectionLog[]
-  overtimeActivities OvertimeActivity[]
-  qc2RenameLogs      Qc2RenameLog[]
-  auditEvents        AuditEvent[]
+  fileInstances            FileInstance[]
+  fileEvents               FileEvent[]
+  fileFlags                FileFlag[]
+  revertLogs               FileRevertLog[]
+  correctionLogs           CorrectionLog[]
+  overtimeActivities       OvertimeActivity[]
+  qc2RenameLogs            Qc2RenameLog[]
+  auditEvents              AuditEvent[]
+  workflowTransitionEvents WorkflowTransitionEvent[]
+  qualityReviewAttempts    QualityReviewAttempt[]
+  issueOccurrences         IssueOccurrence[]
+  reconciliationRunItems   ReconciliationRunItem[]
 
   @@unique([orderId, inventoryRelativePath])
   @@index([orderId, baseName])
@@ -388,6 +409,8 @@ model FileFlag {
   fileName       String?
   createdAt      DateTime      @default(now())
 
+  issueOccurrence IssueOccurrence?
+
   @@index([orderId])
   @@index([orderId, flagType])
   @@index([workflowItemId])
@@ -440,6 +463,8 @@ model CorrectionLog {
   reclaimedByDesigner       String?
   reclaimedAt               DateTime?
   correctionDurationSeconds Int?
+
+  qualityReviewAttempts QualityReviewAttempt[]
 
   @@unique([workflowItemId, correctionNumber])
   @@index([orderId, occurredAt])
@@ -636,6 +661,13 @@ model AuditEvent {
   fileName        String?
   correlationId   String?
   metadata        String?
+  idempotencyKey  String?       @unique
+  requestId       String?
+  reason          String?
+  result          String        @default("succeeded")
+  previousState   Json?
+  newState        Json?
+  errorMessage    String?
   occurredAt      DateTime      @default(now())
   createdAt       DateTime      @default(now())
 
@@ -647,4 +679,209 @@ model AuditEvent {
   @@index([actorUserId, occurredAt])
   @@index([actorEmployeeId, occurredAt])
   @@index([correlationId])
+  @@index([requestId])
+}
+
+model WorkflowTransitionEvent {
+  id                  String             @id @default(cuid())
+  idempotencyKey      String             @unique
+  workflowItemId      String?
+  workflowItem        WorkflowItem?      @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  workflowItemKey     String
+  orderId             String?
+  order               Order?             @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderKey            String
+  mainOrderId         String?
+  mainOrder           MainOrder?         @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
+  mainOrderKey        String?
+  previousStatus      String
+  nextStatus          String
+  workflowStage       String
+  attemptNumber       Int?
+  actorUserId         String?
+  actorUser           User?              @relation("WorkflowTransitionActorUser", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorEmployeeId     String?
+  actorEmployee       Employee?          @relation("WorkflowTransitionActorEmployee", fields: [actorEmployeeId], references: [employeeId], onDelete: SetNull)
+  actorName           String?
+  source              String
+  eventId             String?
+  correlationId       String?
+  reconciliationRunId String?
+  reconciliationRun   ReconciliationRun? @relation(fields: [reconciliationRunId], references: [id], onDelete: SetNull)
+  occurredAt          DateTime
+  receivedAt          DateTime?
+  processedAt         DateTime
+  outcome             String?
+  reason              String?
+  isInferred          Boolean            @default(false)
+  createdAt           DateTime           @default(now())
+
+  @@index([workflowItemId])
+  @@index([orderId])
+  @@index([mainOrderId])
+  @@index([actorUserId])
+  @@index([actorEmployeeId])
+  @@index([reconciliationRunId])
+  @@index([workflowItemKey, occurredAt, id])
+  @@index([orderKey, occurredAt, id])
+  @@index([mainOrderKey, occurredAt, id])
+  @@index([eventId])
+  @@index([correlationId])
+}
+
+model QualityReviewAttempt {
+  id                 String         @id @default(cuid())
+  idempotencyKey     String         @unique
+  workflowItemId     String?
+  workflowItem       WorkflowItem?  @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  workflowItemKey    String
+  orderId            String?
+  order              Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderKey           String
+  mainOrderId        String?
+  mainOrder          MainOrder?     @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
+  mainOrderKey       String?
+  stage              String
+  attemptNumber      Int
+  reviewerUserId     String?
+  reviewerUser       User?          @relation("QualityReviewActorUser", fields: [reviewerUserId], references: [id], onDelete: SetNull)
+  reviewerEmployeeId String?
+  reviewerEmployee   Employee?      @relation("QualityReviewActorEmployee", fields: [reviewerEmployeeId], references: [employeeId], onDelete: SetNull)
+  reviewerName       String?
+  startedAt          DateTime?
+  resolvedAt         DateTime
+  outcome            String
+  correctionLogId    String?
+  correctionLog      CorrectionLog? @relation(fields: [correctionLogId], references: [id], onDelete: SetNull)
+  correctionLogKey   String?
+  reason             String?
+  defectCode         String?
+  source             String
+  correlationId      String?
+  isInferred         Boolean        @default(false)
+  createdAt          DateTime       @default(now())
+
+  @@unique([workflowItemKey, stage, attemptNumber])
+  @@index([workflowItemId])
+  @@index([orderId])
+  @@index([mainOrderId])
+  @@index([reviewerUserId])
+  @@index([reviewerEmployeeId])
+  @@index([correctionLogId])
+  @@index([workflowItemKey, stage, resolvedAt, id])
+  @@index([orderKey, resolvedAt, id])
+  @@index([correlationId])
+}
+
+model IssueOccurrence {
+  id                     String        @id @default(cuid())
+  legacyFlagId           String?       @unique
+  legacyFlag             FileFlag?     @relation(fields: [legacyFlagId], references: [id], onDelete: SetNull)
+  issueType              String
+  severity               String
+  status                 String        @default("open")
+  source                 String
+  sourceEventId          String?
+  workflowItemId         String?
+  workflowItem           WorkflowItem? @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  workflowItemKey        String?
+  orderId                String?
+  order                  Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderKey               String
+  mainOrderId            String?
+  mainOrder              MainOrder?    @relation(fields: [mainOrderId], references: [id], onDelete: SetNull)
+  mainOrderKey           String?
+  openedAt               DateTime
+  ownerUserId            String?
+  ownerUser              User?         @relation("IssueOccurrenceOwnerUser", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  ownerEmployeeId        String?
+  ownerEmployee          Employee?     @relation("IssueOccurrenceOwnerEmployee", fields: [ownerEmployeeId], references: [employeeId], onDelete: SetNull)
+  resolvedAt             DateTime?
+  ignoredAt              DateTime?
+  actingUserId           String?
+  actingUser             User?         @relation("IssueOccurrenceActingUser", fields: [actingUserId], references: [id], onDelete: SetNull)
+  actingEmployeeId       String?
+  actingEmployee         Employee?     @relation("IssueOccurrenceActingEmployee", fields: [actingEmployeeId], references: [employeeId], onDelete: SetNull)
+  resolutionReason       String?
+  correlationId          String?
+  details                String?
+  isInferred             Boolean       @default(false)
+  historicalCompleteness String        @default("complete")
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  @@index([workflowItemId])
+  @@index([orderId])
+  @@index([mainOrderId])
+  @@index([ownerUserId])
+  @@index([ownerEmployeeId])
+  @@index([actingUserId])
+  @@index([actingEmployeeId])
+  @@index([status, openedAt, id])
+  @@index([issueType, openedAt, id])
+  @@index([orderKey, openedAt, id])
+  @@index([correlationId])
+}
+
+model ReconciliationRun {
+  id              String    @id @default(cuid())
+  scope           String
+  source          String
+  actorUserId     String?
+  actorUser       User?     @relation("ReconciliationRunActorUser", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorEmployeeId String?
+  actorEmployee   Employee? @relation("ReconciliationRunActorEmployee", fields: [actorEmployeeId], references: [employeeId], onDelete: SetNull)
+  actorName       String?
+  reason          String?
+  startedAt       DateTime  @default(now())
+  completedAt     DateTime?
+  status          String    @default("running")
+  examinedCount   Int       @default(0)
+  changedCount    Int       @default(0)
+  skippedCount    Int       @default(0)
+  failedCount     Int       @default(0)
+  errorSummary    String?
+  correlationId   String    @unique
+  createdAt       DateTime  @default(now())
+
+  transitionEvents WorkflowTransitionEvent[]
+  items            ReconciliationRunItem[]
+
+  @@index([actorUserId])
+  @@index([actorEmployeeId])
+  @@index([startedAt, id])
+  @@index([status, startedAt, id])
+}
+
+model ReconciliationRunItem {
+  id                  String            @id @default(cuid())
+  idempotencyKey      String            @unique
+  reconciliationRunId String
+  reconciliationRun   ReconciliationRun @relation(fields: [reconciliationRunId], references: [id], onDelete: Cascade)
+  orderId             String?
+  order               Order?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderKey            String
+  workflowItemId      String?
+  workflowItem        WorkflowItem?     @relation(fields: [workflowItemId], references: [id], onDelete: SetNull)
+  workflowItemKey     String?
+  beforeState         Json?
+  afterState          Json?
+  result              String
+  reason              String?
+  errorMessage        String?
+  createdAt           DateTime          @default(now())
+
+  @@index([reconciliationRunId])
+  @@index([orderId])
+  @@index([workflowItemId])
+  @@index([reconciliationRunId, createdAt, id])
+  @@index([orderKey, createdAt, id])
+}
+
+model HistoricalFactCoverage {
+  id                              String   @id @default("phase2")
+  transitionCoverageStartedAt     DateTime
+  qualityAttemptCoverageStartedAt DateTime
+  createdAt                       DateTime @default(now())
+  updatedAt                       DateTime @updatedAt
 }

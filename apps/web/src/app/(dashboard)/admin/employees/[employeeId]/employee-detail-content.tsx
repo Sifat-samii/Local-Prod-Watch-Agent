@@ -71,7 +71,7 @@ type EmployeeDetail = {
     windowEnd: string;
     isLive: boolean;
   };
-  filters: { workDate: string; shiftId: string };
+  filters: { workDate: string; shiftId: string; fromDate?: string; toDate?: string };
 };
 
 function formatWindowLabel(start?: string | null, end?: string | null): string | undefined {
@@ -183,6 +183,8 @@ export default function AdminEmployeeDetailContent() {
       {detail.filters.workDate && detail.filters.shiftId ? (
         <AdminFilterBar
           workDate={detail.filters.workDate}
+          fromDate={detail.filters.fromDate}
+          toDate={detail.filters.toDate}
           shiftId={detail.filters.shiftId}
           shifts={shifts}
           shiftName={detail.window.shiftName}

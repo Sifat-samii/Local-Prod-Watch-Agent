@@ -18,9 +18,10 @@
 14. QC can accept by moving a QC In Progress file into `_QC_Done`: `qc_in_progress` -> `completed` (displayed as **QC Completed**).
 15. When all category files are `completed`, the category order becomes `qc_done` (**QC Completed**) — the green flag for QC2.
 16. QC2 (Final Delivery) begins from the QC2 panel (`/shift-incharge/qc2`, `/admin/qc2`). For each QC-Completed category, QC presses **Arrange to Final Done**, which moves every `_QC_Done` file into `_Final Done/<main order>/Tiff/<category>/...`, recreating the client's original subfolder structure (matched by basename; extension may differ). Preview (dry run) shows the planned moves first. The operation is preflight-gated, idempotent, and logged to `Qc2ArrangeRun`.
-17. Each arranged file keeps `WorkflowItem.status: completed` and gains `hasFinalQc: true` with `finalQcRelativePath` recorded. When every file in a category has Final QC, the category `Order.status` becomes `final_qc`. When every category is arranged, the `MainOrder.status` becomes `final_qc`. Progress stays at 100% and never changes after this point.
+17. Each arranged file initially keeps `WorkflowItem.status: completed` and gains `hasFinalQc: true` with `finalQcRelativePath` recorded. When every file in a category has Final QC, the category `Order.status` becomes `final_qc`. When every category is arranged, the `MainOrder.status` becomes `final_qc`. Progress stays at 100% and never changes after this point.
 18. Optional renaming: from the QC2 delivery tree, QC can rename delivered files in place (`_Final Done`). Renaming preserves the workflow `baseName` (so reconciliation never clears Final QC), updates `finalQcFileName`/`finalQcRelativePath`/`deliveryFileName`, and is logged to `Qc2RenameLog`.
-19. Ready to Upload is a manual **main-order** action after every file in every category has Final QC; only the main order status becomes `ready_to_upload`.
+19. After every file in an arranged category has Final QC, QC presses **Complete QC2**. This records `finalQcCompletedAt` and changes eligible workflow items and the category order to `final_qc_completed`; the main order aggregates that state when all categories are complete.
+20. Ready to Upload is a manual **main-order** action after every category has completed QC2; only the main order status becomes `ready_to_upload`.
 
 There is no active `in_qc` status.
 
@@ -82,11 +83,13 @@ stateDiagram-v2
 | Main order | `in_progress` | At least one category has active QC progress |
 | Main order | `qc_done` | Every category file has reached QC Completed |
 | Main order | `final_qc` | Every category file has Final QC (`hasFinalQc`) |
-| Main order | `ready_to_upload` | Manual approval after all categories reach Final QC |
+| Main order | `final_qc_completed` | Every category has completed the manual QC2 completion step |
+| Main order | `ready_to_upload` | Manual approval after all categories complete QC2 |
 | Category order | `not_started` | No tracked work has begun |
 | Category order | `in_progress` | At least one file is active before category QC completion |
 | Category order | `qc_done` | Every category file is `completed` in `_QC_Done` (QC Completed; ready for QC2 arrange) |
 | Category order | `final_qc` | Every category file has Final QC (`hasFinalQc`) after QC2 arrangement into `_Final Done` |
+| Category order | `final_qc_completed` | Manual Complete QC2 recorded after all files have Final QC |
 | Category order | `ready_to_upload` | Legacy orphan-only path; main-order categories use main-level Ready to Upload |
 
 ## File Display Statuses
@@ -95,6 +98,7 @@ stateDiagram-v2
 |--------------------------|--------------|----------|
 | `completed` | `false` | QC Completed |
 | `completed` | `true` | QC Completed + Final QC |
+| `final_qc_completed` | `true` | Final QC Completed |
 | legacy `final_qc` | — | QC Completed + Final QC (migrated on reconcile/read) |
 
 ## Transition Rules
@@ -109,6 +113,7 @@ stateDiagram-v2
 | `qc_in_progress` -> `need_correction` | QC file appears in `_Need_Correction` | Adds correction flag/log |
 | `qc_in_progress` -> `completed` | Final first-QC file appears in `_QC_Done` | Requires filename consistency with the QC file; UI shows **QC Completed** |
 | `completed` + `hasFinalQc: true` | QC2 **Arrange** moves the file into the correct `_Final Done/<main order>/Tiff/<category>` subfolder (or reconciliation detects it there) | Status stays `completed`; only set when the file is in the correct client subfolder |
+| `completed` + `hasFinalQc: true` -> `final_qc_completed` | **Complete QC2** is pressed for a fully arranged category | Records `finalQcCompletedAt`; category and main-order status are recalculated |
 
 Invalid destination moves keep the last correct primary status and add secondary `wrong_folder`.
 
@@ -150,6 +155,10 @@ If a later supported image file has the same basename but a different extension,
 
 ## Reconciliation
 
+Every tracked reconciliation creates a `ReconciliationRun` with source, scope, correlation ID, actor when available, reason, timestamps, counts, and item-level before/after snapshots. Manual runs always store a reason; legacy clients that do not yet send one receive the explicit server reason “Manual reconciliation requested through existing API.” Agent runs use `source=agent`; transitions they cause use `source=reconciliation` and link to the run.
+
+Reconciliation behavior and valid transitions are unchanged. It still repairs the mutable `WorkflowItem` projection from disk; Phase 2 only records what changed.
+
 Disk is authoritative during reconciliation. The category folder and its saved `_Final Done/<main order>/Tiff/<category>` folder are watched live by the agent. Final Done bursts are coalesced into a scoped reconciliation.
 
 | Physical Location | Result |
@@ -164,14 +173,21 @@ Disk is authoritative during reconciliation. The category folder and its saved `
 
 Opening local files in Photos, Paint, or Photoshop is not part of the active workflow.
 
+## Historical transition and quality facts
+
+`WorkflowTransitionEvent` is append-only evidence beside the current `WorkflowItem`; it never drives a transition. QC1 rejection attempt numbers use `CorrectionLog.correctionNumber`, and a later approval uses the next number. QC reverts close a proven review attempt as `reverted`. QC2 records an approved attempt only at explicit Complete QC2.
+
+Backfilled milestones and attempts use `isInferred=true`; legacy issues use `historicalCompleteness=legacy_unknown`. They must not be presented as complete first-pass or escape cohorts.
+
 ## QC2 Final Delivery
 
 QC2 turns QC-Completed categories into a client-ready delivery under `_Final Done`.
 
 - **Capture at registration.** Each category stores its delivery subfolder prefixes in `Order.deliveryFolderMapJson`, the matching subfolders are pre-created under `_Final Done/<main order>/Tiff/<category>`, and the main folder's original tree is snapshotted once into `MainOrder.deliveryTreeJson`.
 - **Arrange (`qc2-arrange.ts`).** For a QC-Completed category, `_QC_Done` files are moved into `_Final Done`, recreating the client's subfolder structure. Files are matched to workflow items by basename and disambiguated by inventory subfolder when basenames repeat. Preflight blocks arrangement on missing `_Final Done` path, incomplete QC, missing source files, or ambiguous duplicate basenames. Moves are idempotent (skip if the target already exists / source already moved) and cross-volume safe (rename with copy+unlink fallback). Every run is recorded in `Qc2ArrangeRun`.
-- **Status.** After arrange, each item is `completed` + `hasFinalQc: true`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged.
+- **Arrangement status.** After arrange, each item is `completed` + `hasFinalQc: true`; the category becomes `final_qc`, and the main order becomes `final_qc` once all categories are arranged.
+- **Complete QC2 (`qc2-complete.ts`).** After all category files have Final QC, the explicit completion action stamps `finalQcCompletedAt`, changes eligible items and the category to `final_qc_completed`, and recalculates the main order. Arrangement and completion are separate milestones.
 - **Rename (`qc2-rename.ts`).** Delivered files can be renamed in place from the QC2 delivery tree. Renames stay within the file's current subfolder, validate the new name (no separators, illegal or reserved names), preserve the original extension when none is given, and reject conflicts. The workflow `baseName` is never changed, so reconciliation continues to recognize the file and never clears Final QC. Each rename is recorded in `Qc2RenameLog`.
 
-QC2 endpoints: `GET /api/qc2/orders`, `GET /api/main-orders/[id]/qc2`, `GET /api/orders/[id]/qc2/preflight`, `POST /api/orders/[id]/qc2/arrange`, `POST /api/orders/[id]/qc2/rename`, `GET /api/orders/[id]/qc2/runs`. The panel refreshes on `qc2_arranged` / `qc2_renamed` SSE events.
+QC2 endpoints: `GET /api/qc2/orders`, `GET /api/main-orders/[id]/qc2`, `GET /api/orders/[id]/qc2/preflight`, `POST /api/orders/[id]/qc2/arrange`, `POST /api/orders/[id]/qc2/complete`, `POST /api/orders/[id]/qc2/rename`, `GET /api/orders/[id]/qc2/runs`. The panel refreshes on QC2 SSE events.
 

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -57,6 +58,7 @@ import {
   getWorkflowItemDisplayPath,
 } from "@/lib/workflow-item-display";
 import { cn } from "@/lib/utils";
+import { readWorkflowStatusFilter } from "@/lib/admin-command-center";
 import {
   extractRealtimeMainOrderId,
   extractRealtimeOrderId,
@@ -441,6 +443,7 @@ function useRelativeTime(ts: number | null): string {
 // ---------------------------------------------------------------------------
 
 export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
+  const searchParams = useSearchParams();
   const [mainOrders, setMainOrders] = useState<MainOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -448,7 +451,12 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const diskSyncInFlightRef = useRef(false);
 
-  const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>(DEFAULT_FILTERS);
+  const [workflowFilters, setWorkflowFilters] = useState<WorkflowFilters>(() => {
+    return {
+      ...DEFAULT_FILTERS,
+      status: readWorkflowStatusFilter(searchParams),
+    };
+  });
   const [visibleCols, setVisibleCols] = useState<Set<OptionalCol>>(DEFAULT_VISIBLE_COLS);
 
   const toggleCol = useCallback((col: OptionalCol) => {

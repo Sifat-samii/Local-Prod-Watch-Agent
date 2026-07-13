@@ -60,6 +60,8 @@ import {
   computeQcDurationSeconds,
   latestImageFileData,
 } from "./workflow-transitions";
+import { createFileFlagWithIssue, ensureIssueForFlag } from "./issue-lifecycle";
+import { updateWorkflowItemWithFacts } from "./phase2-facts";
 
 type LocKind = FileLocKind;
 
@@ -335,10 +337,11 @@ async function createPersistentFlag(
       fileName: fileName ?? null,
     },
   });
-  if (existing) return;
-  await prisma.fileFlag.create({
-    data: { orderId, flagType, details, workflowItemId, fileName },
-  });
+  if (existing) {
+    await ensureIssueForFlag(existing);
+    return;
+  }
+  await createFileFlagWithIssue({ orderId, flagType, details, workflowItemId, fileName });
 }
 
 async function markWrongFolderStatus(
@@ -474,9 +477,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
 
   const legacyCorrection = items.filter((i) => i.status === "correction_in_progress");
   for (const legacyItem of legacyCorrection) {
-    await prisma.workflowItem.update({
-      where: { id: legacyItem.id },
-      data: { status: "in_progress" },
+    await updateWorkflowItemWithFacts(legacyItem, { status: "in_progress" }, {
+      nextStatus: "in_progress",
     });
     legacyItem.status = "in_progress";
     changed = true;
@@ -581,15 +583,16 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           !designerKeysMatch(item.designerName, designerLabel);
 
         if (needsUpdate) {
-          await prisma.workflowItem.update({
-            where: { id: item.id },
-            data: buildInProgressPatch({
+          await updateWorkflowItemWithFacts(
+            item,
+            buildInProgressPatch({
               fileName: loc.fileName,
               designerLabel,
               occurredAt,
               inProgressAt: nextInProgressAt,
             }),
-          });
+            { nextStatus: "in_progress" }
+          );
           changed = true;
         }
         const logChanged = await markOpenRevertsReclaimed(item.id, designerLabel, occurredAt);
@@ -651,9 +654,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           item.id,
           loc.fileName
         );
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: buildQcRevertPatch(loc.fileName),
+        await updateWorkflowItemWithFacts(item, buildQcRevertPatch(loc.fileName), {
+          nextStatus: "need_qc",
         });
         changed = true;
         continue;
@@ -718,16 +720,17 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         changed = true;
       }
       if (item.status !== "qc_in_progress") {
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: buildQcInProgressPatch({
+        await updateWorkflowItemWithFacts(
+          item,
+          buildQcInProgressPatch({
             fileName: loc.fileName,
             qcName,
             occurredAt,
             inQcAt: item.inQcAt,
             qcInProgressAt: item.qcInProgressAt,
           }),
-        });
+          { nextStatus: "qc_in_progress" }
+        );
         changed = true;
       } else if (item.qcName?.toLowerCase() !== qcName.toLowerCase()) {
         await prisma.workflowItem.update({
@@ -784,15 +787,16 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
           qcStartAt,
           item.completedAt ?? occurredAt
         );
-        await prisma.workflowItem.update({
-          where: { id: item.id },
-          data: buildCompletedPatch({
+        await updateWorkflowItemWithFacts(
+          item,
+          buildCompletedPatch({
             fileName: loc.fileName,
             occurredAt,
             completedAt: item.completedAt,
             ...(qcDurationSeconds != null ? { qcDurationSeconds } : {}),
           }),
-        });
+          { nextStatus: "completed" }
+        );
         changed = true;
       }
       const flagChanged = await clearWorkflowItemFlag(orderId, item.id, "qc_revert");
