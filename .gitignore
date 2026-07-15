@@ -10,3 +10,5 @@ dist
 apps/watch-agent/.queue
 apps/watch-agent/agent-queue.db*
 .DS_Store
+apps/watch-agent/logs/*.log
+apps/watch-agent/logs/
