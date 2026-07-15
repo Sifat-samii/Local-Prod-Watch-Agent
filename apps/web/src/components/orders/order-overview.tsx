@@ -56,6 +56,7 @@ interface CategorySummary {
   status: string;
   avgEditMinutes: number;
   totalImageCount: number;
+  referenceCount?: number;
   registeredAt: string;
   shift: { id: string; name: string } | null;
   assignedDesigners: { id: string; designerName: string }[];
@@ -82,6 +83,7 @@ interface MainOrderSummary {
   status: string;
   registeredAt: string;
   readyToUploadAt: string | null;
+  registrationShift?: { id: string | null; name: string | null } | null;
   display: {
     primary: string;
     badges: string[];
@@ -137,6 +139,7 @@ interface CategoryDetail extends CategorySummary {
     rawFileName: string;
     status: string;
     hasFinalQc: boolean;
+    isReference?: boolean;
     designerName: string | null;
     qcName: string | null;
     targetEditMinutes: number | null;
@@ -553,7 +556,11 @@ export function OrderOverview({
                           setSelectedOrderId(null);
                         }}
                         title={main.mainFolderName}
-                        subtitle={`${main.clientName ?? "No client"} · ${main.categoryCount} categories · ${main.display.qcProgress}%`}
+                        subtitle={`${main.clientName ?? "No client"} · ${main.categoryCount} categories · ${main.display.qcProgress}%${
+                          main.registrationShift?.name
+                            ? ` · ${main.registrationShift.name}`
+                            : ""
+                        }`}
                       />
                       {isSelected && (
                         <div className="flex flex-wrap gap-1 pl-1">
@@ -588,7 +595,11 @@ export function OrderOverview({
                                 setSelectedOrderId(cat.id);
                               }}
                               title={cat.orderCategoryName ?? cat.folderName}
-                              subtitle={`${cat.imageCategory ?? "—"} · ${cat.display.qcProgress}% · ${cat.totalImageCount} files`}
+                              subtitle={`${cat.imageCategory ?? "—"} · ${cat.display.qcProgress}% · ${cat.totalImageCount} files${
+                                (cat.referenceCount ?? 0) > 0
+                                  ? ` · ${cat.referenceCount} ref`
+                                  : ""
+                              }${cat.shift?.name ? ` · ${cat.shift.name}` : ""}`}
                               indent
                             />
                           ))}
@@ -676,6 +687,7 @@ function MainOrderDetailPanel({
         <PathWithCopy path={main.mainFolderPath} className="mt-1" />
         <p className="text-xs text-muted-foreground mt-1">
           {main.clientName ?? "No client"} · Registered {formatDateTime(main.registeredAt)}
+          {main.registrationShift?.name && ` · Registered shift: ${main.registrationShift.name}`}
           {main.readyToUploadAt && ` · Ready ${formatDateTime(main.readyToUploadAt)}`}
         </p>
       </CardHeader>
@@ -748,6 +760,7 @@ function MainOrderDetailPanel({
             <tr>
               <th>Category</th>
               <th>Type</th>
+              <th>Registered shift</th>
               <th>Images</th>
               <th>Progress</th>
               <th>Issues</th>
@@ -766,7 +779,15 @@ function MainOrderDetailPanel({
                   )}
                 </td>
                 <td>{cat.imageCategory ?? "—"}</td>
-                <td className="tabular-nums">{cat.totalImageCount}</td>
+                <td>{cat.shift?.name ?? "—"}</td>
+                <td className="tabular-nums">
+                  {cat.totalImageCount}
+                  {(cat.referenceCount ?? 0) > 0 ? (
+                    <span className="ml-1 text-muted-foreground">
+                      (+{cat.referenceCount} ref)
+                    </span>
+                  ) : null}
+                </td>
                 <td className="tabular-nums">{cat.display.qcProgress}%</td>
                 <td className="tabular-nums">{cat.issues.total > 0 ? cat.issues.total : "—"}</td>
                 <td>
@@ -827,7 +848,7 @@ function CategoryDetailPanel({
         <p className="text-xs text-muted-foreground mt-1">
           {detail.clientName ?? "No client"} · {detail.imageCategory ?? "Uncategorized"} · Registered{" "}
           {formatDateTime(detail.registeredAt)}
-          {detail.shift && ` · Shift ${detail.shift.name}`}
+          {detail.shift?.name && ` · Registered shift: ${detail.shift.name}`}
         </p>
       </CardHeader>
 
@@ -864,6 +885,9 @@ function CategoryDetailPanel({
           <span>QC progress</span>
           <span>
             {detail.display.qcProgress}% · {detail.totalImageCount} images
+            {(detail.referenceCount ?? 0) > 0
+              ? ` · ${detail.referenceCount} reference`
+              : ""}
           </span>
         </div>
         <ProgressBar value={detail.display.qcProgress} />
@@ -1044,36 +1068,50 @@ function CategoryDetailPanel({
             </tr>
           </thead>
           <tbody>
-            {detail.files.map((file, index) => (
-              <tr key={file.id} className={index % 2 === 1 ? "bg-muted/20" : undefined}>
+            {detail.files.map((file, index) => {
+              const isRef = Boolean(file.isReference);
+              return (
+              <tr key={file.id} className={cn(index % 2 === 1 && "bg-muted/20", isRef && "opacity-80")}>
                 <td className="font-mono max-w-[160px] truncate" title={file.rawFileName}>
-                  {file.rawFileName}
+                  <span className="inline-flex items-center gap-1">
+                    <span className="truncate">{file.rawFileName}</span>
+                    {isRef ? <StatusBadge status="reference" /> : null}
+                  </span>
                 </td>
                 <td>
-                  <StatusBadge
-                    status={
-                      file.status === "final_qc_completed"
-                        ? "qc_completed_final_qc_completed"
-                        : file.hasFinalQc
-                        ? "qc_completed_final_qc"
-                        : file.status === "completed"
-                          ? "qc_completed"
-                          : file.status
-                    }
-                  />
+                  {isRef ? (
+                    <StatusBadge status="reference" />
+                  ) : (
+                    <StatusBadge
+                      status={
+                        file.status === "final_qc_completed"
+                          ? "qc_completed_final_qc_completed"
+                          : file.hasFinalQc
+                          ? "qc_completed_final_qc"
+                          : file.status === "completed"
+                            ? "qc_completed"
+                            : file.status
+                      }
+                    />
+                  )}
                 </td>
                 <td className="max-w-[100px] truncate">{file.designerName ?? "—"}</td>
-                <td className="max-w-[100px] truncate">{file.qcName ?? "—"}</td>
+                <td className="max-w-[100px] truncate">{isRef ? "—" : file.qcName ?? "—"}</td>
                 <td>
-                  <div className="flex flex-wrap gap-0.5">
-                    {hasEffectiveWrongFolderStatus(file) && <StatusBadge status="wrong_folder" />}
-                    {file.flags.map((f, i) => (
-                      <StatusBadge key={i} status={f.flagType} />
-                    ))}
-                  </div>
+                  {isRef ? (
+                    <span className="text-muted-foreground">—</span>
+                  ) : (
+                    <div className="flex flex-wrap gap-0.5">
+                      {hasEffectiveWrongFolderStatus(file) && <StatusBadge status="wrong_folder" />}
+                      {file.flags.map((f, i) => (
+                        <StatusBadge key={i} status={f.flagType} />
+                      ))}
+                    </div>
+                  )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

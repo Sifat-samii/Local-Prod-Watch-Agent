@@ -7,10 +7,14 @@ describe("deleteOrderById", () => {
   const orderIds: string[] = [];
   const overtimeSessionIds: string[] = [];
   const employeeIds: string[] = [];
+  const mainOrderIds: string[] = [];
 
   afterEach(async () => {
     for (const orderId of orderIds.splice(0)) {
       await deleteTestOrderById(orderId);
+    }
+    for (const mainOrderId of mainOrderIds.splice(0)) {
+      await prisma.mainOrder.deleteMany({ where: { id: mainOrderId } });
     }
     for (const sessionId of overtimeSessionIds.splice(0)) {
       await prisma.overtimeActivity.deleteMany({ where: { overtimeSessionId: sessionId } });
@@ -102,5 +106,74 @@ describe("deleteOrderById", () => {
     expect(updatedSession?.totalProductionSeconds).toBe(200);
     expect(updatedSession?.totalQcSeconds).toBe(0);
     expect(updatedSession?.totalOvertimeSeconds).toBe(200);
+  });
+
+  it("removes the parent main order when the last category is deleted", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const main = await prisma.mainOrder.create({
+      data: {
+        mainFolderName: `Delete main ${suffix}`,
+        mainFolderPath: `test://delete-main/${suffix}`,
+      },
+    });
+    mainOrderIds.push(main.id);
+
+    const onlyCategory = await prisma.order.create({
+      data: {
+        folderName: `Only category ${suffix}`,
+        folderPath: `test://delete-main-category/${suffix}`,
+        avgEditMinutes: 10,
+        mainOrderId: main.id,
+      },
+    });
+    orderIds.push(onlyCategory.id);
+
+    const result = await deleteOrderById(onlyCategory.id);
+
+    expect(result?.folderName).toBe(onlyCategory.folderName);
+    expect(result?.mainOrderId).toBe(main.id);
+    expect(await prisma.order.findUnique({ where: { id: onlyCategory.id } })).toBeNull();
+    expect(await prisma.mainOrder.findUnique({ where: { id: main.id } })).toBeNull();
+  });
+
+  it("keeps the parent main order and recalculates status when siblings remain", async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const main = await prisma.mainOrder.create({
+      data: {
+        mainFolderName: `Sibling main ${suffix}`,
+        mainFolderPath: `test://sibling-main/${suffix}`,
+        status: "in_progress",
+      },
+    });
+    mainOrderIds.push(main.id);
+
+    const [toDelete, toKeep] = await Promise.all([
+      prisma.order.create({
+        data: {
+          folderName: `Sibling delete ${suffix}`,
+          folderPath: `test://sibling-delete/${suffix}`,
+          avgEditMinutes: 10,
+          mainOrderId: main.id,
+          status: "in_progress",
+        },
+      }),
+      prisma.order.create({
+        data: {
+          folderName: `Sibling keep ${suffix}`,
+          folderPath: `test://sibling-keep/${suffix}`,
+          avgEditMinutes: 10,
+          mainOrderId: main.id,
+          status: "not_started",
+        },
+      }),
+    ]);
+    orderIds.push(toDelete.id, toKeep.id);
+
+    const result = await deleteOrderById(toDelete.id);
+
+    expect(result?.mainOrderId).toBe(main.id);
+    expect(await prisma.order.findUnique({ where: { id: toDelete.id } })).toBeNull();
+    expect(await prisma.order.findUnique({ where: { id: toKeep.id } })).not.toBeNull();
+    expect(await prisma.mainOrder.findUnique({ where: { id: main.id } })).not.toBeNull();
   });
 });

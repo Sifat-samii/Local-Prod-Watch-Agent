@@ -7,6 +7,7 @@ import {
   LOGIN_ADMIN_EMPLOYEES,
   getLoginRoleForDesignation,
   parseEmployeeCsv,
+  toEmployeeUpsertData,
 } from "../src/lib/employee-directory";
 import {
   parseTargetTimesCsv,
@@ -101,13 +102,16 @@ async function main() {
   for (const employee of employees) {
     await prisma.employee.upsert({
       where: { employeeId: employee.employeeId },
-      create: employee,
-      update: {
-        name: employee.name,
-        designation: employee.designation,
-      },
+      create: { employeeId: employee.employeeId, ...toEmployeeUpsertData(employee) },
+      update: toEmployeeUpsertData(employee),
     });
   }
+
+  const activeIds = employees.map((employee) => employee.employeeId);
+  await prisma.employee.updateMany({
+    where: { employeeId: { notIn: activeIds } },
+    data: { isActive: false },
+  });
 
   const targetTimesCsv = await fs.readFile(targetTimesCsvPath(), "utf8");
   const targetTimeRows = parseTargetTimesCsv(targetTimesCsv);

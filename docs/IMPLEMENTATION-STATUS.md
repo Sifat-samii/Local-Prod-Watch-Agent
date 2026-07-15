@@ -1,6 +1,6 @@
 # Implementation Status
 
-Last updated: 2026-07-13.
+Last updated: 2026-07-14.
 
 ## Stack
 
@@ -30,7 +30,8 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 |---------|--------|-------|
 | Register main order + categories | Done | Orders page loads a main folder tree; each category folder becomes a tracked order linked to `MainOrder` |
 | Nested Registered Orders UI | Done | Main Order panels with nested category cards, aggregated progress, main-level Ready to Upload |
-| Live Workflow | Done | Separate `/shift-incharge/production` page with QC Completed / QC Completed + Final QC labels |
+| Live Workflow | Done | Separate `/shift-incharge/production` page with QC Completed / QC Completed + Final QC labels; Mark reference for non-production inventory files |
+| Reference files | Done | `WorkflowItem.isReference`; excluded from progress/`totalImageCount`, time tracking, and state transitions; Live Workflow Mark reference UI |
 | Registered order management | Done | Separate `/shift-incharge/orders` page |
 | Auto-create system folders | Done | `_Need_QC`, `_Need_Correction`, `_QC_Done`, `_CH_<Name>_<ID>_QC` QC folders inside `_Need_QC` |
 | Auto-create Final Done folders | Done | `_Final Done/<main order>/Tiff/<category>` per registered category; source parent folders are not mirrored |
@@ -80,6 +81,7 @@ The active workflow is folder-event based. Local file-open detection, clipboard 
 | Admin Command Center | Done | Overview-only enterprise dashboard with executive KPIs, workflow distribution, canonical performance statistics, attention, workforce, and delivery summaries from one Phase 1A request |
 | Command Center drill-downs | Done | Validated Workflow status URLs plus existing Orders, Issues, QC2, Staff, Roster, Overtime, and Performance destinations; no dead/future routes |
 | Command Center portfolio filters | Deferred | Phase 1A supports work date + shift only; client/priority/order/category need a canonical repository/contract extension rather than UI-only controls |
+| Admin Intelligence Copilot (docs + live tools + analyze) | Partial | Phases 1–3: docs RAG, read-only analytics tools, code-only anomalies + contract caveats + deep links; `ASSISTANT_ENABLED` default off; see `docs/ADMIN-ASSISTANT.md` |
 | Overtime tracking | Done | File-attributed OT after scheduled end; sessions `active` → `ended` → `approved`; hooks on need_qc/completed |
 | Overtime payroll export | Missing | Phase 3 — approved sessions CSV only |
 | Weekly shift roster | Partial | Week 28_2026 imports into `WeeklyShiftAssignment`; static helper remains as fallback |

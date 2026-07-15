@@ -157,7 +157,7 @@ async function loadArrangeContext(orderId: string): Promise<ArrangeContext | nul
   }
 
   const items = (await prisma.workflowItem.findMany({
-    where: { orderId },
+    where: { orderId, isReference: false },
     select: ARRANGE_ITEM_SELECT,
     orderBy: { inventoryRelativePath: "asc" },
   })) as WorkflowItemArrangeInput[];

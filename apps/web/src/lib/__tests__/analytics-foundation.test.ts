@@ -55,6 +55,7 @@ describe("analytics statistics", () => {
       achievedFiles: 0,
       achievementRatePercent: null,
       earnedStandardMinutes: 0,
+      elapsedMinutes: 0,
       elapsedEfficiencyPercent: null,
     });
 
@@ -68,6 +69,7 @@ describe("analytics statistics", () => {
       achievedFiles: 1,
       achievementRatePercent: 50,
       earnedStandardMinutes: 20,
+      elapsedMinutes: 20,
       elapsedEfficiencyPercent: 100,
     });
   });

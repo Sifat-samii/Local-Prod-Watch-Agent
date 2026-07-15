@@ -90,6 +90,7 @@ interface WorkflowItem {
   designerName: string | null;
   qcName: string | null;
   isReverted: boolean;
+  isReference?: boolean;
   hasWrongFolderStatus: boolean;
   wrongFolderDetails: string | null;
   wrongFolderAt: string | null;
@@ -444,7 +445,15 @@ function useRelativeTime(ts: number | null): string {
 // Main page component
 // ---------------------------------------------------------------------------
 
-export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
+const DEFAULT_NEW_ORDER_HREF = "/shift-incharge/orders?tab=create";
+
+export function LiveWorkflowPage({
+  readOnly = false,
+  newOrderHref = DEFAULT_NEW_ORDER_HREF,
+}: {
+  readOnly?: boolean;
+  newOrderHref?: string | null;
+}) {
   const searchParams = useSearchParams();
   const [mainOrders, setMainOrders] = useState<MainOrder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -745,8 +754,11 @@ export function LiveWorkflowPage({ readOnly = false }: { readOnly?: boolean }) {
               </span>
             )}
           </div>
-          {!readOnly && (
-            <NewOrderButton emphasize={!loading && mainOrders.length === 0} />
+          {!readOnly && newOrderHref != null && (
+            <NewOrderButton
+              href={newOrderHref}
+              emphasize={!loading && mainOrders.length === 0}
+            />
           )}
         </CardHeader>
 
@@ -809,10 +821,10 @@ function LiveStatusBadge({ refreshing }: { refreshing: boolean }) {
   );
 }
 
-function NewOrderButton({ emphasize = false }: { emphasize?: boolean }) {
+function NewOrderButton({ href, emphasize = false }: { href: string; emphasize?: boolean }) {
   return (
     <Link
-      href="/shift-incharge/orders?tab=create"
+      href={href}
       className={cn("lw-new-order-btn", emphasize && "lw-new-order-btn-emphasis")}
     >
       <span>New Order</span>
@@ -1283,12 +1295,21 @@ function LiveOrderWorkflow({
   const [selectedItem, setSelectedItem] = useState<WorkflowItem | null>(null);
   const [previewItem, setPreviewItem] = useState<WorkflowItem | null>(null);
   const [showFullTimeline, setShowFullTimeline] = useState(false);
+  const [markingReference, setMarkingReference] = useState(false);
+  const [pendingReferenceIds, setPendingReferenceIds] = useState<Set<string>>(() => new Set());
+  const [referenceSaving, setReferenceSaving] = useState(false);
+  const [referenceError, setReferenceError] = useState("");
 
   const displayItems = filtersActive ? items : order.workflowItems;
+  const referenceCount = order.workflowItems.filter((item) => item.isReference).length;
   const progress = computeCategoryQcProgress(order.workflowItems, order.totalImageCount);
   const qcCompletedCount = order.workflowItems.filter(isQcCompletedItem).length;
 
   const statusCounts = displayItems.reduce<Record<string, number>>((acc, w) => {
+    if (w.isReference) {
+      acc.reference = (acc.reference ?? 0) + 1;
+      return acc;
+    }
     const key =
       w.status === "final_qc_completed"
         ? "final_qc_completed"
@@ -1325,6 +1346,65 @@ function LiveOrderWorkflow({
   const togglePreviewDrawer = useCallback((item: WorkflowItem) => {
     setPreviewItem((current) => (current?.id === item.id ? null : item));
   }, []);
+
+  const enterMarkReferenceMode = useCallback(() => {
+    setMarkingReference(true);
+    setReferenceError("");
+    setPendingReferenceIds(
+      new Set(order.workflowItems.filter((item) => item.isReference).map((item) => item.id))
+    );
+    setSelectedItem(null);
+    setShowFullTimeline(false);
+  }, [order.workflowItems]);
+
+  const cancelMarkReferenceMode = useCallback(() => {
+    setMarkingReference(false);
+    setPendingReferenceIds(new Set());
+    setReferenceError("");
+  }, []);
+
+  const togglePendingReference = useCallback((itemId: string) => {
+    setPendingReferenceIds((current) => {
+      const next = new Set(current);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }, []);
+
+  const applyReferenceMarks = useCallback(async () => {
+    const updates = order.workflowItems
+      .map((item) => ({
+        id: item.id,
+        isReference: pendingReferenceIds.has(item.id),
+      }))
+      .filter((update) => Boolean(order.workflowItems.find((item) => item.id === update.id)?.isReference) !== update.isReference);
+
+    if (updates.length === 0) {
+      cancelMarkReferenceMode();
+      return;
+    }
+
+    setReferenceSaving(true);
+    setReferenceError("");
+    try {
+      const result = await clientFetchJson<{ ok?: boolean; error?: string }>(
+        `/api/orders/${encodeURIComponent(order.id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "set_reference", updates }),
+        }
+      );
+      if (!result.ok) {
+        setReferenceError(result.error || "Failed to update reference files");
+        return;
+      }
+      cancelMarkReferenceMode();
+    } finally {
+      setReferenceSaving(false);
+    }
+  }, [cancelMarkReferenceMode, order.id, order.workflowItems, pendingReferenceIds]);
 
   // Navigate prev/next inside display items
   const navigateDrawer = useCallback(
@@ -1445,6 +1525,42 @@ function LiveOrderWorkflow({
 
           {/* Log buttons */}
           <div className="flex items-center gap-1 ml-auto">
+            {markingReference ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={referenceSaving}
+                  onClick={cancelMarkReferenceMode}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={referenceSaving}
+                  onClick={() => void applyReferenceMarks()}
+                >
+                  {referenceSaving ? "Saving…" : "Apply reference"}
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={enterMarkReferenceMode}
+                title="Mark inventory files that should not go through production"
+              >
+                Mark reference
+                {referenceCount > 0 ? (
+                  <span className="ml-1 tabular-nums text-[var(--lw-text-muted)]">
+                    ({referenceCount})
+                  </span>
+                ) : null}
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -1469,6 +1585,16 @@ function LiveOrderWorkflow({
             </span>
           )}
         </div>
+        {markingReference && (
+          <p className="mt-2 text-xs text-[var(--lw-text-muted)]">
+            Tick reference files, then Apply. Untick to remove the reference flag.
+          </p>
+        )}
+        {referenceError && (
+          <p className="mt-2 text-xs text-red-600" role="alert">
+            {referenceError}
+          </p>
+        )}
       </div>
 
       {/* Preview drawer + table + detail drawer */}
@@ -1504,7 +1630,11 @@ function LiveOrderWorkflow({
                 <tr>
                   <th className="lw-file-cell">
                     <div className="flex items-center gap-1">
-                      <span className="lw-preview-eye-spacer" aria-hidden="true" />
+                      {markingReference ? (
+                        <span className="w-4" aria-hidden="true" />
+                      ) : (
+                        <span className="lw-preview-eye-spacer" aria-hidden="true" />
+                      )}
                       <span>File</span>
                     </div>
                   </th>
@@ -1535,16 +1665,23 @@ function LiveOrderWorkflow({
                   const ageMs = itemAgeMs(item);
                   const displayFileName = getWorkflowItemDisplayFileName(item);
                   const displayPath = getWorkflowItemDisplayPath(item);
+                  const isRef = Boolean(item.isReference);
 
                   return (
                     <tr
                       key={item.id}
                       className={cn(
-                        "group lw-row-clickable",
+                        "group",
+                        !markingReference && "lw-row-clickable",
                         isSelected && "lw-row-selected",
-                        isPreviewOpen && "lw-row-preview-active"
+                        isPreviewOpen && "lw-row-preview-active",
+                        isRef && "opacity-80"
                       )}
                       onClick={() => {
+                        if (markingReference) {
+                          togglePendingReference(item.id);
+                          return;
+                        }
                         if (isSelected) {
                           closeDrawer();
                         } else {
@@ -1552,11 +1689,19 @@ function LiveOrderWorkflow({
                           setShowFullTimeline(false);
                         }
                       }}
-                      title="Click to inspect file details"
+                      title={
+                        markingReference
+                          ? "Click to toggle reference"
+                          : "Click to inspect file details"
+                      }
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
+                          if (markingReference) {
+                            togglePendingReference(item.id);
+                            return;
+                          }
                           setSelectedItem(isSelected ? null : item);
                         }
                         if (e.key === "ArrowDown")
@@ -1572,27 +1717,40 @@ function LiveOrderWorkflow({
                         title={displayPath}
                       >
                         <div className="flex flex-wrap items-center gap-1">
-                          <button
-                            type="button"
-                            className={cn(
-                              "lw-preview-eye-btn",
-                              isPreviewOpen && "lw-preview-eye-btn-active"
-                            )}
-                            title={
-                              isPreviewOpen ? "Close image preview" : "Preview image"
-                            }
-                            aria-label={
-                              isPreviewOpen ? "Close image preview" : "Preview image"
-                            }
-                            aria-pressed={isPreviewOpen}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              togglePreviewDrawer(item);
-                            }}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </button>
+                          {markingReference ? (
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 accent-[var(--lw-accent,#2563eb)]"
+                              checked={pendingReferenceIds.has(item.id)}
+                              disabled={referenceSaving}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => togglePendingReference(item.id)}
+                              aria-label={`Mark ${displayFileName} as reference`}
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              className={cn(
+                                "lw-preview-eye-btn",
+                                isPreviewOpen && "lw-preview-eye-btn-active"
+                              )}
+                              title={
+                                isPreviewOpen ? "Close image preview" : "Preview image"
+                              }
+                              aria-label={
+                                isPreviewOpen ? "Close image preview" : "Preview image"
+                              }
+                              aria-pressed={isPreviewOpen}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePreviewDrawer(item);
+                              }}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           <span className="max-w-[180px] truncate">{displayFileName}</span>
+                          {isRef && <StatusBadge status="reference" />}
                           {itemHasFlag(item, "duplicate_file_name") && (
                             <span
                               title={itemFlag(item, "duplicate_file_name")?.details}
@@ -1622,36 +1780,44 @@ function LiveOrderWorkflow({
 
                       {/* Status cell */}
                       <td>
-                        <div className="flex flex-wrap gap-1">
-                          <WorkflowStatusBadge
-                            status={item.status}
-                            hasFinalQc={item.hasFinalQc}
-                          />
-                          {isRevertedNotStarted(item) && (
-                            <StatusBadge status="reverted" />
-                          )}
-                        </div>
+                        {isRef ? (
+                          <StatusBadge status="reference" />
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            <WorkflowStatusBadge
+                              status={item.status}
+                              hasFinalQc={item.hasFinalQc}
+                            />
+                            {isRevertedNotStarted(item) && (
+                              <StatusBadge status="reverted" />
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       {/* Designer */}
                       <td className="!text-[13px]">{designerLabel}</td>
 
                       {/* QC */}
-                      <td className="!text-[13px]">{item.qcName ?? "—"}</td>
+                      <td className="!text-[13px]">{isRef ? "—" : item.qcName ?? "—"}</td>
 
                       {/* Target (optional) */}
                       {visibleCols.has("target") && (
                         <td className="tabular-nums text-[12px] text-[var(--lw-text-muted)]">
-                          {item.targetEditMinutes != null
-                            ? `${item.targetEditMinutes}m`
-                            : "—"}
+                          {isRef
+                            ? "—"
+                            : item.targetEditMinutes != null
+                              ? `${item.targetEditMinutes}m`
+                              : "—"}
                         </td>
                       )}
 
                       {/* Age (optional) */}
                       {visibleCols.has("age") && (
                         <td>
-                          {ageMs != null ? (
+                          {isRef ? (
+                            <span className="text-[12px] text-[var(--lw-text-muted)]">—</span>
+                          ) : ageMs != null ? (
                             <AgeCell ms={ageMs} />
                           ) : (
                             <span className="text-[12px] text-[var(--lw-text-muted)]">—</span>

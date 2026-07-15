@@ -2,9 +2,30 @@
 export type WorkflowItemProgressInput = {
   status: string;
   hasFinalQc?: boolean;
+  /** Reference files are not production inventory. */
+  isReference?: boolean;
 };
 
+export function isProductionWorkflowItem(item: WorkflowItemProgressInput): boolean {
+  return item.isReference !== true;
+}
+
+export function productionWorkflowItems<T extends WorkflowItemProgressInput>(items: T[]): T[] {
+  return items.filter(isProductionWorkflowItem);
+}
+
+/** Production denominator: prefer Order.totalImageCount when set (excludes references). */
+export function productionImageCount(
+  items: WorkflowItemProgressInput[],
+  totalImageCount: number
+): number {
+  const production = productionWorkflowItems(items);
+  if (totalImageCount > 0) return totalImageCount;
+  return production.length;
+}
+
 export function isQcCompletedItem(item: WorkflowItemProgressInput): boolean {
+  if (!isProductionWorkflowItem(item)) return false;
   return (
     item.status === "completed" ||
     item.status === "final_qc" ||
@@ -14,10 +35,12 @@ export function isQcCompletedItem(item: WorkflowItemProgressInput): boolean {
 }
 
 export function isFinalQcItem(item: WorkflowItemProgressInput): boolean {
+  if (!isProductionWorkflowItem(item)) return false;
   return item.hasFinalQc === true || item.status === "final_qc" || item.status === "final_qc_completed";
 }
 
 export function isFinalQcCompletedItem(item: WorkflowItemProgressInput): boolean {
+  if (!isProductionWorkflowItem(item)) return false;
   return item.status === "final_qc_completed";
 }
 
@@ -25,32 +48,32 @@ export function computeCategoryQcProgress(
   items: WorkflowItemProgressInput[],
   totalImageCount: number
 ): number {
-  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  const total = productionImageCount(items, totalImageCount);
   if (total === 0) return 0;
   const qcCompleted = items.filter(isQcCompletedItem).length;
   return Math.round((qcCompleted / total) * 100);
 }
 
 export function isCategoryQcComplete(items: WorkflowItemProgressInput[], totalImageCount: number): boolean {
-  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  const total = productionImageCount(items, totalImageCount);
   if (total === 0) return false;
   return items.filter(isQcCompletedItem).length >= total;
 }
 
 export function isCategoryFinalQcComplete(items: WorkflowItemProgressInput[], totalImageCount: number): boolean {
-  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  const total = productionImageCount(items, totalImageCount);
   if (total === 0) return false;
   return items.filter(isFinalQcItem).length >= total;
 }
 
 export function isCategoryFinalQcCompleted(items: WorkflowItemProgressInput[], totalImageCount: number): boolean {
-  const total = totalImageCount > 0 ? totalImageCount : items.length;
+  const total = productionImageCount(items, totalImageCount);
   if (total === 0) return false;
   return items.filter(isFinalQcCompletedItem).length >= total;
 }
 
 export function categoryHasAnyFinalQc(items: WorkflowItemProgressInput[]): boolean {
-  return items.some(isFinalQcItem);
+  return productionWorkflowItems(items).some(isFinalQcItem);
 }
 
 export type CategoryDisplayStatus = {

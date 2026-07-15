@@ -37,6 +37,38 @@ type StatusRecalculationOptions = {
   deferStatusRecalculation?: boolean;
   fromPath?: string;
 };
+
+/** Reference files stay visible with designer location only — no production status transitions. */
+async function syncReferenceDesignerLocation(
+  item: { id: string; designerName: string | null },
+  designerLabel: string,
+  fileName: string,
+  relativePath: string,
+  occurredAt: Date
+) {
+  if (!item.designerName || !designerKeysMatch(item.designerName, designerLabel)) {
+    await prisma.workflowItem.update({
+      where: { id: item.id },
+      data: { designerName: designerLabel },
+    });
+  }
+  const existingInstance = await prisma.fileInstance.findFirst({
+    where: { workflowItemId: item.id, folderType: "designer", relativePath },
+  });
+  if (!existingInstance) {
+    await prisma.fileInstance.create({
+      data: {
+        workflowItemId: item.id,
+        fileName,
+        relativePath,
+        folderType: "designer",
+        statusAtDetect: "reference",
+        designerName: designerLabel,
+        detectedAt: occurredAt,
+      },
+    });
+  }
+}
 import { recordFileRevert } from "./revert-log";
 import {
   clearWorkflowItemFlag,
@@ -735,6 +767,10 @@ export async function processFileAtOrderRoot(
 
   const existing = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
 
+  if (existing?.isReference) {
+    return;
+  }
+
   if (existing) {
     if (shouldRevertAtOrderRoot(existing, fileName)) {
       await recordFileRevert({
@@ -810,7 +846,7 @@ export async function processFileDeleted(
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   const rootSub = getRootSubfolder(orderPath, filePath);
   const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
-  if (!item) return;
+  if (!item || item.isReference) return;
 
   if (isOrderRootFile(orderPath, filePath) || isInventorySourcePath(orderPath, filePath)) {
     await logEvent(orderId, shiftId, "file_deleted", filePath, fileName, item.id);
@@ -892,6 +928,7 @@ export async function processFileMoved(
       filePath: toPath,
       fromPath,
     });
+    if (existing?.isReference) return;
     const fromRole = fromSub ? await resolveEmployeeFolderRole(orderId, fromSub, fileName) : null;
     if ((fromNestedQcFolder || (fromSub && fromRole === "qc")) && existing?.status === "qc_in_progress") {
       const shiftId = await requireShiftIdForTimestamp(occurredAt);
@@ -1018,6 +1055,11 @@ export async function processFileInDesignerFolder(
     parsed.folderName,
     assigned.map((a) => a.designerName)
   );
+
+  if (item.isReference) {
+    await syncReferenceDesignerLocation(item, designerLabel, fileName, rel, occurredAt);
+    return;
+  }
 
   if (item.status === "need_correction") {
     const canPickup = await canPickupNeedCorrectionItem(orderPath, item.baseName, {
@@ -1154,7 +1196,7 @@ export async function processFileRemovedFromDesigner(
   if (!parsed) return;
 
   const item = await findWorkflowItemForFile(orderId, fileName, { orderPath, filePath });
-  if (!item) return;
+  if (!item || item.isReference) return;
 
   const shiftId = await requireShiftIdForTimestamp(occurredAt);
   await logEvent(orderId, shiftId, "file_removed_from_designer", filePath, fileName, item.id);
@@ -1176,6 +1218,8 @@ export async function processNeedQcPaste(
     filePath,
     fromPath: options?.fromPath,
   });
+
+  if (existing?.isReference) return;
 
   if (existing?.status === "qc_in_progress") {
     await recordFileRevert({
@@ -1347,6 +1391,7 @@ export async function processQcFolderPaste(
       (candidates.filter((candidate) => candidate.baseName.toLowerCase() === baseName.toLowerCase()).length === 1
         ? candidates.find((candidate) => candidate.baseName.toLowerCase() === baseName.toLowerCase())
         : null);
+    if (any?.isReference) return;
     if (any && any.status === "error_file_name") return;
     if (any && any.status === "qc_in_progress") {
       if (any.hasWrongFolderStatus) {
@@ -1394,6 +1439,8 @@ export async function processQcFolderPaste(
       return;
     }
   }
+
+  if (item.isReference) return;
 
   await updateWorkflowItemWithFacts(
     item,
@@ -1461,6 +1508,8 @@ export async function processNeedCorrectionPaste(
     filePath,
     fromPath: options?.fromPath,
   });
+
+  if (existing?.isReference) return;
 
   if (existing?.status === "need_correction") {
     if (existing.hasWrongFolderStatus) {
@@ -1531,6 +1580,7 @@ export async function processReadyToDeliverPaste(
       filePath,
       fromPath: options?.fromPath,
     });
+    if (existing?.isReference) return;
     if (existing) {
       if (!isWrongFolderTrackingActive()) {
         if (existing.hasWrongFolderStatus) {
@@ -1559,6 +1609,7 @@ export async function processReadyToDeliverPaste(
   }
 
   const { item: matchItem, qcName, qcInProgressAt, recoveredFromRevert } = match;
+  if (matchItem.isReference) return;
   const qcStartAt = qcInProgressAt ?? matchItem.qcInProgressAt ?? matchItem.inQcAt;
   const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt);
 

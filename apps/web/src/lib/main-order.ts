@@ -1,4 +1,5 @@
 import path from "path";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import {
   categoryHasAnyFinalQc,
@@ -9,6 +10,8 @@ import {
   type CategoryDisplayStatus,
   type WorkflowItemProgressInput,
 } from "./order-progress";
+
+type DbClient = Prisma.TransactionClient | typeof prisma;
 
 export async function findOrCreateMainOrder(input: {
   mainFolderPath: string;
@@ -44,13 +47,16 @@ export async function findOrCreateMainOrder(input: {
   });
 }
 
-export async function recalculateMainOrderStatus(mainOrderId: string) {
-  const mainOrder = await prisma.mainOrder.findUnique({
+export async function recalculateMainOrderStatus(
+  mainOrderId: string,
+  client: DbClient = prisma
+) {
+  const mainOrder = await client.mainOrder.findUnique({
     where: { id: mainOrderId },
     include: {
       categoryOrders: {
         include: {
-          workflowItems: { select: { status: true, hasFinalQc: true } },
+          workflowItems: { select: { status: true, hasFinalQc: true, isReference: true } },
         },
       },
     },
@@ -80,7 +86,7 @@ export async function recalculateMainOrderStatus(mainOrderId: string) {
     status = "not_started";
   }
 
-  await prisma.mainOrder.update({
+  await client.mainOrder.update({
     where: { id: mainOrderId },
     data: { status },
   });

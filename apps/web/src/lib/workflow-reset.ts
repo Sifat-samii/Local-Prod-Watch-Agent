@@ -67,7 +67,7 @@ export async function recalculateOrderStatus(orderId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
-      workflowItems: { select: { status: true, hasFinalQc: true } },
+          workflowItems: { select: { status: true, hasFinalQc: true, isReference: true } },
     },
   });
   if (!order) return;

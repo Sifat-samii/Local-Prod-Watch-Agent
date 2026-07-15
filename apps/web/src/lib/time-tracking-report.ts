@@ -151,6 +151,7 @@ const workflowItemSelect = {
   durationInferred: true,
   status: true,
   hasFinalQc: true,
+  isReference: true,
   fileEvents: {
     where: { eventType: { in: ["in_progress", "need_qc", "qc_in_progress", "completed"] } },
     select: { id: true, eventType: true, shiftId: true, occurredAt: true, filePath: true },
@@ -243,6 +244,7 @@ function mapWorkflowItem(
               a.occurredAt.getTime() - b.occurredAt.getTime() || a.id.localeCompare(b.id)
           );
   let productionAttemptNumber = 0;
+  let correctionCycleCounter = 0;
   for (let index = 0; index < productionMilestones.length; index++) {
     const start = productionMilestones[index]!;
     if (start.nextStatus !== "in_progress") continue;
@@ -252,11 +254,15 @@ function mapWorkflowItem(
         transition.nextStatus === "need_qc" || transition.nextStatus === "in_progress"
     );
     const startEvent = eventAt("in_progress", start.occurredAt);
+    // Only real Need Correction pickups are correction cycles.
+    // Need QC undo/resubmit creates another in_progress but must not get a Correction tag.
+    const isCorrectionPickup = start.previousStatus === "need_correction";
+    if (isCorrectionPickup) correctionCycleCounter++;
     productionAttempts.push({
       workflowItemId: item.id,
       stage: "production",
       attemptNumber: productionAttemptNumber,
-      correctionCycle: productionAttemptNumber - 1,
+      correctionCycle: isCorrectionPickup ? correctionCycleCounter : 0,
       employeeName:
         (startEvent?.filePath
           ? getDesignerFolderFromPath(orderFolderPath, startEvent.filePath)
@@ -271,7 +277,14 @@ function mapWorkflowItem(
 
   for (const correction of item.correctionLogs) {
     const attemptNumber = correction.correctionNumber + 1;
-    if (productionAttempts.some((attempt) => attempt.attemptNumber === attemptNumber)) continue;
+    if (productionAttempts.some((attempt) => attempt.attemptNumber === attemptNumber)) {
+      // Ensure transition-built attempts that match a correction log are tagged.
+      const existing = productionAttempts.find((attempt) => attempt.attemptNumber === attemptNumber);
+      if (existing && (existing.correctionCycle ?? 0) === 0) {
+        existing.correctionCycle = correction.correctionNumber;
+      }
+      continue;
+    }
     const completedAt =
       correction.reclaimedAt && correction.correctionDurationSeconds != null
         ? new Date(correction.reclaimedAt.getTime() + correction.correctionDurationSeconds * 1000)
@@ -288,6 +301,18 @@ function mapWorkflowItem(
       completionStatus: completedAt ? "need_qc" : null,
       reliable: false,
     });
+  }
+
+  // Mark production attempts whose start matches a correction reclaim as correction cycles
+  // (covers file-event legacy history without previousStatus).
+  for (const attempt of productionAttempts) {
+    if ((attempt.correctionCycle ?? 0) > 0 || !attempt.startedAt) continue;
+    const matched = item.correctionLogs.find(
+      (log) =>
+        log.reclaimedAt != null &&
+        Math.abs(log.reclaimedAt.getTime() - attempt.startedAt!.getTime()) <= 60_000
+    );
+    if (matched) attempt.correctionCycle = matched.correctionNumber;
   }
 
   const qualityAttempts: NonNullable<TimeTrackingItemInput["stageAttempts"]> =
@@ -374,7 +399,11 @@ function resolveOrderTarget(order: {
 const timeReportOrderInclude = {
   assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
   assignedQcs: { select: { id: true } },
-  workflowItems: { select: workflowItemSelect, orderBy: { baseName: "asc" } },
+  workflowItems: {
+    where: { isReference: false },
+    select: workflowItemSelect,
+    orderBy: { baseName: "asc" },
+  },
 } satisfies Prisma.OrderInclude;
 
 type TimeReportOrder = Prisma.OrderGetPayload<{ include: typeof timeReportOrderInclude }>;
@@ -411,6 +440,7 @@ export async function getCategoryTimeReport(
   const workflowItems = await prisma.workflowItem.findMany({
     where: {
       orderId,
+      isReference: false,
       ...(windowWhere ? { AND: [windowWhere] } : {}),
     },
     select: workflowItemSelect,
@@ -505,7 +535,10 @@ export async function getMainOrderTimeReports(
       workflowItems: {
         select: workflowItemSelect,
         orderBy: { baseName: "asc" },
-        ...(windowWhere ? { where: windowWhere } : {}),
+        where: {
+          isReference: false,
+          ...(windowWhere ?? {}),
+        },
       },
     },
     orderBy: [{ mainOrderId: "asc" }, { orderCategoryName: "asc" }],

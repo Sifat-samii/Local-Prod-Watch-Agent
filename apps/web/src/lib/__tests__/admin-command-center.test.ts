@@ -85,5 +85,25 @@ describe("Command Center presentation DTO", () => {
     expect(overview?.commandCenter.performance.sampleSize).toBeGreaterThanOrEqual(0);
     expect(overview?.commandCenter.workforce.withoutTrackedActivity).toBeGreaterThanOrEqual(0);
     expect(overview?.commandCenter.delivery.readyToUpload).toBeNull();
+    expect(overview?.commandCenter.clients.byVolume.length).toBeLessThanOrEqual(20);
+    expect(overview?.commandCenter.clients.byPerformance.length).toBeLessThanOrEqual(20);
+    expect(overview?.commandCenter.clients.top).toEqual(overview?.commandCenter.clients.byVolume);
+    expect(overview?.commandCenter.clients.totalFilesInWindow).toBeGreaterThanOrEqual(0);
+    expect(overview?.commandCenter.targetVsOutput.missedFiles).toBe(
+      Math.max(
+        0,
+        (overview?.commandCenter.targetVsOutput.eligibleFiles ?? 0) -
+          (overview?.commandCenter.targetVsOutput.achievedFiles ?? 0)
+      )
+    );
+    expect(overview?.commandCenter.manpower.rosterOnDuty).toBeGreaterThanOrEqual(0);
+    expect(overview?.commandCenter.manpower.pace).toEqual(
+      expect.objectContaining({
+        idle: expect.any(Number),
+        active: expect.any(Number),
+        slow: expect.any(Number),
+        pro_active: expect.any(Number),
+      })
+    );
   });
 });

@@ -23,6 +23,7 @@ import { AdminFilterBar } from "@/components/admin/admin-filter-bar";
 import { AdminKpiCard } from "@/components/admin/admin-kpi-card";
 import { AdminMetricCard } from "@/components/admin/admin-metric-card";
 import { AdminMetricDefinition } from "@/components/admin/shell/admin-metric-definition";
+import { AdminShiftEmployeePanel } from "@/components/admin/admin-shift-employee-panel";
 import { AdminWorkflowOverview } from "@/components/admin/admin-workflow-overview";
 import { formatMinutes } from "@/lib/utils";
 import type { AdminOverview } from "@/lib/admin-analytics";
@@ -64,6 +65,62 @@ const ThroughputLineChart = dynamic(
   () =>
     import("@/components/charts/throughput-line-chart").then(
       (module) => module.ThroughputLineChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const ClientVolumeBarChart = dynamic(
+  () =>
+    import("@/components/charts/employee-leaderboard-chart").then(
+      (module) => module.ClientVolumeBarChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const ClientPerformanceBarChart = dynamic(
+  () =>
+    import("@/components/charts/employee-leaderboard-chart").then(
+      (module) => module.ClientPerformanceBarChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const EfficiencyGaugeChart = dynamic(
+  () =>
+    import("@/components/charts/efficiency-gauge-chart").then(
+      (module) => module.EfficiencyGaugeChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const TargetVsActualBarChart = dynamic(
+  () =>
+    import("@/components/charts/target-vs-actual-bar-chart").then(
+      (module) => module.TargetVsActualBarChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const TargetMetMissedBarChart = dynamic(
+  () =>
+    import("@/components/charts/target-vs-actual-bar-chart").then(
+      (module) => module.TargetMetMissedBarChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const SummaryDonutChart = dynamic(
+  () =>
+    import("@/components/charts/summary-donut-chart").then(
+      (module) => module.SummaryDonutChart
+    ),
+  { ssr: false, loading: ChartLoading }
+);
+
+const PaceMixBarChart = dynamic(
+  () =>
+    import("@/components/charts/pace-mix-bar-chart").then(
+      (module) => module.PaceMixBarChart
     ),
   { ssr: false, loading: ChartLoading }
 );
@@ -282,6 +339,221 @@ export default function AdminOverviewContent({ variant = "executive" }: { varian
         </div>
       </AdminCommandSection>
 
+      {variant === "executive" ? (
+        <>
+          <AdminCommandSection
+            title="Top 20 clients"
+            description={`${command.clients.totalFilesInWindow} files across ${command.clients.totalClientsInWindow} clients — ranked by volume and by edit-time achievement.`}
+            action={{ href: "/admin/clients", label: "Open clients" }}
+          >
+            <div className="space-y-4">
+              <div className="grid gap-4 xl:grid-cols-2">
+                <AdminChartCard
+                  title="Top 20 by volume"
+                  subtitle="Highest file counts in the selected shift window"
+                  height={420}
+                >
+                  <ClientVolumeBarChart data={command.clients.byVolume} height={400} />
+                </AdminChartCard>
+                <AdminChartCard
+                  title="Top 20 by performance"
+                  subtitle="Highest % of submissions meeting edit-time target (min 3 eligible files)"
+                  height={420}
+                >
+                  <ClientPerformanceBarChart data={command.clients.byPerformance} height={400} />
+                </AdminChartCard>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <AdminMetricCard
+                  label="Files in window"
+                  value={command.clients.totalFilesInWindow}
+                  context="Touched workflow items"
+                />
+                <AdminMetricCard
+                  label="Clients in window"
+                  value={command.clients.totalClientsInWindow}
+                  context="Distinct client names"
+                />
+                <AdminMetricCard
+                  label="Shown on performance chart"
+                  value={command.clients.byPerformance.length}
+                  context="Clients meeting min sample"
+                />
+              </div>
+            </div>
+          </AdminCommandSection>
+
+          <AdminCommandSection
+            title="Target edit time vs achieved output"
+            description="Elapsed edit time against per-file targets on submissions — not staffing capacity."
+            action={{ href: performanceHref, label: "Open performance" }}
+          >
+            <div className="space-y-4">
+              <div className="grid gap-4 xl:grid-cols-3">
+                <AdminChartCard
+                  title="Elapsed efficiency"
+                  subtitle="Earned standard minutes ÷ actual elapsed"
+                  height={220}
+                >
+                  <EfficiencyGaugeChart value={command.targetVsOutput.elapsedEfficiencyPercent} />
+                </AdminChartCard>
+                <AdminChartCard
+                  title="Target vs actual minutes"
+                  subtitle="Summed across eligible submissions"
+                  height={220}
+                >
+                  <TargetVsActualBarChart
+                    earnedStandardMinutes={command.targetVsOutput.earnedStandardMinutes}
+                    elapsedMinutes={command.targetVsOutput.elapsedMinutes}
+                  />
+                </AdminChartCard>
+                <AdminChartCard
+                  title="Files meeting target"
+                  subtitle={`Achievement ${command.targetVsOutput.achievementRatePercent == null ? "—" : `${command.targetVsOutput.achievementRatePercent}%`}`}
+                  height={220}
+                >
+                  <TargetMetMissedBarChart
+                    achievedFiles={command.targetVsOutput.achievedFiles}
+                    missedFiles={command.targetVsOutput.missedFiles}
+                  />
+                </AdminChartCard>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <AdminMetricCard
+                  label="Eligible files"
+                  value={command.targetVsOutput.eligibleFiles}
+                  context="With target + actual"
+                />
+                <AdminMetricCard
+                  label="Achievement rate"
+                  value={
+                    command.targetVsOutput.achievementRatePercent == null
+                      ? null
+                      : `${command.targetVsOutput.achievementRatePercent}%`
+                  }
+                  context="Met edit-time target"
+                  tone={
+                    command.targetVsOutput.achievementRatePercent != null &&
+                    command.targetVsOutput.achievementRatePercent < 70
+                      ? "warning"
+                      : "success"
+                  }
+                />
+                <AdminMetricCard
+                  label="Edits started"
+                  value={command.targetVsOutput.editsStarted}
+                  context="Throughput"
+                />
+                <AdminMetricCard
+                  label="Submitted to QC"
+                  value={command.targetVsOutput.submittedToQc}
+                  context="Throughput"
+                />
+                <AdminMetricCard
+                  label="QC completed"
+                  value={command.targetVsOutput.qcCompleted}
+                  context="Throughput"
+                />
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Based on files submitted to QC with targets; elapsed folder time, not productive time or
+                planned capacity.
+              </p>
+            </div>
+          </AdminCommandSection>
+
+          <AdminCommandSection
+            title="Current manpower & efficiency"
+            description="Roster presence plus pace signals (slow / active / proactive / idle)."
+            action={{ href: COMMAND_CENTER_DRILLDOWNS.roster, label: "Open roster" }}
+          >
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <AdminMetricCard
+                  label="On duty"
+                  value={command.manpower.rosterOnDuty}
+                  context="Scheduled on roster"
+                  href={COMMAND_CENTER_DRILLDOWNS.roster}
+                />
+                <AdminMetricCard
+                  label="With activity"
+                  value={command.manpower.withActivity}
+                  context="Started, submitted, QC, or active"
+                  href={employeesHref}
+                />
+                <AdminMetricCard
+                  label="No tracked activity"
+                  value={command.manpower.withoutTrackedActivity}
+                  context="Rostered minus activity"
+                  href={COMMAND_CENTER_DRILLDOWNS.roster}
+                  tone={command.manpower.withoutTrackedActivity > 0 ? "warning" : "default"}
+                />
+              </div>
+              <div className="grid gap-4 xl:grid-cols-2">
+                <AdminChartCard
+                  title="Roster presence"
+                  subtitle="On-duty headcount vs tracked activity"
+                  height={240}
+                >
+                  <SummaryDonutChart
+                    data={[
+                      {
+                        key: "with_activity",
+                        label: "With activity",
+                        count: command.manpower.withActivity,
+                        color: "#059669",
+                      },
+                      {
+                        key: "without_activity",
+                        label: "No tracked activity",
+                        count: command.manpower.withoutTrackedActivity,
+                        color: "#d97706",
+                      },
+                    ]}
+                    centerLabel="on duty"
+                    emptyMessage="No rostered manpower for this window"
+                  />
+                </AdminChartCard>
+                <AdminChartCard
+                  title="Pace mix"
+                  subtitle="Editing pace proxy for efficiency"
+                  height={240}
+                >
+                  <PaceMixBarChart
+                    data={[
+                      {
+                        key: "slow",
+                        label: "Slow",
+                        count: command.manpower.pace.slow,
+                        color: "#dc2626",
+                      },
+                      {
+                        key: "active",
+                        label: "Active",
+                        count: command.manpower.pace.active,
+                        color: "#2563eb",
+                      },
+                      {
+                        key: "pro_active",
+                        label: "Proactive",
+                        count: command.manpower.pace.pro_active,
+                        color: "#059669",
+                      },
+                      {
+                        key: "idle",
+                        label: "Idle",
+                        count: command.manpower.pace.idle,
+                        color: "#64748b",
+                      },
+                    ]}
+                  />
+                </AdminChartCard>
+              </div>
+            </div>
+          </AdminCommandSection>
+        </>
+      ) : null}
+
       <AdminCommandSection
         title="Live workflow overview"
         description="Distribution of current file states; this is not a conversion funnel."
@@ -297,20 +569,23 @@ export default function AdminOverviewContent({ variant = "executive" }: { varian
         description={`Elapsed-time and throughput metrics for the selected shift window · n=${command.performance.sampleSize}`}
         action={{ href: performanceHref, label: "Open performance" }}
       >
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(20rem,1fr)]">
-          <AdminChartCard
-            title="Hourly throughput"
-            subtitle="Starts, QC submissions, and QC1 completions"
-            height={240}
-          >
-            <ThroughputLineChart data={throughputData} />
-          </AdminChartCard>
-          <div className="grid grid-cols-2 gap-3">
-            <AdminMetricCard label="Average edit" value={command.performance.averageEditMinutes == null ? null : formatMinutes(command.performance.averageEditMinutes)} context="Elapsed time" />
-            <AdminMetricCard label="Median" value={command.performance.medianEditMinutes == null ? null : formatMinutes(command.performance.medianEditMinutes)} context="P50 elapsed" />
-            <AdminMetricCard label="P75" value={command.performance.p75EditMinutes == null ? null : formatMinutes(command.performance.p75EditMinutes)} context="75% at or below" />
-            <AdminMetricCard label="Target achievement" value={command.performance.targetAchievementPercent == null ? null : `${command.performance.targetAchievementPercent}%`} context="Eligible submissions" tone={command.performance.targetAchievementPercent != null && command.performance.targetAchievementPercent < 70 ? "warning" : "success"} />
+        <div className="space-y-4">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(20rem,1fr)]">
+            <AdminChartCard
+              title="Hourly throughput"
+              subtitle="Starts, QC submissions, and QC1 completions"
+              height={240}
+            >
+              <ThroughputLineChart data={throughputData} />
+            </AdminChartCard>
+            <div className="grid grid-cols-2 gap-3">
+              <AdminMetricCard label="Average edit" value={command.performance.averageEditMinutes == null ? null : formatMinutes(command.performance.averageEditMinutes)} context="Elapsed time" />
+              <AdminMetricCard label="Median" value={command.performance.medianEditMinutes == null ? null : formatMinutes(command.performance.medianEditMinutes)} context="P50 elapsed" />
+              <AdminMetricCard label="P75" value={command.performance.p75EditMinutes == null ? null : formatMinutes(command.performance.p75EditMinutes)} context="75% at or below" />
+              <AdminMetricCard label="Target achievement" value={command.performance.targetAchievementPercent == null ? null : `${command.performance.targetAchievementPercent}%`} context="Eligible submissions" tone={command.performance.targetAchievementPercent != null && command.performance.targetAchievementPercent < 70 ? "warning" : "success"} />
+            </div>
           </div>
+          {variant === "shift" ? <AdminShiftEmployeePanel /> : null}
         </div>
       </AdminCommandSection>
 

@@ -2,6 +2,15 @@ export type EmployeeRecord = {
   name: string;
   employeeId: string;
   designation: string;
+  isActive?: boolean;
+  joiningDate?: Date | null;
+  bloodGroup?: string | null;
+  contactNumber?: string | null;
+  emergencyContactNumber?: string | null;
+  emergencyContactRelation?: string | null;
+  email?: string | null;
+  dateOfBirth?: Date | null;
+  presentAddress?: string | null;
 };
 
 export type AssignmentRole = "designer" | "qc";
@@ -14,63 +23,60 @@ export const LOGIN_ADMIN_EMPLOYEES: EmployeeRecord[] = [
 
 export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Sakil Khan", employeeId: "1003", designation: "Shift Operation Manager" },
+  { name: "Md. Robin Mollah", employeeId: "1015", designation: "Team Leader" },
   { name: "Raju Ahmed", employeeId: "1028", designation: "Shift Operation Manager" },
   { name: "Md. Mizanur Rahman Riyad", employeeId: "1032", designation: "Shift Incharge" },
+  { name: "Md. Shawon Khan", employeeId: "1036", designation: "QC" },
   { name: "Jobair Ahmed", employeeId: "1056", designation: "Shift Incharge" },
-  { name: "Md. Imran Shikdar Niloy", employeeId: "1086", designation: "Shift Incharge" },
-  { name: "Md. Robin Mollah", employeeId: "1015", designation: "Team Leader" },
-  { name: "Md. Shawon Khan", employeeId: "1036", designation: "Sr. Graphic Designer" },
   { name: "Md. Saydul Islam", employeeId: "1060", designation: "QC" },
+  { name: "Fathul Ahmed Rakib", employeeId: "1074", designation: "Assistant Production Manager" },
   { name: "Md. Biplob Wased", employeeId: "1075", designation: "QC" },
   { name: "Biplob Sarkar", employeeId: "1076", designation: "QC" },
-  { name: "Md. Al-Aminor Rahman", employeeId: "1098", designation: "Sr. Graphic Designer" },
-  { name: "Md. Hasanur Hahman", employeeId: "1127", designation: "Graphic Designer" },
-  { name: "Md. Nur Alam Mia", employeeId: "1142", designation: "Sr. Graphic Designer" },
-  { name: "Md. Mostakim", employeeId: "1148", designation: "Sr. Graphic Designer" },
+  { name: "Md. Imran Shikdar Niloy", employeeId: "1086", designation: "Shift Incharge" },
+  { name: "Md. Al-Aminor Rahman", employeeId: "1098", designation: "QC" },
+  { name: "Md. Hasanur Hahman", employeeId: "1127", designation: "Sr. Graphic Designer" },
+  { name: "Md. Nur Alam Mia", employeeId: "1142", designation: "QC" },
+  { name: "Md. Mostakim", employeeId: "1148", designation: "QC" },
   { name: "Md. Rashidul Hoque", employeeId: "1159", designation: "Graphic Designer" },
   { name: "Md. Rajib Hawlader", employeeId: "1173", designation: "Graphic Designer" },
-  { name: "Omi Howlader", employeeId: "1175", designation: "Graphic Designer" },
-  { name: "Md. Easin Mia", employeeId: "1186", designation: "Sr. Graphic Designer" },
-  { name: "Md. Abul Basar", employeeId: "1189", designation: "Sr. Graphic Designer" },
-  { name: "Astik Mondol", employeeId: "1190", designation: "Jr. Graphic Designer" },
+  { name: "Omi Howlader", employeeId: "1175", designation: "Sr. Graphic Designer" },
+  { name: "Md. Easin Mia", employeeId: "1186", designation: "QC" },
+  { name: "Md. Abul Basar", employeeId: "1189", designation: "QC" },
+  { name: "Astik Mondol", employeeId: "1190", designation: "Graphic Designer" },
   { name: "Sakibul Islam Maruf", employeeId: "1191", designation: "Production Trainer" },
   { name: "Nazmul Hossen", employeeId: "1196", designation: "Sr. Graphic Designer" },
   { name: "Arifur Rashid", employeeId: "1198", designation: "Team Leader" },
-  { name: "Md. Sohag Sikder", employeeId: "1215", designation: "Sr. Graphic Designer" },
-  { name: "Md. Sohag", employeeId: "1216", designation: "Sr. Graphic Designer" },
+  { name: "Md. Sohag Sikder", employeeId: "1215", designation: "QC" },
+  { name: "Md. Sohag", employeeId: "1216", designation: "QC" },
   { name: "Md. Abu Bakor Siddik (Sabbir)", employeeId: "1220", designation: "Team Leader" },
-  { name: "Md. Fakhrul Islam", employeeId: "1224", designation: "Graphic Designer" },
+  { name: "Md. Fakhrul Islam", employeeId: "1224", designation: "Sr. Graphic Designer" },
   { name: "Md. Zahangir Alam", employeeId: "1226", designation: "Sr. Graphic Designer" },
   { name: "Md. Kamrul Islam", employeeId: "1229", designation: "Graphic Designer" },
-  { name: "Gobindo Kabiraj", employeeId: "1235", designation: "Sr. Graphic Designer" },
-  { name: "Sabbir Hossan Forhad", employeeId: "1236", designation: "Sr. Graphic Designer" },
+  { name: "Gobindo Kabiraj", employeeId: "1235", designation: "QC" },
+  { name: "Sabbir Hossan Forhad", employeeId: "1236", designation: "QC" },
   { name: "Mohammad Ramzan Hossain", employeeId: "1239", designation: "Graphic Designer" },
   { name: "Md. Riaz Uddin", employeeId: "1249", designation: "Sr. Graphic Designer" },
-  { name: "S.M Himel", employeeId: "1264", designation: "Graphic Designer" },
-  { name: "Redoy Mia", employeeId: "1266", designation: "Graphic Designer" },
-  { name: "Md. Masud Rana (Anik)", employeeId: "1267", designation: "Graphic Designer" },
+  { name: "S.M Himel", employeeId: "1264", designation: "Sr. Graphic Designer" },
+  { name: "Redoy Mia", employeeId: "1266", designation: "Sr. Graphic Designer" },
+  { name: "Md. Masud Rana (Anik)", employeeId: "1267", designation: "Sr. Graphic Designer" },
   { name: "Md. Manik", employeeId: "1272", designation: "Graphic Designer" },
-  { name: "Md. Jahirul", employeeId: "1275", designation: "Graphic Designer" },
-  { name: "Hasan Mia", employeeId: "1278", designation: "Graphic Designer" },
+  { name: "Md. Jahirul", employeeId: "1275", designation: "Sr. Graphic Designer" },
+  { name: "Hasan Mia", employeeId: "1278", designation: "Sr. Graphic Designer" },
   { name: "Abdul Aziz", employeeId: "1279", designation: "Sr. Graphic Designer" },
   { name: "Md. Rajib Dhaly", employeeId: "1281", designation: "Graphic Designer" },
-  { name: "Mahfus Sorder", employeeId: "1283", designation: "Graphic Designer" },
+  { name: "Mahfus Sorder", employeeId: "1283", designation: "Sr. Graphic Designer" },
   { name: "Shahinur Rahman", employeeId: "1284", designation: "Graphic Designer" },
-  { name: "Md. Imran Dewan", employeeId: "1286", designation: "Graphic Designer" },
   { name: "Sayed Shair Hossain (Pappu)", employeeId: "1288", designation: "Team Leader" },
   { name: "Md. Nayem Islam", employeeId: "1293", designation: "Graphic Designer" },
   { name: "Md. Kawsar Mia", employeeId: "1302", designation: "Jr. Graphic Designer" },
-  { name: "Akash Sordar", employeeId: "1304", designation: "Graphic Designer" },
   { name: "Md. Al-Amin", employeeId: "1306", designation: "Graphic Designer" },
   { name: "Md. Nazmul Islam", employeeId: "1309", designation: "Graphic Designer" },
   { name: "Arif Hossain Munna", employeeId: "1315", designation: "Jr. Graphic Designer" },
   { name: "Md. Shazidur Rahman Emon", employeeId: "1316", designation: "Jr. Graphic Designer" },
   { name: "Tahsinur Rahman Tahsin", employeeId: "1317", designation: "Jr. Graphic Designer" },
-  { name: "Md. Yasin Hossain", employeeId: "1318", designation: "Jr. Graphic Designer" },
-  { name: "Md. Morshedul Islam", employeeId: "1319", designation: "Graphic Designer" },
-  { name: "Omer Faruk", employeeId: "1324", designation: "Graphic Designer" },
+  { name: "Md. Morshedul Islam", employeeId: "1319", designation: "Sr. Graphic Designer" },
   { name: "Shafdat Hossain", employeeId: "1325", designation: "Sr. Graphic Designer" },
-  { name: "Md. Abdullah-Al-Mamum", employeeId: "1326", designation: "Graphic Designer" },
+  { name: "Md. Abdullah-Al-Mamum", employeeId: "1326", designation: "QC" },
   { name: "Hridoy Chandra Das", employeeId: "1331", designation: "Jr. Graphic Designer" },
   { name: "Md. Mehedi Hasan Shaon", employeeId: "1338", designation: "Graphic Designer" },
   { name: "Md. Hasib Howlader", employeeId: "1341", designation: "Graphic Designer" },
@@ -80,13 +86,9 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Emon Kabiraj", employeeId: "1349", designation: "Jr. Graphic Designer" },
   { name: "Al Hasan Riaz", employeeId: "1351", designation: "Sr. Graphic Designer" },
   { name: "Md. Tuhin", employeeId: "1352", designation: "Graphic Designer" },
-  { name: "Md. Arafat Islam", employeeId: "1353", designation: "Jr. Graphic Designer" },
   { name: "Md. Mehedi Hasan Shuvo", employeeId: "1356", designation: "Graphic Designer" },
-  { name: "Mohammad Rashed Khan", employeeId: "1357", designation: "Graphic Designer" },
   { name: "Md. Ruman Mia", employeeId: "1362", designation: "Graphic Designer" },
   { name: "Maksoda Akter", employeeId: "1365", designation: "Graphic Designer" },
-  { name: "Mizanur Rahman", employeeId: "1366", designation: "Graphic Designer" },
-  { name: "Nafiz Alamin", employeeId: "1367", designation: "Graphic Designer" },
   { name: "Miraz Hossain", employeeId: "1368", designation: "Jr. Graphic Designer" },
   { name: "Md. Tanvir Hossain", employeeId: "1369", designation: "Team Leader" },
   { name: "Mir Sydur Rahman", employeeId: "1374", designation: "QC" },
@@ -95,17 +97,14 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Md. Sourov", employeeId: "1378", designation: "Graphic Designer" },
   { name: "Md. Sakim Shah", employeeId: "1379", designation: "Graphic Designer" },
   { name: "Md. Jahirul Islam", employeeId: "1381", designation: "QC" },
-  { name: "Mohammad Shahadat Hosen", employeeId: "1383", designation: "Graphic Designer" },
   { name: "Md. Rofiqul Islam", employeeId: "1384", designation: "Graphic Designer" },
   { name: "Md. Rahad Khan", employeeId: "1388", designation: "Graphic Designer" },
   { name: "Md. Pervej Sarder", employeeId: "1389", designation: "Graphic Designer" },
-  { name: "Md. Avik Hasan", employeeId: "1390", designation: "Graphic Designer" },
   { name: "SK. Md. Suzan", employeeId: "1391", designation: "Graphic Designer" },
   { name: "Ismail Hossain", employeeId: "1396", designation: "Sr. Graphic Designer" },
   { name: "Md. Redoun", employeeId: "1398", designation: "Jr. Graphic Designer" },
   { name: "Md. Rasel Mia", employeeId: "1399", designation: "Jr. Graphic Designer" },
   { name: "Sadek Hosen", employeeId: "1402", designation: "Jr. Graphic Designer" },
-  { name: "Tarikul Islam", employeeId: "1403", designation: "Jr. Graphic Designer" },
   { name: "Mst. Ripa Akther", employeeId: "1406", designation: "Jr. Graphic Designer" },
   { name: "Tajbi Gaffar", employeeId: "1407", designation: "Jr. Graphic Designer" },
   { name: "Rakibul Islam Nayem", employeeId: "1408", designation: "Jr. Graphic Designer" },
@@ -121,19 +120,14 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Prodip Mondal", employeeId: "1424", designation: "Graphic Designer" },
   { name: "Nizam Hossain Khandokar", employeeId: "1426", designation: "Jr. Graphic Designer" },
   { name: "Riaz Hossain", employeeId: "1429", designation: "Team Leader" },
-  { name: "Shahriar Ahmed", employeeId: "1430", designation: "Team Leader" },
   { name: "Md. Rasel Mollah", employeeId: "1431", designation: "QC" },
-  { name: "Masud Rana", employeeId: "1432", designation: "Sr. Graphic Designer" },
   { name: "Salman Rahman Sojib", employeeId: "1433", designation: "Graphic Designer" },
-  { name: "Md. Rubel", employeeId: "1434", designation: "Graphic Designer" },
   { name: "Md. Azizul Islam", employeeId: "1435", designation: "Graphic Designer" },
   { name: "Md. Shohel Rana", employeeId: "1436", designation: "Sr. Graphic Designer" },
-  { name: "Md. Mominur Rahman", employeeId: "1438", designation: "Sr. Graphic Designer" },
   { name: "Sohel", employeeId: "1439", designation: "Jr. Graphic Designer" },
   { name: "Md. Tamim", employeeId: "1440", designation: "Jr. Graphic Designer" },
   { name: "Md. Rashel Mia", employeeId: "1441", designation: "Sr. Graphic Designer" },
   { name: "Md. Sojib Mia", employeeId: "1442", designation: "Sr. Graphic Designer" },
-  { name: "Shohel Hossain", employeeId: "1444", designation: "Graphic Designer" },
   { name: "Md. Shahariar Kabir", employeeId: "1445", designation: "Team Leader" },
   { name: "Md. Rehan Ali", employeeId: "1447", designation: "QC" },
   { name: "Md. Ratan Khan", employeeId: "1449", designation: "Team Leader" },
@@ -147,7 +141,6 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Md. Mydul Islam", employeeId: "1459", designation: "Graphic Designer" },
   { name: "Md. Shaimuzzaman", employeeId: "1460", designation: "Sr. Graphic Designer" },
   { name: "Md. Nasir Uddin", employeeId: "1461", designation: "Sr. Graphic Designer" },
-  { name: "Md. Sabbir Ahmed (Shishir)", employeeId: "1462", designation: "Graphic Designer" },
   { name: "S.K Towhidur Rahman", employeeId: "1463", designation: "Jr. Graphic Designer" },
   { name: "Md. Mominul Islam Hira", employeeId: "1464", designation: "Graphic Designer" },
   { name: "Md. Abu Sayed Islam", employeeId: "1465", designation: "Graphic Designer" },
@@ -160,6 +153,22 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Md. Imran Hossain", employeeId: "1472", designation: "Graphic Designer" },
   { name: "Md Asif Babu", employeeId: "1473", designation: "Graphic Designer" },
   { name: "Abul Kalam", employeeId: "1474", designation: "Jr. Graphic Designer" },
+  { name: "Md. Tanjil Hossen", employeeId: "1475", designation: "Jr. Graphic Designer" },
+  { name: "Md. Rahmat Ali", employeeId: "1477", designation: "Sr. Graphic Designer" },
+  { name: "Md. Alomgir Hossain", employeeId: "1478", designation: "Sr. Graphic Designer" },
+  { name: "Maidul Islam", employeeId: "1479", designation: "Sr. Graphic Designer" },
+  { name: "Md. Sakil Hossen", employeeId: "1480", designation: "Graphic Designer" },
+  { name: "Mostakim Chowdhury", employeeId: "1481", designation: "Graphic Designer" },
+  { name: "Md. Shourov Howlader", employeeId: "1482", designation: "Graphic Designer" },
+  { name: "Sourov Mondal", employeeId: "1483", designation: "Graphic Designer" },
+  { name: "Mohammad Aslam Hossain", employeeId: "1484", designation: "Sr. Graphic Designer" },
+  { name: "Md. Shakil Ahammed", employeeId: "1485", designation: "Graphic Designer" },
+  { name: "Md. Rayhan Mia", employeeId: "1486", designation: "Graphic Designer" },
+  { name: "Md. Kamruzzaman", employeeId: "1487", designation: "Graphic Designer" },
+  { name: "Md. Atikur Rahman", employeeId: "1488", designation: "Graphic Designer" },
+  { name: "Md. Abu Kawsar Labib", employeeId: "1489", designation: "Graphic Designer" },
+  { name: "Sujon Mia", employeeId: "1490", designation: "Sr. Graphic Designer" },
+  { name: "Md. Shaheen Alam", employeeId: "1491", designation: "Graphic Designer" },
 ];
 
 const SEEDED_EMPLOYEES_BY_ID = new Map(
@@ -350,9 +359,15 @@ export function findSeedEmployeeById(employeeId: string): EmployeeRecord | null 
 }
 
 export function canAssignEmployeeAs(employee: EmployeeRecord, role: AssignmentRole): boolean {
-  if (isSpecialAccessDesignation(employee.designation)) return true;
-  if (role === "designer") return isDesignerDesignation(employee.designation);
-  return isQcDesignation(employee.designation);
+  void role;
+  if (employee.isActive === false) return false;
+  // Designers and QC can fill either assignment slot during order registration.
+  // Special-access designations (Team Leader, Shift Incharge, etc.) remain eligible for both.
+  return (
+    isSpecialAccessDesignation(employee.designation) ||
+    isDesignerDesignation(employee.designation) ||
+    isQcDesignation(employee.designation)
+  );
 }
 
 export function formatEmployeeAssignment(employee: EmployeeRecord, role: AssignmentRole): string {
@@ -360,8 +375,10 @@ export function formatEmployeeAssignment(employee: EmployeeRecord, role: Assignm
     return `${employee.name}_${employee.employeeId}_${employee.designation}`;
   }
   if (role === "qc") {
-    return `${employee.name}_${employee.employeeId}_${employee.designation}`;
+    // Always Name_ID_QC so folder rules stay valid when a designer is assigned as QC.
+    return `${employee.name}_${employee.employeeId}_QC`;
   }
+  // Designer folders are Name_ID (also used when a QC employee is assigned as designer).
   return `${employee.name}_${employee.employeeId}`;
 }
 
@@ -412,19 +429,166 @@ export function resolveEmployeeAssignment(
   return null;
 }
 
+function firstHeaderIndex(header: string[], ...aliases: string[]): number | undefined {
+  const wanted = new Set(aliases.map((alias) => normalizeEmployeeText(alias)));
+  for (let index = 0; index < header.length; index++) {
+    const key = normalizeEmployeeText(header[index] ?? "");
+    if (wanted.has(key)) return index;
+  }
+  return undefined;
+}
+
+function optionalCell(row: string[], index: number | undefined): string | null {
+  if (index == null) return null;
+  const value = row[index]?.trim() ?? "";
+  return value.length > 0 ? value : null;
+}
+
+/** Parse roster dates such as 1-Jan-22, 24 May, 2022, 19-11-1994, 1-March-25. */
+export function parseEmployeeDate(value: string | null | undefined): Date | null {
+  const raw = value?.trim() ?? "";
+  if (!raw) return null;
+
+  const monthMap: Record<string, number> = {
+    jan: 0,
+    january: 0,
+    feb: 1,
+    february: 1,
+    mar: 2,
+    march: 2,
+    apr: 3,
+    april: 3,
+    may: 4,
+    jun: 5,
+    june: 5,
+    jul: 6,
+    july: 6,
+    aug: 7,
+    august: 7,
+    sep: 8,
+    sept: 8,
+    september: 8,
+    oct: 9,
+    october: 9,
+    nov: 10,
+    november: 10,
+    dec: 11,
+    december: 11,
+  };
+
+  const normalizeYear = (yearRaw: string): number | null => {
+    const year = Number(yearRaw);
+    if (!Number.isFinite(year)) return null;
+    if (yearRaw.length <= 2) return year >= 70 ? 1900 + year : 2000 + year;
+    return year;
+  };
+
+  const namedMatch = raw.match(
+    /^(\d{1,2})[-\s]+([A-Za-z]+)[-\s,]+(\d{2,4})$/
+  );
+  if (namedMatch) {
+    const day = Number(namedMatch[1]);
+    const month = monthMap[namedMatch[2].toLowerCase()];
+    const year = normalizeYear(namedMatch[3]);
+    if (month == null || year == null || day < 1 || day > 31) return null;
+    return new Date(Date.UTC(year, month, day));
+  }
+
+  const numericMatch = raw.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
+  if (numericMatch) {
+    const day = Number(numericMatch[1]);
+    const month = Number(numericMatch[2]) - 1;
+    const year = normalizeYear(numericMatch[3]);
+    if (year == null || month < 0 || month > 11 || day < 1 || day > 31) return null;
+    return new Date(Date.UTC(year, month, day));
+  }
+
+  return null;
+}
+
+function employeeProfileFromRow(
+  row: string[],
+  indexes: {
+    joiningDate?: number;
+    bloodGroup?: number;
+    contactNumber?: number;
+    emergencyContactNumber?: number;
+    emergencyContactRelation?: number;
+    email?: number;
+    dateOfBirth?: number;
+    presentAddress?: number;
+  }
+): Pick<
+  EmployeeRecord,
+  | "joiningDate"
+  | "bloodGroup"
+  | "contactNumber"
+  | "emergencyContactNumber"
+  | "emergencyContactRelation"
+  | "email"
+  | "dateOfBirth"
+  | "presentAddress"
+> {
+  return {
+    joiningDate: parseEmployeeDate(optionalCell(row, indexes.joiningDate)),
+    bloodGroup: optionalCell(row, indexes.bloodGroup),
+    contactNumber: optionalCell(row, indexes.contactNumber),
+    emergencyContactNumber: optionalCell(row, indexes.emergencyContactNumber),
+    emergencyContactRelation: optionalCell(row, indexes.emergencyContactRelation),
+    email: optionalCell(row, indexes.email),
+    dateOfBirth: parseEmployeeDate(optionalCell(row, indexes.dateOfBirth)),
+    presentAddress: optionalCell(row, indexes.presentAddress),
+  };
+}
+
 export function parseEmployeeCsv(csv: string): EmployeeRecord[] {
   const rows = parseCsv(csv);
   const [header, ...data] = rows;
   if (!header) return [];
 
-  const headerMap = new Map(header.map((name, index) => [normalizeEmployeeText(name), index]));
-  const nameIndex = headerMap.get("name");
-  const idIndex = headerMap.get("id") ?? headerMap.get("employee id") ?? headerMap.get("employeeid");
-  const designationIndex = headerMap.get("designation");
+  const nameIndex = firstHeaderIndex(header, "name");
+  const idIndex = firstHeaderIndex(header, "id", "employee id", "employeeid");
+  const designationIndex = firstHeaderIndex(header, "designation");
 
   if (nameIndex == null || idIndex == null || designationIndex == null) {
     throw new Error("CSV must include Name, ID, and Designation columns");
   }
+
+  const joiningDateIndex = firstHeaderIndex(header, "joining date", "join date");
+  const bloodGroupIndex = firstHeaderIndex(header, "blood", "blood group");
+  const contactNumberIndex = firstHeaderIndex(header, "contact number", "phone", "mobile");
+  const emergencyContactNumberIndex = firstHeaderIndex(
+    header,
+    "emergency contact",
+    "emergency contact number"
+  );
+  let emergencyContactRelationIndex = firstHeaderIndex(
+    header,
+    "emergency contact relation",
+    "relation",
+    "relationship"
+  );
+  if (
+    emergencyContactRelationIndex == null &&
+    emergencyContactNumberIndex != null &&
+    normalizeEmployeeText(header[emergencyContactNumberIndex + 1] ?? "") === ""
+  ) {
+    emergencyContactRelationIndex = emergencyContactNumberIndex + 1;
+  }
+  const emailIndex = firstHeaderIndex(header, "email id", "email", "email address");
+  const dateOfBirthIndex = firstHeaderIndex(header, "date of birth", "dob", "birth date");
+  const presentAddressIndex = firstHeaderIndex(header, "present address", "address");
+
+  const profileIndexes = {
+    joiningDate: joiningDateIndex,
+    bloodGroup: bloodGroupIndex,
+    contactNumber: contactNumberIndex,
+    emergencyContactNumber: emergencyContactNumberIndex,
+    emergencyContactRelation: emergencyContactRelationIndex,
+    email: emailIndex,
+    dateOfBirth: dateOfBirthIndex,
+    presentAddress: presentAddressIndex,
+  };
 
   const byEmployeeId = new Map<string, EmployeeRecord>();
   for (const row of data) {
@@ -432,15 +596,86 @@ export function parseEmployeeCsv(csv: string): EmployeeRecord[] {
     const employeeId = row[idIndex]?.trim() ?? "";
     const designation = row[designationIndex]?.trim() ?? "";
     if (!name || !employeeId || !designation) continue;
+    // Skip non-roster legend / percentage rows that sometimes leak into wide exports.
+    if (!/^\d+$/.test(employeeId)) continue;
 
     byEmployeeId.set(employeeId, {
       name,
       employeeId,
       designation,
+      isActive: true,
+      ...employeeProfileFromRow(row, profileIndexes),
     });
   }
 
   return [...byEmployeeId.values()].sort((a, b) => Number(a.employeeId) - Number(b.employeeId));
+}
+
+export function formatEmployeeDateForCsv(value: Date | null | undefined): string {
+  if (!value || Number.isNaN(value.getTime())) return "";
+  const day = String(value.getUTCDate()).padStart(2, "0");
+  const month = String(value.getUTCMonth() + 1).padStart(2, "0");
+  const year = value.getUTCFullYear();
+  return `${day}-${month}-${year}`;
+}
+
+export function serializeEmployeeCsv(employees: EmployeeRecord[]): string {
+  const header = [
+    "Name",
+    "ID",
+    "Designation",
+    "Joining Date",
+    "Blood",
+    "Contact Number",
+    "Emergency Contact",
+    "Emergency Contact Relation",
+    "Email ID",
+    "Date of Birth",
+    "Present Address",
+  ];
+
+  const escape = (value: string): string => {
+    if (/[",\n\r]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+    return value;
+  };
+
+  const lines = [header.join(",")];
+  for (const employee of employees) {
+    lines.push(
+      [
+        employee.name,
+        employee.employeeId,
+        employee.designation,
+        formatEmployeeDateForCsv(employee.joiningDate),
+        employee.bloodGroup ?? "",
+        employee.contactNumber ?? "",
+        employee.emergencyContactNumber ?? "",
+        employee.emergencyContactRelation ?? "",
+        employee.email ?? "",
+        formatEmployeeDateForCsv(employee.dateOfBirth),
+        employee.presentAddress ?? "",
+      ]
+        .map((cell) => escape(String(cell)))
+        .join(",")
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function toEmployeeUpsertData(employee: EmployeeRecord) {
+  return {
+    name: employee.name,
+    designation: employee.designation,
+    isActive: employee.isActive !== false,
+    joiningDate: employee.joiningDate ?? null,
+    bloodGroup: employee.bloodGroup ?? null,
+    contactNumber: employee.contactNumber ?? null,
+    emergencyContactNumber: employee.emergencyContactNumber ?? null,
+    emergencyContactRelation: employee.emergencyContactRelation ?? null,
+    email: employee.email ?? null,
+    dateOfBirth: employee.dateOfBirth ?? null,
+    presentAddress: employee.presentAddress ?? null,
+  };
 }
 
 function parseCsv(csv: string): string[][] {

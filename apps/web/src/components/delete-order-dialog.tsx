@@ -35,27 +35,46 @@ export function DeleteOrderDialog({
   if (!open) return null;
 
   async function handleDelete() {
-    if (confirmText !== "delete") return;
+    if (confirmText !== "delete" || deleting) return;
     setDeleting(true);
     setError("");
-    const res = await fetch(`/api/orders/${orderId}`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm: "delete" }),
-    });
-    const data = await res.json();
-    setDeleting(false);
-    if (!res.ok) {
-      setError(data.error ?? "Failed to delete order");
-      return;
+    try {
+      const res = await fetch(`/api/orders/${orderId}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: "delete" }),
+      });
+      let data: { error?: string; folderName?: string } = {};
+      try {
+        data = (await res.json()) as { error?: string; folderName?: string };
+      } catch {
+        data = {};
+      }
+      if (!res.ok) {
+        setError(data.error ?? `Failed to delete order (${res.status})`);
+        return;
+      }
+      onDeleted();
+      onClose();
+    } catch {
+      setError("Network error while deleting order. Check connection and try again.");
+    } finally {
+      setDeleting(false);
     }
-    onDeleted();
+  }
+
+  function handleDismiss() {
+    if (deleting) return;
     onClose();
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 animate-fade-in">
-      <div className="absolute inset-0 bg-black/75 backdrop-blur-sm" onClick={onClose} aria-hidden />
+      <div
+        className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+        onClick={handleDismiss}
+        aria-hidden
+      />
       <div
         role="dialog"
         aria-modal="true"
@@ -88,17 +107,22 @@ export function DeleteOrderDialog({
             placeholder="delete"
             autoFocus
             disabled={deleting}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && confirmText === "delete" && !deleting) {
+                void handleDelete();
+              }
+            }}
           />
         </div>
         {error && <p className="mt-2 text-sm text-danger">{error}</p>}
         <div className="mt-5 flex gap-2 justify-end">
-          <Button type="button" variant="secondary" onClick={onClose} disabled={deleting}>
+          <Button type="button" variant="secondary" onClick={handleDismiss} disabled={deleting}>
             Cancel
           </Button>
           <Button
             type="button"
             variant="danger"
-            onClick={handleDelete}
+            onClick={() => void handleDelete()}
             loading={deleting}
             disabled={confirmText !== "delete"}
           >

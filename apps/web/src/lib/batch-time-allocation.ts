@@ -27,6 +27,7 @@ export type AttemptTimeAllocation = {
   workflowItemId: string;
   stage: TimeTrackingStage;
   attemptNumber: number;
+  correctionCycle: number | null;
   batchKey: string | null;
   batchSize: number;
   subBatchSize: number | null;
@@ -175,6 +176,7 @@ export function calculateStageBatchAllocations(
         workflowItemId: attempt.workflowItemId,
         stage: attempt.stage,
         attemptNumber: attempt.attemptNumber,
+        correctionCycle: attempt.correctionCycle ?? null,
         batchKey: null,
         batchSize: 0,
         subBatchSize: null,
@@ -219,6 +221,7 @@ export function calculateStageBatchAllocations(
           workflowItemId: row.workflowItemId,
           stage: row.stage,
           attemptNumber: row.attemptNumber,
+          correctionCycle: row.correctionCycle ?? null,
           batchKey,
           batchSize: fileIds.length,
           subBatchSize: null,
@@ -239,50 +242,75 @@ export function calculateStageBatchAllocations(
           return statusDifference || a.workflowItemId.localeCompare(b.workflowItemId);
         });
 
-      const subBatches: NormalizedAttempt[][] = [];
-      for (const row of completed) {
-        if (row.completedAt!.getTime() < row.startedAt!.getTime()) {
-          issues.push({
-            workflowItemId: row.workflowItemId,
-            stage: row.stage,
-            attemptNumber: row.attemptNumber,
-            code: "invalid_timestamp_order",
-          });
-          batchAllocations.get(row.attemptKey)!.reliable = false;
-          continue;
-        }
-        const current = subBatches.at(-1);
-        const sameStatus = current?.[0]?.completionStatus === row.completionStatus;
-        const insideWindow =
-          current != null &&
-          row.completedAt!.getTime() - current[0]!.completedAt!.getTime() <= windowMs;
-        if (!current || !sameStatus || !insideWindow) subBatches.push([row]);
-        else current.push(row);
-      }
+      /**
+       * QC2 is per-file: Final QC (`startedAt`) → Final QC Completed (`completedAt`).
+       * Production and QC1 share wall-clock across start batches + completion sub-batches.
+       */
+      const usePerFileElapsed = batchRows[0]!.stage === "qc2";
 
-      let boundary = batchStart.getTime();
-      for (const subBatch of subBatches) {
-        const endedAt = subBatch[0]!.completedAt!.getTime();
-        if (endedAt < boundary) {
-          for (const row of subBatch) {
+      if (usePerFileElapsed) {
+        for (const row of completed) {
+          const allocation = batchAllocations.get(row.attemptKey)!;
+          if (row.completedAt!.getTime() < row.startedAt!.getTime()) {
             issues.push({
               workflowItemId: row.workflowItemId,
               stage: row.stage,
               attemptNumber: row.attemptNumber,
-              code: "completion_before_boundary",
+              code: "invalid_timestamp_order",
+            });
+            allocation.reliable = false;
+            continue;
+          }
+          allocation.subBatchSize = 1;
+          allocation.allocatedSeconds =
+            (row.completedAt!.getTime() - row.startedAt!.getTime()) / 1000;
+        }
+      } else {
+        const subBatches: NormalizedAttempt[][] = [];
+        for (const row of completed) {
+          if (row.completedAt!.getTime() < row.startedAt!.getTime()) {
+            issues.push({
+              workflowItemId: row.workflowItemId,
+              stage: row.stage,
+              attemptNumber: row.attemptNumber,
+              code: "invalid_timestamp_order",
             });
             batchAllocations.get(row.attemptKey)!.reliable = false;
+            continue;
           }
-          continue;
+          const current = subBatches.at(-1);
+          const sameStatus = current?.[0]?.completionStatus === row.completionStatus;
+          const insideWindow =
+            current != null &&
+            row.completedAt!.getTime() - current[0]!.completedAt!.getTime() <= windowMs;
+          if (!current || !sameStatus || !insideWindow) subBatches.push([row]);
+          else current.push(row);
         }
-        const uniqueRows = [...new Map(subBatch.map((row) => [row.workflowItemId, row])).values()];
-        const secondsPerFile = (endedAt - boundary) / 1000 / uniqueRows.length;
-        for (const row of uniqueRows) {
-          const allocation = batchAllocations.get(row.attemptKey)!;
-          allocation.subBatchSize = uniqueRows.length;
-          allocation.allocatedSeconds = secondsPerFile;
+
+        let boundary = batchStart.getTime();
+        for (const subBatch of subBatches) {
+          const endedAt = subBatch[0]!.completedAt!.getTime();
+          if (endedAt < boundary) {
+            for (const row of subBatch) {
+              issues.push({
+                workflowItemId: row.workflowItemId,
+                stage: row.stage,
+                attemptNumber: row.attemptNumber,
+                code: "completion_before_boundary",
+              });
+              batchAllocations.get(row.attemptKey)!.reliable = false;
+            }
+            continue;
+          }
+          const uniqueRows = [...new Map(subBatch.map((row) => [row.workflowItemId, row])).values()];
+          const secondsPerFile = (endedAt - boundary) / 1000 / uniqueRows.length;
+          for (const row of uniqueRows) {
+            const allocation = batchAllocations.get(row.attemptKey)!;
+            allocation.subBatchSize = uniqueRows.length;
+            allocation.allocatedSeconds = secondsPerFile;
+          }
+          boundary = endedAt;
         }
-        boundary = endedAt;
       }
 
       const batchAllocationValues = [...batchAllocations.values()];

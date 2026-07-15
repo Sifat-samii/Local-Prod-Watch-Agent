@@ -55,7 +55,9 @@ export function summarizeTargets(inputs: readonly TargetMetricInput[]) {
   const earnedStandardMinutes = round(
     eligible.reduce((sum, input) => sum + input.targetMinutes, 0)
   );
-  const elapsedMinutes = eligible.reduce((sum, input) => sum + input.actualMinutes, 0);
+  const elapsedMinutes = round(
+    eligible.reduce((sum, input) => sum + input.actualMinutes, 0)
+  );
 
   return {
     eligibleFiles: eligible.length,
@@ -63,6 +65,7 @@ export function summarizeTargets(inputs: readonly TargetMetricInput[]) {
     achievementRatePercent:
       eligible.length === 0 ? null : round((achieved / eligible.length) * 100),
     earnedStandardMinutes,
+    elapsedMinutes,
     elapsedEfficiencyPercent:
       eligible.length === 0 || elapsedMinutes <= 0
         ? null

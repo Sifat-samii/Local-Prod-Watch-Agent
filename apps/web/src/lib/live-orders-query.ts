@@ -18,6 +18,7 @@ export const liveWorkflowItemSelect = {
   designerName: true,
   qcName: true,
   isReverted: true,
+  isReference: true,
   hasWrongFolderStatus: true,
   wrongFolderDetails: true,
   wrongFolderAt: true,

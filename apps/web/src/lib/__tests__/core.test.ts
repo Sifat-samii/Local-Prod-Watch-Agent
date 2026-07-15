@@ -40,6 +40,7 @@ import {
   computeCategoryQcProgress,
   formatWorkflowStatusLabel,
   isCategoryFinalQcComplete,
+  isCategoryQcComplete,
   isCategoryProductionClosed,
   isMainOrderClosed,
   computeMainOrderDisplayStatus,
@@ -228,25 +229,31 @@ describe("employee-directory", () => {
 
   it("formats assignment labels by role and designation", () => {
     expect(formatEmployeeAssignment(employees[0], "designer")).toBe("Abul Kalam_1474");
+    expect(formatEmployeeAssignment(employees[0], "qc")).toBe("Abul Kalam_1474_QC");
+    expect(formatEmployeeAssignment(employees[1], "designer")).toBe("Md. Saydul Islam_1060");
     expect(formatEmployeeAssignment(employees[1], "qc")).toBe("Md. Saydul Islam_1060_QC");
     expect(formatEmployeeAssignment(employees[2], "designer")).toBe("Riaz Hossain_1429_Team Leader");
     expect(formatEmployeeAssignment(employees[2], "qc")).toBe("Riaz Hossain_1429_Team Leader");
   });
 
-  it("enforces role eligibility", () => {
+  it("allows designers and QC for either assignment role", () => {
     expect(canAssignEmployeeAs(employees[0], "designer")).toBe(true);
-    expect(canAssignEmployeeAs(employees[0], "qc")).toBe(false);
-    expect(canAssignEmployeeAs(employees[1], "designer")).toBe(false);
+    expect(canAssignEmployeeAs(employees[0], "qc")).toBe(true);
+    expect(canAssignEmployeeAs(employees[1], "designer")).toBe(true);
     expect(canAssignEmployeeAs(employees[1], "qc")).toBe(true);
     expect(canAssignEmployeeAs(employees[2], "designer")).toBe(true);
     expect(canAssignEmployeeAs(employees[2], "qc")).toBe(true);
+    expect(
+      canAssignEmployeeAs({ ...employees[0], isActive: false }, "designer")
+    ).toBe(false);
   });
 
   it("resolves exact IDs and labels to canonical assignment names", () => {
     expect(resolveEmployeeAssignment(employees, "1474", "designer")).toBe("Abul Kalam_1474");
+    expect(resolveEmployeeAssignment(employees, "1474", "qc")).toBe("Abul Kalam_1474_QC");
     expect(resolveEmployeeAssignment(employees, "md saydul islam_1060_qc", "qc")).toBe("Md. Saydul Islam_1060_QC");
     expect(resolveEmployeeAssignment(employees, "1429", "qc")).toBe("Riaz Hossain_1429_Team Leader");
-    expect(resolveEmployeeAssignment(employees, "1060", "designer")).toBeNull();
+    expect(resolveEmployeeAssignment(employees, "1060", "designer")).toBe("Md. Saydul Islam_1060");
   });
 
   it("maps only production managers and shift incharges to login roles", () => {
@@ -270,9 +277,61 @@ describe("employee-directory", () => {
     );
 
     expect(rows).toEqual([
-      { name: "Fathul Ahmed Rakib", employeeId: "1074", designation: "Assistant Production Manager" },
-      { name: "Abul Kalam Updated", employeeId: "1474", designation: "Graphic Designer" },
+      {
+        name: "Fathul Ahmed Rakib",
+        employeeId: "1074",
+        designation: "Assistant Production Manager",
+        isActive: true,
+        joiningDate: null,
+        bloodGroup: null,
+        contactNumber: null,
+        emergencyContactNumber: null,
+        emergencyContactRelation: null,
+        email: null,
+        dateOfBirth: null,
+        presentAddress: null,
+      },
+      {
+        name: "Abul Kalam Updated",
+        employeeId: "1474",
+        designation: "Graphic Designer",
+        isActive: true,
+        joiningDate: null,
+        bloodGroup: null,
+        contactNumber: null,
+        emergencyContactNumber: null,
+        emergencyContactRelation: null,
+        email: null,
+        dateOfBirth: null,
+        presentAddress: null,
+      },
     ]);
+  });
+
+  it("parses profile columns and mixed date formats from roster CSV", () => {
+    const rows = parseEmployeeCsv(
+      [
+        "Name,ID,Designation,Joining Date,Blood,Contact Number,Emergency Contact,,Email ID,Date of Birth,Present Address,,Serial,Name,ID,Designation,Joining Date",
+        'Sakil Khan,1003,Shift Operation Manager,6-Jul-19,A+,01796746077,01776613492,Monther,sakilkhan7040@gmail.com,03-07-1999,"293 wapda, dhaka",,1,Muntasir Mehdi,1101,"Asst. Manager, Customer Support","24 May, 2022"',
+        "Md. Shawon Khan,1036,QC,10-Aug-21,AB+,01726021215,01330142569,Father,ahomed7322@gmail.com,08-07-1994,147 nilamber,,,,,,",
+      ].join("\n")
+    );
+
+    expect(rows).toHaveLength(2);
+    expect(rows.some((row) => row.employeeId === "1101")).toBe(false);
+    expect(rows[0]).toMatchObject({
+      employeeId: "1003",
+      designation: "Shift Operation Manager",
+      bloodGroup: "A+",
+      contactNumber: "01796746077",
+      emergencyContactNumber: "01776613492",
+      emergencyContactRelation: "Monther",
+      email: "sakilkhan7040@gmail.com",
+      presentAddress: "293 wapda, dhaka",
+    });
+    expect(rows[0].joiningDate?.toISOString()).toBe("2019-07-06T00:00:00.000Z");
+    expect(rows[0].dateOfBirth?.toISOString()).toBe("1999-07-03T00:00:00.000Z");
+    expect(rows[1].designation).toBe("QC");
   });
 
   it("requires employee CSV name, ID, and designation columns", () => {
@@ -419,7 +478,8 @@ describe("time tracking batches and variance", () => {
       readyToUploadAt: null,
     });
 
-    expect(qc2.minutesPerFile).toBe(1.25);
+    // 150 minutes each file (not amortized across the batch)
+    expect(qc2.minutesPerFile).toBe(150);
     expect(qc2.windowStart?.toISOString()).toBe(finalQcAt.toISOString());
     expect(qc2.windowEnd?.toISOString()).toBe(finalQcCompletedAt.toISOString());
   });
@@ -443,7 +503,8 @@ describe("time tracking batches and variance", () => {
       readyToUploadAt: null,
     });
 
-    expect(qc2.minutesPerFile).toBe(1.5);
+    // 119 × 150 min + 1 × 30 min => average 149
+    expect(qc2.minutesPerFile).toBe(149);
     expect(qc2.windowStart?.toISOString()).toBe("2026-01-01T22:00:00.000Z");
     expect(qc2.windowEnd?.toISOString()).toBe(finalQcCompletedAt.toISOString());
   });
@@ -728,16 +789,208 @@ describe("time tracking batches and variance", () => {
     const img2 = report.files.find((file) => file.workflowItemId === "img2");
     expect(img2?.allocatedProductionMinutes).toBe(14);
     expect(img2?.allocatedQc1Minutes).toBe(2);
-    expect(img2?.allocatedQc2Minutes).toBe(75);
-    expect(img2?.totalActualMinutes).toBe(91);
-    expect(img2?.gapTotalMinutes).toBe(76);
+    expect(img2?.allocatedQc2Minutes).toBe(150);
+    expect(img2?.totalActualMinutes).toBe(166);
+    expect(img2?.gapTotalMinutes).toBe(151);
     expect(report.summary.averageProductionMinutes).toBe(13);
     expect(report.summary.averageQc1Minutes).toBe(2.5);
-    expect(report.summary.averageQc2Minutes).toBe(75);
+    expect(report.summary.averageQc2Minutes).toBe(150);
     // Per-file QC stage = QC1 + QC2; average across files.
-    expect(report.summary.averageQcMinutes).toBe(77.5);
-    expect(report.summary.averageQcGapMinutes).toBe(73.5);
-    expect(report.summary.averageActualMinutes).toBe(90.5);
+    expect(report.summary.averageQcMinutes).toBe(152.5);
+    expect(report.summary.averageQcGapMinutes).toBe(148.5);
+    expect(report.summary.averageActualMinutes).toBe(165.5);
+  });
+
+  it("allocates shared production batch and sub-batch minutes across concurrent files", () => {
+    const inProgressAt = new Date("2026-07-13T10:00:00.000Z");
+    const report = buildCategoryTimeReport({
+      orderId: "batch-order",
+      folderName: "Batch Order",
+      imageCategory: "Retouch",
+      totalImageCount: 5,
+      target: null,
+      readyToUploadAt: null,
+      items: [
+        ...Array.from({ length: 2 }, (_, index) => ({
+          id: `early-${index}`,
+          baseName: `early_${index}`,
+          rawFileName: `early_${index}.tif`,
+          designerName: "Designer A",
+          qcName: null,
+          editDurationSeconds: null,
+          qcDurationSeconds: null,
+          inProgressAt,
+          needQcAt: new Date("2026-07-13T10:20:00.000Z"),
+          qcInProgressAt: null,
+          completedAt: null,
+          finalQcAt: null,
+          finalQcCompletedAt: null,
+          durationInferred: false,
+          status: "need_qc",
+          hasFinalQc: false,
+          shiftId: "shift-a",
+        })),
+        ...Array.from({ length: 3 }, (_, index) => ({
+          id: `late-${index}`,
+          baseName: `late_${index}`,
+          rawFileName: `late_${index}.tif`,
+          designerName: "Designer A",
+          qcName: null,
+          editDurationSeconds: null,
+          qcDurationSeconds: null,
+          inProgressAt,
+          needQcAt: new Date("2026-07-13T10:50:00.000Z"),
+          qcInProgressAt: null,
+          completedAt: null,
+          finalQcAt: null,
+          finalQcCompletedAt: null,
+          durationInferred: false,
+          status: "need_qc",
+          hasFinalQc: false,
+          shiftId: "shift-a",
+        })),
+      ],
+    });
+
+    // Sub-batch 1: 20 min / 2 = 10. Sub-batch 2: 30 min / 3 = 10.
+    expect(report.files.filter((f) => f.workflowItemId.startsWith("early-")).every((f) => f.allocatedProductionMinutes === 10)).toBe(true);
+    expect(report.files.filter((f) => f.workflowItemId.startsWith("late-")).every((f) => f.allocatedProductionMinutes === 10)).toBe(true);
+    expect(report.summary.averageProductionMinutes).toBe(10);
+  });
+
+  it("falls back to milestone production time when transition attempts are incomplete", () => {
+    const inProgressAt = new Date("2026-07-13T10:00:00.000Z");
+    const needQcAt = new Date("2026-07-13T10:18:00.000Z");
+    const report = buildCategoryTimeReport({
+      orderId: "incomplete-transitions",
+      folderName: "Incomplete Transitions",
+      imageCategory: null,
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt: null,
+      items: [
+        {
+          id: "shadowed",
+          baseName: "shadowed",
+          rawFileName: "shadowed.tif",
+          designerName: "Designer A",
+          qcName: null,
+          editDurationSeconds: 18 * 60,
+          qcDurationSeconds: null,
+          inProgressAt,
+          needQcAt,
+          qcInProgressAt: null,
+          completedAt: null,
+          finalQcAt: null,
+          finalQcCompletedAt: null,
+          durationInferred: false,
+          status: "need_qc",
+          hasFinalQc: false,
+          stageAttempts: [
+            {
+              workflowItemId: "shadowed",
+              stage: "production",
+              attemptNumber: 1,
+              correctionCycle: 0,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: inProgressAt,
+              completedAt: null,
+              completionStatus: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(report.files[0]?.allocatedProductionMinutes).toBe(18);
+  });
+
+  it("sums QC1 pause/resume segments around Need Correction and keeps production cycles additive", () => {
+    const report = buildCategoryTimeReport({
+      orderId: "pause-resume",
+      folderName: "Pause Resume",
+      imageCategory: null,
+      totalImageCount: 1,
+      target: null,
+      readyToUploadAt: null,
+      items: [
+        {
+          id: "paused",
+          baseName: "paused",
+          rawFileName: "paused.tif",
+          designerName: "Designer A",
+          qcName: "QC A",
+          editDurationSeconds: null,
+          qcDurationSeconds: null,
+          inProgressAt: null,
+          qcInProgressAt: null,
+          inQcAt: null,
+          needQcAt: null,
+          completedAt: null,
+          finalQcAt: null,
+          finalQcCompletedAt: null,
+          durationInferred: false,
+          status: "completed",
+          hasFinalQc: false,
+          correctionCount: 1,
+          stageAttempts: [
+            {
+              workflowItemId: "paused",
+              stage: "production",
+              attemptNumber: 1,
+              correctionCycle: 0,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:00:00.000Z"),
+              completedAt: new Date("2026-07-13T10:12:00.000Z"),
+              completionStatus: "need_qc",
+            },
+            {
+              workflowItemId: "paused",
+              stage: "production",
+              attemptNumber: 2,
+              correctionCycle: 1,
+              employeeName: "Designer A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:30:00.000Z"),
+              completedAt: new Date("2026-07-13T10:36:00.000Z"),
+              completionStatus: "need_qc",
+            },
+            {
+              workflowItemId: "paused",
+              stage: "qc1",
+              attemptNumber: 1,
+              correctionCycle: 0,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:12:00.000Z"),
+              completedAt: new Date("2026-07-13T10:18:00.000Z"),
+              completionStatus: "rejected",
+            },
+            {
+              workflowItemId: "paused",
+              stage: "qc1",
+              attemptNumber: 2,
+              correctionCycle: 1,
+              employeeName: "QC A",
+              shiftId: "shift-a",
+              startedAt: new Date("2026-07-13T10:36:00.000Z"),
+              completedAt: new Date("2026-07-13T10:40:00.000Z"),
+              completionStatus: "approved",
+            },
+          ],
+        },
+      ],
+    });
+
+    const file = report.files[0]!;
+    expect(file.productionAttempts.map((a) => a.minutes)).toEqual([12, 6]);
+    expect(file.productionAttempts[1]?.isCorrection).toBe(true);
+    expect(file.qc1Attempts.map((a) => a.minutes)).toEqual([6, 4]);
+    expect(file.allocatedProductionMinutes).toBe(18);
+    expect(file.allocatedQc1Minutes).toBe(10);
+    expect(file.correctionCount).toBe(1);
   });
 
   it("sums partial stage minutes into total when QC stages are incomplete", () => {
@@ -850,6 +1103,7 @@ describe("time tracking batches and variance", () => {
     const file = report.files[0]!;
     expect(file.correctionCount).toBe(1);
     expect(file.productionAttempts.map((attempt) => attempt.minutes)).toEqual([10, 5]);
+    expect(file.productionAttempts.map((attempt) => attempt.isCorrection)).toEqual([false, true]);
     expect(file.qc1Attempts.map((attempt) => attempt.minutes)).toEqual([4, 3]);
     expect(file.allocatedProductionMinutes).toBe(15);
     expect(file.allocatedQc1Minutes).toBe(7);
@@ -978,8 +1232,8 @@ describe("time tracking batches and variance", () => {
         qc1BatchKey: null,
         qc1BatchSize: 1,
         correctionCount: 0,
-        productionAttempts: [{ attemptNumber: 1, minutes: 10, batchSize: 1 }],
-        qc1Attempts: [{ attemptNumber: 1, minutes: 4, batchSize: 1 }],
+        productionAttempts: [{ attemptNumber: 1, minutes: 10, batchSize: 1, isCorrection: false }],
+        qc1Attempts: [{ attemptNumber: 1, minutes: 4, batchSize: 1, isCorrection: false }],
         rawProductionMinutes: 10,
         rawQc1Minutes: 4,
         rawQc2Minutes: null,
@@ -1283,6 +1537,27 @@ describe("order progress", () => {
         { status: "completed", hasFinalQc: true },
         { status: "completed", hasFinalQc: true },
       ], 2)
+    ).toBe(true);
+  });
+
+  it("excludes reference files from QC progress and completion gates", () => {
+    const items = [
+      { status: "completed", hasFinalQc: false },
+      { status: "not_started", hasFinalQc: false, isReference: true },
+      { status: "in_progress", hasFinalQc: false },
+    ];
+    // totalImageCount already excludes the reference file
+    expect(computeCategoryQcProgress(items, 2)).toBe(50);
+    expect(isCategoryQcComplete(items, 2)).toBe(false);
+    expect(
+      isCategoryQcComplete(
+        [
+          { status: "completed", hasFinalQc: false },
+          { status: "completed", hasFinalQc: false },
+          { status: "not_started", hasFinalQc: false, isReference: true },
+        ],
+        2
+      )
     ).toBe(true);
   });
 
@@ -1630,6 +1905,16 @@ describe("order-overview", () => {
     expect(counts.final_qc).toBe(1);
   });
 
+  it("buckets reference files separately from production status", () => {
+    const counts = computeStatusCounts([
+      { id: "1", status: "not_started", hasFinalQc: false, isReference: true, rawFileName: "ref.tif", designerName: "Ada_1", qcName: null },
+      { id: "2", status: "in_progress", hasFinalQc: false, rawFileName: "work.tif", designerName: null, qcName: null },
+    ]);
+    expect(counts.reference).toBe(1);
+    expect(counts.in_progress).toBe(1);
+    expect(counts.not_started).toBeUndefined();
+  });
+
   it("summarizes file issues and unreclaimed reverts", () => {
     const issues = computeIssueSummary(
       [
@@ -1859,6 +2144,218 @@ describe("admin-analytics helpers", () => {
     );
     expect(clients[0]?.name).toBe("Acme");
     expect(clients[0]?.value).toBe(2);
+  });
+
+  it("builds top-20 client volume, target vs output, and manpower pace summaries", async () => {
+    const {
+      buildClientVolumeSummary,
+      buildTargetVsOutputSummary,
+      buildManpowerPaceSummary,
+    } = await import("@/lib/admin-analytics");
+
+    const manyClients = Array.from({ length: 25 }, (_, index) => ({
+      clientName: `Client ${index + 1}`,
+    }));
+    // Add volume to first clients
+    manyClients.push(
+      { clientName: "Client 1" },
+      { clientName: "Client 1" },
+      { clientName: "Client 2" }
+    );
+    const clientSummary = buildClientVolumeSummary(manyClients, 20);
+    expect(clientSummary.byVolume).toHaveLength(20);
+    expect(clientSummary.byVolume[0]?.name).toBe("Client 1");
+    expect(clientSummary.byVolume[0]?.value).toBe(3);
+    expect(clientSummary.top).toEqual(clientSummary.byVolume);
+    expect(clientSummary.totalClientsInWindow).toBe(25);
+    expect(clientSummary.totalFilesInWindow).toBe(28);
+
+    const targetVsOutput = buildTargetVsOutputSummary(
+      {
+        eligibleFiles: 10,
+        achievedFiles: 7,
+        achievementRatePercent: 70,
+        earnedStandardMinutes: 100,
+        elapsedMinutes: 125,
+        elapsedEfficiencyPercent: 80,
+      },
+      {
+        activeFiles: 0,
+        qcInProgress: 0,
+        editsStarted: 12,
+        submittedToQc: 10,
+        qcCompleted: 8,
+        finalQc: 0,
+      }
+    );
+    expect(targetVsOutput.missedFiles).toBe(3);
+    expect(targetVsOutput.elapsedEfficiencyPercent).toBe(80);
+    expect(targetVsOutput.editsStarted).toBe(12);
+
+    const manpower = buildManpowerPaceSummary(
+      [
+        {
+          employeeId: "1",
+          name: "A",
+          designation: null,
+          rosterShift: null,
+          roles: ["designer"],
+          filesStarted: 0,
+          filesSubmitted: 1,
+          filesQcCompleted: 0,
+          filesActive: 0,
+          avgEditMinutes: null,
+          avgQcMinutes: null,
+          avgProductionGapMinutes: null,
+          slowFiles: 0,
+          reverts: 0,
+          corrections: 0,
+          wrongFolder: 0,
+          overtimeSeconds: 0,
+          paceStatus: "slow",
+          files: [],
+        },
+        {
+          employeeId: "2",
+          name: "B",
+          designation: null,
+          rosterShift: null,
+          roles: ["designer"],
+          filesStarted: 0,
+          filesSubmitted: 1,
+          filesQcCompleted: 0,
+          filesActive: 0,
+          avgEditMinutes: null,
+          avgQcMinutes: null,
+          avgProductionGapMinutes: null,
+          slowFiles: 0,
+          reverts: 0,
+          corrections: 0,
+          wrongFolder: 0,
+          overtimeSeconds: 0,
+          paceStatus: "pro_active",
+          files: [],
+        },
+        {
+          employeeId: "3",
+          name: "C",
+          designation: null,
+          rosterShift: null,
+          roles: ["qc"],
+          filesStarted: 0,
+          filesSubmitted: 0,
+          filesQcCompleted: 0,
+          filesActive: 0,
+          avgEditMinutes: null,
+          avgQcMinutes: null,
+          avgProductionGapMinutes: null,
+          slowFiles: 0,
+          reverts: 0,
+          corrections: 0,
+          wrongFolder: 0,
+          overtimeSeconds: 0,
+          paceStatus: "idle",
+          files: [],
+        },
+      ],
+      5,
+      2
+    );
+    expect(manpower.withoutTrackedActivity).toBe(3);
+    expect(manpower.pace.slow).toBe(1);
+    expect(manpower.pace.pro_active).toBe(1);
+    expect(manpower.pace.idle).toBe(1);
+    expect(manpower.pace.active).toBe(0);
+  });
+
+  it("ranks clients by edit-time achievement with min eligible sample", async () => {
+    const { buildClientPerformanceSummary } = await import("@/lib/admin-analytics");
+    const window = {
+      windowStart: new Date("2026-07-15T08:00:00"),
+      windowEnd: new Date("2026-07-15T16:00:00"),
+    };
+    const needQcAt = new Date("2026-07-15T10:00:00");
+
+    const rows = buildClientPerformanceSummary(
+      [
+        // Strong performer: 3/3 met
+        ...Array.from({ length: 3 }, () => ({
+          needQcAt,
+          editDurationSeconds: 8 * 60,
+          targetEditMinutes: null,
+          order: {
+            clientName: "Best Co",
+            avgEditMinutes: 10,
+            productionMinutesPerImage: 10,
+            qcMinutesPerImage: 2,
+          },
+        })),
+        // Weaker: 1/3 met — should rank below Best Co
+        {
+          needQcAt,
+          editDurationSeconds: 8 * 60,
+          targetEditMinutes: null,
+          order: {
+            clientName: "Mixed Co",
+            avgEditMinutes: 10,
+            productionMinutesPerImage: 10,
+            qcMinutesPerImage: 2,
+          },
+        },
+        {
+          needQcAt,
+          editDurationSeconds: 15 * 60,
+          targetEditMinutes: null,
+          order: {
+            clientName: "Mixed Co",
+            avgEditMinutes: 10,
+            productionMinutesPerImage: 10,
+            qcMinutesPerImage: 2,
+          },
+        },
+        {
+          needQcAt,
+          editDurationSeconds: 15 * 60,
+          targetEditMinutes: null,
+          order: {
+            clientName: "Mixed Co",
+            avgEditMinutes: 10,
+            productionMinutesPerImage: 10,
+            qcMinutesPerImage: 2,
+          },
+        },
+        // Below min sample — excluded
+        {
+          needQcAt,
+          editDurationSeconds: 5 * 60,
+          targetEditMinutes: null,
+          order: {
+            clientName: "Tiny Co",
+            avgEditMinutes: 10,
+            productionMinutesPerImage: 10,
+            qcMinutesPerImage: 2,
+          },
+        },
+        {
+          needQcAt,
+          editDurationSeconds: 5 * 60,
+          targetEditMinutes: null,
+          order: {
+            clientName: "Tiny Co",
+            avgEditMinutes: 10,
+            productionMinutesPerImage: 10,
+            qcMinutesPerImage: 2,
+          },
+        },
+      ],
+      window,
+      20
+    );
+
+    expect(rows.map((row) => row.name)).toEqual(["Best Co", "Mixed Co"]);
+    expect(rows[0]?.value).toBe(100);
+    expect(rows[1]?.value).toBeCloseTo(33.33, 1);
+    expect(rows[0]?.subtitle).toContain("3 files");
   });
 });
 

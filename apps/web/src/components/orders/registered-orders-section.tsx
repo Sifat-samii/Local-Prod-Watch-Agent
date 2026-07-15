@@ -48,6 +48,7 @@ interface Order {
   status: string;
   avgEditMinutes: number;
   totalImageCount: number;
+  shift?: { id: string; name: string } | null;
   assignedDesigners: { id: string; designerName: string }[];
   assignedQcs: { id: string; qcName: string }[];
   workflowItems: WorkflowItem[];
@@ -73,6 +74,7 @@ interface MainOrder {
   finalDoneRootPath: string | null;
   status: string;
   readyToUploadAt: string | null;
+  registrationShift?: { id: string | null; name: string | null } | null;
   categories: Order[];
   display: MainOrderDisplay;
 }
@@ -110,7 +112,7 @@ function MainOrderPanel({
   onRemoveAssignment: (orderId: string, assignmentId: string, assignmentType?: "designer" | "qc") => void;
   onReadyToUpload: (mainOrderId: string) => void;
   onPriorityChange: (orderId: string, isPriority: boolean) => void | Promise<void>;
-  onDeleted: () => void;
+  onDeleted: (orderId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(true);
   const sortedCategories = [...mainOrder.categories].sort((a, b) => {
@@ -134,8 +136,18 @@ function MainOrderPanel({
               <span className="font-semibold text-foreground">{mainOrder.mainFolderName}</span>
             </button>
             <PathWithCopy path={mainOrder.mainFolderPath} className="mt-1 ml-6" />
-            {mainOrder.clientName && (
-              <div className="text-xs text-muted mt-1 ml-6">Client: {mainOrder.clientName}</div>
+            {(mainOrder.clientName || mainOrder.registrationShift?.name) && (
+              <div className="text-xs text-muted mt-1 ml-6 flex flex-wrap gap-x-3 gap-y-0.5">
+                {mainOrder.clientName && <span>Client: {mainOrder.clientName}</span>}
+                {mainOrder.registrationShift?.name && (
+                  <span>
+                    Registered shift:{" "}
+                    <span className="font-medium text-foreground">
+                      {mainOrder.registrationShift.name}
+                    </span>
+                  </span>
+                )}
+              </div>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -215,7 +227,7 @@ function RegisteredOrderCard({
   onAssign: (id: string, names: string[], assignmentType?: "designer" | "qc") => void;
   onRemoveAssignment: (orderId: string, assignmentId: string, assignmentType?: "designer" | "qc") => void;
   onPriorityChange: (orderId: string, isPriority: boolean) => void | Promise<void>;
-  onDeleted: () => void;
+  onDeleted: (orderId: string) => void;
 }) {
   const [savingPriority, setSavingPriority] = useState(false);
   const display = order.display;
@@ -251,6 +263,12 @@ function RegisteredOrderCard({
           <PathWithCopy path={order.folderPath} className="mt-0.5" />
           <div className="text-xs mt-2 flex flex-wrap items-center gap-2">
             <span className="text-muted">{order.totalImageCount} images</span>
+            {order.shift?.name && (
+              <span className="text-muted">
+                Registered shift:{" "}
+                <span className="font-medium text-foreground">{order.shift.name}</span>
+              </span>
+            )}
             <OrderTargetBadges order={order} />
             <StatusBadge
               status={
@@ -276,7 +294,11 @@ function RegisteredOrderCard({
             className="w-fit"
             onChange={(checked) => void handlePriorityChange(checked)}
           />
-          <DeleteOrderButton orderId={order.id} folderName={order.folderName} onDeleted={onDeleted} />
+          <DeleteOrderButton
+            orderId={order.id}
+            folderName={order.folderName}
+            onDeleted={() => onDeleted(order.id)}
+          />
         </div>
       </div>
 
@@ -402,6 +424,25 @@ export function RegisteredOrdersSection({ refreshKey = 0 }: { refreshKey?: numbe
 
   useRealtime(fetchOrders);
 
+  const handleOrderDeleted = useCallback(
+    (orderId: string) => {
+      // Drop the category immediately so a slow/failed full reconcile cannot leave
+      // a deleted order visible. fetchOrders confirms server state.
+      setMainOrders((current) =>
+        current
+          .map((main) => {
+            const categories = main.categories.filter((category) => category.id !== orderId);
+            if (categories.length === main.categories.length) return main;
+            if (categories.length === 0) return null;
+            return { ...main, categories };
+          })
+          .filter((main): main is MainOrder => main != null)
+      );
+      void fetchOrders();
+    },
+    [fetchOrders]
+  );
+
   async function setOrderPriority(orderId: string, nextPriority: boolean) {
     const result = await clientFetchJson(`/api/orders/${orderId}`, {
       method: "PATCH",
@@ -484,7 +525,7 @@ export function RegisteredOrdersSection({ refreshKey = 0 }: { refreshKey?: numbe
               onRemoveAssignment={removeAssignment}
               onReadyToUpload={markMainReadyToUpload}
               onPriorityChange={setOrderPriority}
-              onDeleted={() => void loadOrdersWithSync()}
+              onDeleted={handleOrderDeleted}
             />
           ))}
         </div>

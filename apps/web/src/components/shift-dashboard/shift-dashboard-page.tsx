@@ -25,10 +25,11 @@ import {
 import { cn, formatDuration } from "@/lib/utils";
 import { clientFetchJson } from "@/lib/client-fetch";
 import { formatWorkflowStatusLabel } from "@/lib/order-progress";
+import type { ShiftEmployeeWorkState } from "@/lib/shift-employee-rows";
 import {
-  resolveEmployeeWorkState,
-  type ShiftEmployeeWorkState,
-} from "@/lib/shift-employee-rows";
+  displayEmployeeWorkState,
+  EmployeeTable,
+} from "@/components/shift-dashboard/employee-table";
 
 type ShiftDashboardFilter =
   | "all"
@@ -1039,15 +1040,6 @@ function EmployeeChip({ emp, variant }: { emp: EmployeeContribution; variant: "c
   );
 }
 
-function displayEmployeeWorkState(row: ShiftEmployeeRow, nowMs: number): ShiftEmployeeWorkState {
-  return resolveEmployeeWorkState(
-    row.activeFileCount,
-    row.lastActiveAt ? new Date(row.lastActiveAt) : null,
-    row.assignedOrderCount,
-    new Date(nowMs)
-  );
-}
-
 function summarizeWorkStatesFromRows(
   rows: ShiftEmployeeRow[],
   nowMs: number
@@ -1071,93 +1063,6 @@ function summarizeWorkStatesFromRows(
     qcIdle: qcs.filter((row) => stateOf(row) === "idle").length,
     qcUnassigned: qcs.filter((row) => stateOf(row) === "unassigned").length,
   };
-}
-
-function EmployeePaceBadge({ pace }: { pace: ShiftEmployeeRow["paceStatus"] }) {
-  if (!pace) {
-    return <span className="text-muted-foreground">—</span>;
-  }
-
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium capitalize",
-        pace === "slow"
-          ? "border-danger/30 bg-danger/10 text-danger"
-          : "border-success/30 bg-success/10 text-success"
-      )}
-    >
-      {pace}
-    </span>
-  );
-}
-
-function EmployeeTable({ rows, nowMs }: { rows: ShiftEmployeeRow[]; nowMs: number }) {
-  if (rows.length === 0) {
-    return <EmptyState message="No employees match this filter" />;
-  }
-
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-border/60 text-left text-xs text-muted-foreground">
-            <th className="py-2 pr-3 font-medium">Name</th>
-            <th className="py-2 pr-3 font-medium">ID</th>
-            <th className="py-2 pr-3 font-medium">Designation</th>
-            <th className="py-2 pr-3 font-medium text-center">Status</th>
-            <th className="py-2 pr-3 font-medium text-center">Pace</th>
-            <th className="py-2 pr-3 font-medium text-center">Assigned orders</th>
-            <th className="py-2 pr-3 font-medium text-center">Active files</th>
-            <th className="py-2 pr-3 font-medium text-center">Total done</th>
-            <th className="py-2 font-medium text-center">Working time</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => {
-            const workState = displayEmployeeWorkState(row, nowMs);
-            return (
-              <tr
-                key={`${row.employeeKey}-${row.role}`}
-                className="border-b border-border/30 last:border-0"
-              >
-                <td className="py-2.5 pr-3 font-medium">{row.name}</td>
-                <td className="py-2.5 pr-3 tabular-nums text-muted-foreground">
-                  {row.employeeId ?? "—"}
-                </td>
-                <td className="py-2.5 pr-3 text-muted-foreground max-w-[160px] truncate">
-                  {row.designation ?? "—"}
-                </td>
-                <td className="py-2.5 pr-3 text-center">
-                  <span
-                    className={cn(
-                      "inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium capitalize",
-                      workState === "working"
-                        ? "border-success/30 bg-success/10 text-success"
-                        : workState === "idle"
-                          ? "border-border/60 bg-muted/30 text-muted-foreground"
-                          : "border-amber-500/30 bg-amber-500/10 text-amber-800"
-                    )}
-                  >
-                    {workState}
-                  </span>
-                </td>
-                <td className="py-2.5 pr-3 text-center">
-                  <EmployeePaceBadge pace={row.paceStatus} />
-                </td>
-                <td className="py-2.5 pr-3 text-center tabular-nums">{row.assignedOrderCount}</td>
-                <td className="py-2.5 pr-3 text-center tabular-nums">{row.activeFileCount}</td>
-                <td className="py-2.5 pr-3 text-center tabular-nums">{row.totalFilesWorked}</td>
-                <td className="py-2.5 text-center tabular-nums">
-                  {formatDuration(row.totalWorkingSeconds)}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
 }
 
 function formatMilestoneValue(iso: string | null) {
@@ -1412,14 +1317,20 @@ export function ShiftDashboardPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const initialLoadRef = useRef(true);
   const inFlightRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
   const activeRequestRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
 
   const load = useCallback(
     async (silent = false) => {
       const isInitial = initialLoadRef.current && !silent;
-      if (silent && (initialLoadRef.current || inFlightRef.current)) return;
+      // Coalesce SSE/poll refreshes that arrive while a build is in flight; replay once it finishes.
+      if (silent && (initialLoadRef.current || inFlightRef.current)) {
+        pendingRefreshRef.current = true;
+        return;
+      }
       if (!silent && inFlightRef.current) activeRequestRef.current?.abort();
+      if (!silent) pendingRefreshRef.current = false;
 
       const controller = new AbortController();
       const requestId = requestIdRef.current + 1;
@@ -1452,6 +1363,10 @@ export function ShiftDashboardPage() {
             setLoading(false);
             initialLoadRef.current = false;
           }
+          if (pendingRefreshRef.current) {
+            pendingRefreshRef.current = false;
+            void load(true);
+          }
         }
       }
     },
@@ -1466,8 +1381,8 @@ export function ShiftDashboardPage() {
     return () => activeRequestRef.current?.abort();
   }, []);
 
-  // The dashboard payload is intentionally broad; SSE handles status changes, polling is only a fallback.
-  useRealtime(useCallback(() => load(true), [load]), { pollMs: 0 });
+  // SSE drives instant updates; 30s poll is a safety net when the floor is quiet or SSE reconnects.
+  useRealtime(useCallback(() => load(true), [load]), { pollMs: 30_000 });
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 15_000);
@@ -1597,7 +1512,7 @@ export function ShiftDashboardPage() {
                 </button>
               </div>
             </CardHeader>
-            <div className="p-4 pt-0 max-h-[720px] overflow-y-auto">
+            <div className="max-h-[720px] overflow-auto px-4 pb-4">
               {mainTab === "orders" ? (
                 (data.mainOrderGroups?.length ?? 0) === 0 ? (
                   <EmptyState message="No orders match this filter" />

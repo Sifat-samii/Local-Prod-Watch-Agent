@@ -71,7 +71,10 @@ export type FileTimeBreakdown = {
 export type FileAttemptTimeBreakdown = {
   attemptNumber: number;
   minutes: number;
+  /** Divisor used for this attempt's minutes (sub-batch size, else start-batch size). */
   batchSize: number;
+  /** True when this attempt is a post-correction rework cycle. */
+  isCorrection: boolean;
 };
 
 export type BatchSummary = {
@@ -384,11 +387,33 @@ function legacyAttemptForStage(
 function attemptsForStage(items: TimeTrackingItemInput[], stage: TimeTrackingStage): StageAttemptInput[] {
   return items.flatMap((item) => {
     const persisted = item.stageAttempts?.filter((attempt) => attempt.stage === stage) ?? [];
-    if (persisted.length > 0) {
-      return stage === "qc1"
-        ? persisted.filter((attempt) => attempt.completionStatus !== "reverted")
-        : persisted;
+
+    if (stage === "qc1") {
+      // Rejected = QC1 pause at Need Correction (counts). Reverted = discard that QC span.
+      const usable = persisted.filter((attempt) => attempt.completionStatus !== "reverted");
+      const completed = usable.filter(
+        (attempt) => attempt.startedAt != null && attempt.completedAt != null
+      );
+      if (completed.length > 0) return usable;
+      const legacy = legacyAttemptForStage(item, stage);
+      if (legacy.startedAt != null && legacy.completedAt != null) return [legacy];
+      return usable.length > 0 ? usable : [legacy];
     }
+
+    if (stage === "production") {
+      const completed = persisted.filter(
+        (attempt) => attempt.startedAt != null && attempt.completedAt != null
+      );
+      // Prefer completed In Progress → Need QC attempts (including correction cycles).
+      if (completed.length > 0) return persisted;
+      // Incomplete transition/event history must not hide milestone production time.
+      const legacy = legacyAttemptForStage(item, stage);
+      if (legacy.startedAt != null && legacy.completedAt != null) return [legacy];
+      return persisted.length > 0 ? persisted : [legacy];
+    }
+
+    // QC2: Final QC → Final QC Completed (prefer persisted, else milestones).
+    if (persisted.length > 0) return persisted;
     return [legacyAttemptForStage(item, stage)];
   });
 }
@@ -438,7 +463,10 @@ function attemptBreakdowns(
     .map((allocation) => ({
       attemptNumber: allocation.attemptNumber,
       minutes: roundMinutes(secondsToMinutes(allocation.allocatedSeconds!)),
-      batchSize: allocation.batchSize,
+      // Show the divisor that produced this attempt's minutes.
+      batchSize: allocation.subBatchSize ?? allocation.batchSize,
+      // Only real Need Correction cycles — not Need QC undo/resubmit.
+      isCorrection: (allocation.correctionCycle ?? 0) > 0,
     }));
 }
 

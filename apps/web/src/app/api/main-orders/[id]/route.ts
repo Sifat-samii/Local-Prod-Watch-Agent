@@ -25,7 +25,7 @@ export async function PATCH(
       include: {
         categoryOrders: {
           include: {
-            workflowItems: { select: { status: true, hasFinalQc: true } },
+            workflowItems: { select: { status: true, hasFinalQc: true, isReference: true } },
           },
         },
       },

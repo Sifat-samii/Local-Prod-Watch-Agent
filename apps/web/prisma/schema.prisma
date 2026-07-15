@@ -33,12 +33,21 @@ model User {
 }
 
 model Employee {
-  id          String   @id @default(cuid())
-  employeeId  String   @unique
-  name        String
-  designation String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                       String    @id @default(cuid())
+  employeeId               String    @unique
+  name                     String
+  designation              String
+  isActive                 Boolean   @default(true)
+  joiningDate              DateTime?
+  bloodGroup               String?
+  contactNumber            String?
+  emergencyContactNumber   String?
+  emergencyContactRelation String?
+  email                    String?
+  dateOfBirth              DateTime?
+  presentAddress           String?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
 
   weeklyShiftAssignments   WeeklyShiftAssignment[]
   overtimeSessions         OvertimeSession[]
@@ -51,6 +60,7 @@ model Employee {
 
   @@index([name])
   @@index([designation])
+  @@index([isActive])
 }
 
 model Shift {
@@ -311,6 +321,7 @@ model WorkflowItem {
   finalQcRelativePath    String?
   deliveryFileName       String?
   isReverted             Boolean   @default(false)
+  isReference            Boolean   @default(false)
   hasWrongFolderStatus   Boolean   @default(false)
   wrongFolderDetails     String?
   wrongFolderAt          DateTime?

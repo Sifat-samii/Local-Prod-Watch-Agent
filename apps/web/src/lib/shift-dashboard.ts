@@ -478,7 +478,7 @@ export async function buildShiftDashboard(
     /* Live OT markers are monitoring-only; never block dashboard reads. */
   });
 
-  const [categoryOrdersRaw, shiftEvents, openFlags, unreviewedReverts, overtimeSessions, activeMainOrdersCount, closedMainOrdersCount, roster] =
+  const [categoryOrdersRaw, shiftEvents, openFlags, unreviewedReverts, overtimeSessions, closedMainOrdersCount, roster] =
     await Promise.all([
       prisma.order.findMany({
         where: { mainOrderId: { not: null } },
@@ -561,10 +561,7 @@ export async function buildShiftDashboard(
       }),
       getOvertimeSessionsForWorkDate(window.workDate),
       prisma.mainOrder.count({
-        where: { status: { not: "ready_to_upload" } },
-      }),
-      prisma.mainOrder.count({
-        where: { status: "ready_to_upload" },
+        where: { status: { in: ["ready_to_upload", "uploaded"] } },
       }),
       getShiftRosterForDashboard(now),
     ]);
@@ -654,6 +651,13 @@ export async function buildShiftDashboard(
       }),
     });
   }
+
+  // Match "Main Orders active" to mains that still have production-active categories on the floor.
+  const activeMainOrdersCount = new Set(
+    allCategoryRows
+      .map((row) => row.mainOrderId)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+  ).size;
 
   const filteredOrders = filterOrdersForDashboard(allCategoryRows, filter);
 

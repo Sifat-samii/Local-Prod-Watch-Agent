@@ -2,7 +2,12 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import fs from "fs/promises";
 import path from "path";
-import { getLoginRoleForDesignation, parseEmployeeCsv } from "../src/lib/employee-directory";
+import {
+  LOGIN_ADMIN_EMPLOYEES,
+  getLoginRoleForDesignation,
+  parseEmployeeCsv,
+  toEmployeeUpsertData,
+} from "../src/lib/employee-directory";
 
 const prisma = new PrismaClient();
 
@@ -14,19 +19,22 @@ function csvPath(): string {
 
 async function main() {
   const csv = await fs.readFile(csvPath(), "utf8");
-  const employees = parseEmployeeCsv(csv);
+  const fromCsv = parseEmployeeCsv(csv);
+  const byId = new Map(fromCsv.map((employee) => [employee.employeeId, employee]));
+  for (const employee of LOGIN_ADMIN_EMPLOYEES) {
+    byId.set(employee.employeeId, { ...employee, isActive: true });
+  }
+  const employees = [...byId.values()];
   const passwordHash = await bcrypt.hash("password", 10);
   let loginUsers = 0;
 
   await prisma.$transaction(async (tx) => {
     for (const employee of employees) {
+      const data = toEmployeeUpsertData(employee);
       await tx.employee.upsert({
         where: { employeeId: employee.employeeId },
-        create: employee,
-        update: {
-          name: employee.name,
-          designation: employee.designation,
-        },
+        create: { employeeId: employee.employeeId, ...data },
+        update: data,
       });
 
       const role = getLoginRoleForDesignation(employee.designation);
@@ -45,9 +53,14 @@ async function main() {
       });
       loginUsers++;
     }
+
+    await tx.employee.updateMany({
+      where: { employeeId: { notIn: employees.map((employee) => employee.employeeId) } },
+      data: { isActive: false },
+    });
   });
 
-  console.log(`Imported ${employees.length} employees and ensured ${loginUsers} login users.`);
+  console.log(`Imported ${employees.length} active employees and ensured ${loginUsers} login users.`);
 }
 
 main()

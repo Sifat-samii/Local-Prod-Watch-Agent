@@ -23,6 +23,15 @@
 19. After every file in an arranged category has Final QC, QC presses **Complete QC2**. This records `finalQcCompletedAt` and changes eligible workflow items and the category order to `final_qc_completed`; the main order aggregates that state when all categories are complete.
 20. Ready to Upload is a manual **main-order** action after every category has completed QC2; only the main order status becomes `ready_to_upload`.
 
+### Reference files
+
+After registration, Shift Incharge / Admin can open Live Workflow and use **Mark reference** to flag inventory images that must not go through production (reference / guide files that stay in designer folders).
+
+- Marked items set `WorkflowItem.isReference = true` and are removed from `Order.totalImageCount` (the production denominator).
+- Progress bars, QC completeness gates, QC2 readiness, and time-tracking reports exclude reference files.
+- State transitions are not applied to reference files; when they sit in a designer folder, only the designer name is recorded for display.
+- Reference rows in Live Workflow show a **Reference** badge and the designer name only (no QC / age / target tracking).
+
 There is no active `in_qc` status.
 
 Agent watches deactivate when an order reaches a closed lifecycle state such as Ready to Upload or `uploaded`. The `AgentWatch.active` flag is the switch: rows are preserved for history, the watch-agent polls only active rows, and re-registration sets `active: true` again.

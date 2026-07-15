@@ -10,6 +10,7 @@ import {
 import type { ParsedAdminFilters } from "./admin-filters";
 import type { AnalyticsRequestContext } from "./analytics/request-context";
 import { analyticsRepository } from "./analytics/repositories/analytics-repository";
+import { resolveOrderTargetTimes } from "./time-tracking";
 
 export type AdminOverviewKpis = {
   activeMainOrders: number;
@@ -76,6 +77,37 @@ export type AdminOverview = {
       p75EditMinutes: number | null;
       targetAchievementPercent: number | null;
       sampleSize: number;
+    };
+    clients: {
+      byVolume: AdminLeaderboardRow[];
+      byPerformance: AdminLeaderboardRow[];
+      /** @deprecated Prefer byVolume — kept for any callers still reading `top`. */
+      top: AdminLeaderboardRow[];
+      totalClientsInWindow: number;
+      totalFilesInWindow: number;
+    };
+    targetVsOutput: {
+      eligibleFiles: number;
+      achievedFiles: number;
+      missedFiles: number;
+      achievementRatePercent: number | null;
+      earnedStandardMinutes: number;
+      elapsedMinutes: number;
+      elapsedEfficiencyPercent: number | null;
+      editsStarted: number;
+      submittedToQc: number;
+      qcCompleted: number;
+    };
+    manpower: {
+      rosterOnDuty: number;
+      withActivity: number;
+      withoutTrackedActivity: number;
+      pace: {
+        idle: number;
+        active: number;
+        slow: number;
+        pro_active: number;
+      };
     };
     workforce: {
       activeDesigners: number;
@@ -158,6 +190,146 @@ export function buildTopClientsByVolume(
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
     .map(([name, value]) => ({ id: name, name, value }));
+}
+
+export function buildClientVolumeSummary(
+  files: Array<{ clientName: string | null }>,
+  limit = 20,
+  byPerformance: AdminLeaderboardRow[] = []
+): AdminOverview["commandCenter"]["clients"] {
+  const totals = new Map<string, number>();
+  for (const file of files) {
+    const client = file.clientName?.trim() || "Unknown";
+    totals.set(client, (totals.get(client) ?? 0) + 1);
+  }
+  const byVolume = [...totals.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([name, value]) => ({ id: name, name, value }));
+  return {
+    byVolume,
+    byPerformance,
+    top: byVolume,
+    totalClientsInWindow: totals.size,
+    totalFilesInWindow: files.length,
+  };
+}
+
+const CLIENT_PERFORMANCE_MIN_ELIGIBLE = 3;
+
+function roundMinutes(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export type ClientPerformanceItemInput = {
+  needQcAt: Date | null;
+  editDurationSeconds: number | null;
+  targetEditMinutes: number | null;
+  order: {
+    clientName: string | null;
+    avgEditMinutes: number;
+    productionMinutesPerImage?: number | null;
+    qcMinutesPerImage?: number | null;
+  };
+};
+
+export function buildClientPerformanceSummary(
+  items: ClientPerformanceItemInput[],
+  window: { windowStart: Date; windowEnd: Date },
+  limit = 20,
+  minEligible = CLIENT_PERFORMANCE_MIN_ELIGIBLE
+): AdminLeaderboardRow[] {
+  type Acc = {
+    eligible: number;
+    achieved: number;
+    gapSum: number;
+    gapCount: number;
+  };
+  const byClient = new Map<string, Acc>();
+
+  for (const item of items) {
+    if (!item.needQcAt || !isWithinWindow(item.needQcAt, window)) continue;
+    const editMinutes =
+      item.editDurationSeconds != null ? roundMinutes(item.editDurationSeconds / 60) : null;
+    const target = resolveOrderTargetTimes(item.order);
+    const targetProduction =
+      target?.productionMinutesPerImage ?? item.targetEditMinutes ?? item.order.avgEditMinutes ?? null;
+    if (editMinutes == null || targetProduction == null || !Number.isFinite(editMinutes) || !Number.isFinite(targetProduction)) {
+      continue;
+    }
+    if (editMinutes < 0 || targetProduction < 0) continue;
+
+    const client = item.order.clientName?.trim() || "Unknown";
+    const acc = byClient.get(client) ?? { eligible: 0, achieved: 0, gapSum: 0, gapCount: 0 };
+    acc.eligible += 1;
+    if (editMinutes <= targetProduction) acc.achieved += 1;
+    const gap = roundMinutes(editMinutes - targetProduction);
+    acc.gapSum += gap;
+    acc.gapCount += 1;
+    byClient.set(client, acc);
+  }
+
+  return [...byClient.entries()]
+    .filter(([, acc]) => acc.eligible >= minEligible)
+    .map(([name, acc]) => {
+      const achievementRatePercent = roundMinutes((acc.achieved / acc.eligible) * 100);
+      const avgGapMinutes = acc.gapCount > 0 ? roundMinutes(acc.gapSum / acc.gapCount) : null;
+      return {
+        id: name,
+        name,
+        value: achievementRatePercent,
+        subtitle:
+          avgGapMinutes == null
+            ? `${acc.eligible} files`
+            : `${acc.eligible} files · gap ${avgGapMinutes}m`,
+        eligibleFiles: acc.eligible,
+        avgGapMinutes,
+      };
+    })
+    .sort((a, b) => {
+      if (b.value !== a.value) return b.value - a.value;
+      if (b.eligibleFiles !== a.eligibleFiles) return b.eligibleFiles - a.eligibleFiles;
+      return (a.avgGapMinutes ?? 0) - (b.avgGapMinutes ?? 0);
+    })
+    .slice(0, limit)
+    .map(({ id, name, value, subtitle }) => ({ id, name, value, subtitle }));
+}
+
+export function buildTargetVsOutputSummary(
+  targets: PerformanceReport["canonicalMetrics"]["targets"],
+  throughput: PerformanceReport["shiftSummary"]["throughput"]
+): AdminOverview["commandCenter"]["targetVsOutput"] {
+  const eligibleFiles = targets.eligibleFiles;
+  const achievedFiles = targets.achievedFiles;
+  return {
+    eligibleFiles,
+    achievedFiles,
+    missedFiles: Math.max(0, eligibleFiles - achievedFiles),
+    achievementRatePercent: targets.achievementRatePercent,
+    earnedStandardMinutes: targets.earnedStandardMinutes,
+    elapsedMinutes: targets.elapsedMinutes,
+    elapsedEfficiencyPercent: targets.elapsedEfficiencyPercent,
+    editsStarted: throughput.editsStarted,
+    submittedToQc: throughput.submittedToQc,
+    qcCompleted: throughput.qcCompleted,
+  };
+}
+
+export function buildManpowerPaceSummary(
+  employees: EmployeePerformanceRow[],
+  rosterOnDuty: number,
+  withActivity: number
+): AdminOverview["commandCenter"]["manpower"] {
+  const pace = { idle: 0, active: 0, slow: 0, pro_active: 0 };
+  for (const employee of employees) {
+    pace[employee.paceStatus] += 1;
+  }
+  return {
+    rosterOnDuty,
+    withActivity,
+    withoutTrackedActivity: Math.max(0, rosterOnDuty - withActivity),
+    pace,
+  };
 }
 
 export async function buildAdminOverview(
@@ -298,6 +470,22 @@ export async function buildAdminOverview(
     })),
   ].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
 
+  const withoutTrackedActivity = Math.max(
+    0,
+    report.shiftSummary.roster.onDuty - report.shiftSummary.roster.employeesWithActivity
+  );
+  const byPerformance = buildClientPerformanceSummary(touchedItems, window, 20);
+  const clients = buildClientVolumeSummary(clientFiles, 20, byPerformance);
+  const targetVsOutput = buildTargetVsOutputSummary(
+    report.canonicalMetrics.targets,
+    report.shiftSummary.throughput
+  );
+  const manpower = buildManpowerPaceSummary(
+    report.employees,
+    report.shiftSummary.roster.onDuty,
+    report.shiftSummary.roster.employeesWithActivity
+  );
+
   return {
     filters: {
       workDate: report.window.workDate,
@@ -326,7 +514,7 @@ export async function buildAdminOverview(
     hourlySeries: report.hourlySeries,
     statusDistribution: aggregateStatusDistribution(statusCounts),
     topEmployees: buildTopEmployeesBySubmissions(report.employees),
-    topClients: buildTopClientsByVolume(clientFiles),
+    topClients: clients.byVolume,
     attention: attention.slice(0, 25),
     commandCenter: {
       workflow,
@@ -338,14 +526,14 @@ export async function buildAdminOverview(
           report.canonicalMetrics.targets.achievementRatePercent,
         sampleSize: report.canonicalMetrics.editTime.sampleSize,
       },
+      clients,
+      targetVsOutput,
+      manpower,
       workforce: {
         activeDesigners,
         activeQc,
         employeesWorking,
-        withoutTrackedActivity: Math.max(
-          0,
-          report.shiftSummary.roster.onDuty - report.shiftSummary.roster.employeesWithActivity
-        ),
+        withoutTrackedActivity,
         activeOvertime: report.shiftSummary.overtime.activeSessions,
       },
       delivery: {
@@ -360,6 +548,7 @@ export async function buildAdminOverview(
         "Workflow queues are current snapshots within the selected-window population.",
         "Ready-to-Upload portfolio count is not part of the Phase 1A Overview summary.",
         "Elapsed timing is not productive time.",
+        "Target vs achieved uses edit-time targets on submitted files, not staffing capacity.",
       ],
     },
     generatedAt: new Date().toISOString(),

@@ -63,6 +63,7 @@ interface FileAttemptTimeBreakdown {
   attemptNumber: number;
   minutes: number;
   batchSize: number;
+  isCorrection?: boolean;
 }
 
 interface FileTimeBreakdown {
@@ -289,23 +290,29 @@ function AttemptTimeCell({
     attempts.length > 0
       ? attempts
       : fallbackMinutes != null
-        ? [{ attemptNumber: 1, minutes: fallbackMinutes, batchSize: fallbackBatchSize }]
+        ? [{ attemptNumber: 1, minutes: fallbackMinutes, batchSize: fallbackBatchSize, isCorrection: false }]
         : [];
 
   if (displayedAttempts.length === 0 && correctionCount === 0) return <>—</>;
 
+  const hasCorrectionSegments =
+    correctionCount > 0 || displayedAttempts.some((attempt) => attempt.isCorrection);
+
   return (
     <div className="space-y-0.5 whitespace-nowrap">
-      {displayedAttempts.map((attempt, index) => (
-        <div key={`${attempt.attemptNumber}-${index}`} className="tabular-nums">
-          {index > 0 ? "+ " : ""}
-          {formatMinutes(attempt.minutes)}
-          {attempt.batchSize > 1 ? ` (×${attempt.batchSize})` : ""}
-        </div>
-      ))}
-      {correctionCount > 0 ? (
+      {displayedAttempts.map((attempt, index) => {
+        const showPlus = index > 0 || attempt.isCorrection === true;
+        return (
+          <div key={`${attempt.attemptNumber}-${index}`} className="tabular-nums">
+            {showPlus ? "+ " : ""}
+            {formatMinutes(attempt.minutes)}
+            {attempt.batchSize > 1 ? ` (×${attempt.batchSize})` : ""}
+          </div>
+        );
+      })}
+      {hasCorrectionSegments ? (
         <div className="pt-0.5 text-[10px] font-semibold text-warning">
-          Correction ({correctionCount}x)
+          Correction ({Math.max(correctionCount, displayedAttempts.filter((a) => a.isCorrection).length || 1)}x)
         </div>
       ) : null}
     </div>

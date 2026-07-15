@@ -97,7 +97,7 @@ type MainOrderRow = {
 };
 
 const CATEGORY_INCLUDE = {
-  workflowItems: { select: { status: true, hasFinalQc: true } },
+  workflowItems: { select: { status: true, hasFinalQc: true, isReference: true } },
   qc2ArrangeRuns: { orderBy: { startedAt: "desc" as const }, take: 1 },
 } as const;
 

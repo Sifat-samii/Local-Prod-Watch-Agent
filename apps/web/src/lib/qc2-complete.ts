@@ -132,7 +132,7 @@ export async function completeOrderQc2(
       select: {
         status: true,
         finalQcCompletedAt: true,
-        workflowItems: { select: { status: true, hasFinalQc: true } },
+        workflowItems: { select: { status: true, hasFinalQc: true, isReference: true } },
       },
     }),
     order.mainOrderId
@@ -140,7 +140,7 @@ export async function completeOrderQc2(
           where: { id: order.mainOrderId },
           include: {
             categoryOrders: {
-              include: { workflowItems: { select: { status: true, hasFinalQc: true } } },
+              include: { workflowItems: { select: { status: true, hasFinalQc: true, isReference: true } } },
             },
           },
         })

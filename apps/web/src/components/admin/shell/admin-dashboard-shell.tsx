@@ -1,10 +1,16 @@
 import { AdminNavigation } from "@/components/admin/shell/admin-navigation";
+import { AssistantLauncher } from "@/components/admin/assistant/assistant-launcher";
+import { isAssistantEnabled } from "@/lib/assistant/config";
 import type { AdminNavGroup } from "@/lib/navigation";
 import type { SessionUser } from "@/lib/session-types";
 
 /**
  * Server-rendered Admin shell. Only AdminNavigation hydrates; page content and
  * page-owned data stay outside the client navigation island.
+ *
+ * The Assistant launcher is feature-flagged (`ASSISTANT_ENABLED`). The drawer
+ * itself is click-lazy-loaded inside AssistantLauncher so overview bundles stay
+ * light when the feature is on.
  */
 export function AdminDashboardShell({
   user,
@@ -25,6 +31,7 @@ export function AdminDashboardShell({
       >
         <div className="w-full p-4 lg:p-6">{children}</div>
       </main>
+      {isAssistantEnabled() ? <AssistantLauncher /> : null}
     </div>
   );
 }

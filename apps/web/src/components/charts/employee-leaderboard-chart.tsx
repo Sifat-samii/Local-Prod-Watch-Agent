@@ -20,14 +20,21 @@ export type LeaderboardRow = {
 export function EmployeeLeaderboardChart({
   data,
   valueLabel = "Submissions",
+  height = 240,
+  emptyMessage = "No employee activity in this window",
 }: {
   data: LeaderboardRow[];
   valueLabel?: string;
+  height?: number;
+  emptyMessage?: string;
 }) {
   if (data.length === 0) {
     return (
-      <div className="flex h-[240px] items-center justify-center text-sm text-muted-foreground">
-        No employee activity in this window
+      <div
+        className="flex items-center justify-center text-sm text-muted-foreground"
+        style={{ height }}
+      >
+        {emptyMessage}
       </div>
     );
   }
@@ -39,8 +46,10 @@ export function EmployeeLeaderboardChart({
     subtitle: row.subtitle,
   }));
 
+  const chartHeight = Math.max(height, data.length * 28 + 40);
+
   return (
-    <ResponsiveContainer width="100%" height={240}>
+    <ResponsiveContainer width="100%" height={chartHeight}>
       <BarChart data={chartData} layout="vertical" margin={{ top: 4, right: 12, left: 4, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.5} horizontal={false} />
         <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} />
@@ -70,8 +79,36 @@ export function EmployeeLeaderboardChart({
   );
 }
 
-export function ClientVolumeBarChart({ data }: { data: LeaderboardRow[] }) {
+export function ClientVolumeBarChart({
+  data,
+  height = 420,
+}: {
+  data: LeaderboardRow[];
+  height?: number;
+}) {
   return (
-    <EmployeeLeaderboardChart data={data} valueLabel="Files in window" />
+    <EmployeeLeaderboardChart
+      data={data}
+      valueLabel="Files in window"
+      height={height}
+      emptyMessage="No client file volume in this window"
+    />
+  );
+}
+
+export function ClientPerformanceBarChart({
+  data,
+  height = 420,
+}: {
+  data: LeaderboardRow[];
+  height?: number;
+}) {
+  return (
+    <EmployeeLeaderboardChart
+      data={data}
+      valueLabel="Achievement %"
+      height={height}
+      emptyMessage="No clients with enough timed submissions (min 3) in this window"
+    />
   );
 }

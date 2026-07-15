@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
     const query = req.nextUrl.searchParams.get("q") ?? "";
 
     const employees = (await prisma.employee.findMany({
+      where: { isActive: true },
       orderBy: [{ name: "asc" }, { employeeId: "asc" }],
     })) as EmployeeRecord[];
     const shiftLabels = await getEmployeeShiftAssignmentLabels(

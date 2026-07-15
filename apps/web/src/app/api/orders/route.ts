@@ -68,6 +68,7 @@ const registeredWorkflowItemSelect = {
   id: true,
   status: true,
   hasFinalQc: true,
+  isReference: true,
 };
 
 type WorkflowItemQueryRow = {

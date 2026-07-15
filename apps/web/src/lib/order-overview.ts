@@ -34,6 +34,10 @@ type RevertLogInput = {
 export function computeStatusCounts(items: WorkflowItemOverviewInput[]): StatusCounts {
   const counts: StatusCounts = {};
   for (const item of items) {
+    if (item.isReference) {
+      counts.reference = (counts.reference ?? 0) + 1;
+      continue;
+    }
     const key =
       item.status === "final_qc_completed"
         ? "final_qc_completed"
@@ -45,6 +49,10 @@ export function computeStatusCounts(items: WorkflowItemOverviewInput[]): StatusC
     counts[key] = (counts[key] ?? 0) + 1;
   }
   return counts;
+}
+
+export function countReferenceFiles(items: { isReference?: boolean }[]): number {
+  return items.filter((item) => item.isReference === true).length;
 }
 
 export function computeIssueSummary(
@@ -109,6 +117,7 @@ const categoryOverviewInclude = {
       rawFileName: true,
       status: true,
       hasFinalQc: true,
+      isReference: true,
       designerName: true,
       qcName: true,
       hasWrongFolderStatus: true,
@@ -190,6 +199,7 @@ function serializeCategorySummary(order: {
   });
 
   const statusCounts = computeStatusCounts(order.workflowItems);
+  const referenceCount = countReferenceFiles(order.workflowItems);
   const issues = computeIssueSummary(
     order.workflowItems,
     order.fileRevertLogs,
@@ -207,6 +217,7 @@ function serializeCategorySummary(order: {
     status: order.status,
     avgEditMinutes: order.avgEditMinutes,
     totalImageCount: order.totalImageCount,
+    referenceCount,
     registeredAt: order.registeredAt.toISOString(),
     readyToUploadAt: order.readyToUploadAt?.toISOString() ?? null,
     finalDonePath: order.finalDonePath,
@@ -267,6 +278,7 @@ export async function getOrdersOverview(db: PrismaClient = prisma) {
         status: main.status,
         registeredAt: main.registeredAt.toISOString(),
         readyToUploadAt: main.readyToUploadAt?.toISOString() ?? null,
+        registrationShift: enriched.registrationShift,
         display: enriched.display,
         categoryCount: categories.length,
         totalImages,
@@ -298,6 +310,7 @@ export async function getOrdersOverview(db: PrismaClient = prisma) {
         status: order.status,
         registeredAt: order.registeredAt.toISOString(),
         readyToUploadAt: order.readyToUploadAt?.toISOString() ?? null,
+        registrationShift: enriched.registrationShift,
         display: enriched.display,
         categoryCount: 1,
         totalImages: category.totalImageCount,
@@ -394,6 +407,7 @@ export async function getCategoryOverviewDetail(orderId: string, db: PrismaClien
       rawFileName: item.rawFileName,
       status: item.status,
       hasFinalQc: item.hasFinalQc,
+      isReference: item.isReference,
       designerName: item.designerName,
       qcName: item.qcName,
       targetEditMinutes: item.targetEditMinutes,
