@@ -30,6 +30,8 @@ model User {
   issueOccurrencesActed    IssueOccurrence[]         @relation("IssueOccurrenceActingUser")
   issueOccurrencesOwned    IssueOccurrence[]         @relation("IssueOccurrenceOwnerUser")
   reconciliationRuns       ReconciliationRun[]       @relation("ReconciliationRunActorUser")
+  orderTimePausesPaused    OrderTimePause[]          @relation("OrderTimePausePausedBy")
+  orderTimePausesResumed   OrderTimePause[]          @relation("OrderTimePauseResumedBy")
 }
 
 model Employee {
@@ -174,6 +176,7 @@ model Order {
   finalQcCompletedById      String?
   finalQcCompletedBy        User?      @relation("OrderFinalQcCompletedBy", fields: [finalQcCompletedById], references: [id], onDelete: SetNull)
   deliveryFolderMapJson     String?
+  timeTrackingPausedAt      DateTime?
 
   assignedDesigners        OrderAssignedDesigner[]
   assignedQcs              OrderAssignedQc[]
@@ -195,6 +198,7 @@ model Order {
   qualityReviewAttempts    QualityReviewAttempt[]
   issueOccurrences         IssueOccurrence[]
   reconciliationRunItems   ReconciliationRunItem[]
+  timePauses               OrderTimePause[]
 
   @@index([mainOrderId])
   @@index([mainOrderId, registeredAt])
@@ -209,6 +213,22 @@ model Order {
   @@index([readyToUploadById])
   @@index([finalQcArrangedById])
   @@index([finalQcCompletedById])
+}
+
+model OrderTimePause {
+  id          String    @id @default(cuid())
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  pausedAt    DateTime
+  resumedAt   DateTime?
+  pausedById  String?
+  pausedBy    User?     @relation("OrderTimePausePausedBy", fields: [pausedById], references: [id], onDelete: SetNull)
+  resumedById String?
+  resumedBy   User?     @relation("OrderTimePauseResumedBy", fields: [resumedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime  @default(now())
+
+  @@index([orderId])
+  @@index([orderId, resumedAt])
 }
 
 model Client {

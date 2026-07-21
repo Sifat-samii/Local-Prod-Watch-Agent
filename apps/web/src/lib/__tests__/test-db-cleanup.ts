@@ -45,6 +45,7 @@ export async function deleteTestOrderById(orderId: string): Promise<void> {
   await prisma.orderAssignedDesigner.deleteMany({ where: { orderId } });
   await prisma.orderAssignedQc.deleteMany({ where: { orderId } });
   await prisma.orderDiscoveredDesigner.deleteMany({ where: { orderId } });
+  await prisma.orderTimePause.deleteMany({ where: { orderId } });
   await prisma.order.delete({ where: { id: orderId } });
 
   if (mainOrderId) {
