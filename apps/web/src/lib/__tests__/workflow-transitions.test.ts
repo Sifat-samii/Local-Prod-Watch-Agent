@@ -5,6 +5,7 @@ import {
   buildNeedQcSubmitPatch,
   canSubmitItemToNeedQc,
   computeEditDurationSeconds,
+  computeQcDurationSeconds,
 } from "../workflow-transitions";
 
 describe("workflow-transitions patch builders", () => {
@@ -82,5 +83,31 @@ describe("workflow-transitions patch builders", () => {
     const result = computeEditDurationSeconds(null, null, occurredAt);
     expect(result.editDurationSeconds).toBeNull();
     expect(result.durationInferred).toBe(true);
+  });
+
+  it("computeEditDurationSeconds subtracts pause overlap", () => {
+    const started = new Date("2026-07-06T09:00:00.000Z");
+    const end = new Date("2026-07-06T10:00:00.000Z");
+    const pauses = [
+      {
+        pausedAt: new Date("2026-07-06T09:10:00.000Z"),
+        resumedAt: new Date("2026-07-06T09:20:00.000Z"),
+      },
+    ];
+    const result = computeEditDurationSeconds(started, null, end, pauses);
+    expect(result.editDurationSeconds).toBe(3000);
+    expect(result.durationInferred).toBe(false);
+  });
+
+  it("computeQcDurationSeconds subtracts pause overlap", () => {
+    const qcStart = new Date("2026-07-06T09:00:00.000Z");
+    const completed = new Date("2026-07-06T09:30:00.000Z");
+    const pauses = [
+      {
+        pausedAt: new Date("2026-07-06T09:05:00.000Z"),
+        resumedAt: new Date("2026-07-06T09:15:00.000Z"),
+      },
+    ];
+    expect(computeQcDurationSeconds(qcStart, completed, pauses)).toBe(1200);
   });
 });

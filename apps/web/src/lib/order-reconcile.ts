@@ -63,6 +63,7 @@ import {
 } from "./workflow-transitions";
 import { createFileFlagWithIssue, ensureIssueForFlag } from "./issue-lifecycle";
 import { updateWorkflowItemWithFacts } from "./phase2-facts";
+import { loadOrderTimePauses } from "./order-time-pause";
 
 type LocKind = FileLocKind;
 
@@ -475,6 +476,7 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
   const targetEditMinutes = order?.avgEditMinutes ?? null;
 
   let changed = false;
+  const timePauses = await loadOrderTimePauses(orderId);
 
   const legacyCorrection = items.filter((i) => i.status === "correction_in_progress");
   for (const legacyItem of legacyCorrection) {
@@ -790,7 +792,8 @@ export async function reconcileOrderFromDisk(orderId: string, orderPath: string)
         const qcStartAt = item.qcInProgressAt ?? item.inQcAt;
         const qcDurationSeconds = computeQcDurationSeconds(
           qcStartAt,
-          item.completedAt ?? occurredAt
+          item.completedAt ?? occurredAt,
+          timePauses
         );
         await updateWorkflowItemWithFacts(
           item,

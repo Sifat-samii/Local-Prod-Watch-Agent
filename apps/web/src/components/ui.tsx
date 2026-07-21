@@ -263,6 +263,7 @@ const STATUS_STYLES: Record<string, string> = {
   correction: "bg-red-50/80 text-red-700 border-red-200/60",
   qc_revert: "bg-amber-50/80 text-amber-800 border-amber-200/60",
   reference: "bg-slate-50/90 text-slate-600 border-slate-200/70",
+  paused: "bg-amber-50/80 text-amber-800 border-amber-200/60",
   reverted_from_need_qc: "bg-amber-50/80 text-amber-800 border-amber-200/60",
   reverted_from_qc: "bg-violet-50/80 text-violet-700 border-violet-200/60",
   reverted_from_need_correction: "bg-red-50/80 text-red-700 border-red-200/60",
@@ -288,6 +289,7 @@ function statusBadgeLabel(status: string): string {
   if (status === "ready_to_upload") return "Ready to Upload";
   if (status === "duplicate_file_name") return "Identical file name";
   if (status === "reference") return "Reference";
+  if (status === "paused") return "Paused";
   return status.replace(/_/g, " ");
 }
 

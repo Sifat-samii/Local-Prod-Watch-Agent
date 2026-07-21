@@ -152,6 +152,7 @@ export function enrichMainOrder(mainOrder: {
   clientName: string | null;
   finalDoneRootPath: string | null;
   status: string;
+  registeredAt?: Date | string | null;
   readyToUploadAt: Date | null;
   categoryOrders: Array<{
     id: string;
@@ -165,6 +166,8 @@ export function enrichMainOrder(mainOrder: {
     totalImageCount: number;
     finalDonePath: string | null;
     registeredAt: Date | string;
+    timeTrackingPausedAt?: Date | string | null;
+    timePauses?: Array<{ pausedAt: Date; resumedAt: Date | null }>;
     shiftId: string | null;
     shift?: { id: string; name: string } | null;
     assignedDesigners: unknown[];

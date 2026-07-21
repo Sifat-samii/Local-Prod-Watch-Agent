@@ -1,5 +1,6 @@
 /** Utilities for attention scoring, status age, and alert aggregation on the Live Workflow page. */
 
+import { effectiveElapsedMs, type TimePauseInterval } from "./order-time-pause";
 import { hasEffectiveWrongFolderStatus } from "./wrong-folder-recovery";
 
 // ---------------------------------------------------------------------------
@@ -38,10 +39,14 @@ export function getStatusTimestamp(item: TimestampedWorkflowItem): string | null
   }
 }
 
-export function statusAgeMs(item: TimestampedWorkflowItem): number | null {
+export function statusAgeMs(
+  item: TimestampedWorkflowItem,
+  pauses: TimePauseInterval[] = [],
+  now: Date = new Date()
+): number | null {
   const ts = getStatusTimestamp(item);
   if (!ts) return null;
-  return Date.now() - new Date(ts).getTime();
+  return effectiveElapsedMs(new Date(ts), now, pauses);
 }
 
 export function formatStatusAge(ms: number): string {

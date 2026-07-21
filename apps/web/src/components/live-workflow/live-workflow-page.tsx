@@ -18,6 +18,8 @@ import {
   Clock,
   Columns3,
   Eye,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -52,6 +54,7 @@ import {
   ageCategory,
   statusAgeMs,
 } from "@/lib/live-workflow-priority";
+import { canShowOrderTimeTrackingPauseControl } from "@/lib/order-time-pause";
 import { hasEffectiveWrongFolderStatus } from "@/lib/wrong-folder-recovery";
 import {
   getWorkflowItemDisplayFileName,
@@ -182,6 +185,9 @@ interface Order {
   status: string;
   avgEditMinutes: number;
   totalImageCount: number;
+  registeredAt: string;
+  timeTrackingPausedAt?: string | null;
+  timePauses?: { pausedAt: string; resumedAt: string | null }[];
   assignedDesigners: { id: string; designerName: string }[];
   assignedQcs: { id: string; qcName: string }[];
   workflowItems: WorkflowItem[];
@@ -207,6 +213,7 @@ interface MainOrder {
   mainFolderPath: string;
   clientName: string | null;
   status: string;
+  registeredAt: string;
   categories: Order[];
   display: MainOrderDisplay;
   registrationShift?: { id: string | null; name: string | null } | null;
@@ -318,17 +325,26 @@ function formatMinutes(seconds: number | null): string {
   return `${Math.round((seconds / 60) * 10) / 10}`;
 }
 
-function itemAgeMs(item: WorkflowItem): number | null {
-  return statusAgeMs({
-    status: item.status,
-    inProgressAt: item.inProgressAt,
-    needQcAt: item.needQcAt,
-    qcInProgressAt: item.qcInProgressAt,
-    completedAt: item.completedAt,
-    finalQcCompletedAt: item.finalQcCompletedAt,
-    wrongFolderAt: item.wrongFolderAt,
-    claimedAt: item.claimedAt,
-  });
+function itemAgeMs(
+  item: WorkflowItem,
+  pauses: { pausedAt: string; resumedAt: string | null }[] = []
+): number | null {
+  return statusAgeMs(
+    {
+      status: item.status,
+      inProgressAt: item.inProgressAt,
+      needQcAt: item.needQcAt,
+      qcInProgressAt: item.qcInProgressAt,
+      completedAt: item.completedAt,
+      finalQcCompletedAt: item.finalQcCompletedAt,
+      wrongFolderAt: item.wrongFolderAt,
+      claimedAt: item.claimedAt,
+    },
+    pauses.map((p) => ({
+      pausedAt: new Date(p.pausedAt),
+      resumedAt: p.resumedAt ? new Date(p.resumedAt) : null,
+    }))
+  );
 }
 
 function resolveItemCopyPath(item: WorkflowItem, orderFolderPath: string): string {
@@ -1086,6 +1102,9 @@ function LiveMainOrderPanel({
                   className="mt-1"
                   pathClassName="text-[var(--lw-text-muted)]"
                 />
+                <div className="mt-1 text-sm text-[var(--lw-text-muted)]">
+                  Registered {formatDateTime(mainOrder.registeredAt)}
+                </div>
                 {(mainOrder.clientName ||
                   mainOrder.registrationShift?.name ||
                   mainOrder.display.badges.length > 0) && (
@@ -1252,6 +1271,9 @@ function LiveMainOrderPanel({
         visibleCols={visibleCols}
         onToggleCol={onToggleCol}
         embedded
+        readOnly={readOnly}
+        refreshing={refreshing}
+        onReload={onReload}
       />
         </>
       )}
@@ -1283,6 +1305,9 @@ function LiveOrderWorkflow({
   embedded = false,
   visibleCols,
   onToggleCol,
+  readOnly = false,
+  refreshing = false,
+  onReload,
 }: {
   order: Order;
   items: WorkflowItem[];
@@ -1290,6 +1315,9 @@ function LiveOrderWorkflow({
   embedded?: boolean;
   visibleCols: Set<OptionalCol>;
   onToggleCol: (col: OptionalCol) => void;
+  readOnly?: boolean;
+  refreshing?: boolean;
+  onReload?: () => void;
 }) {
   const [openLog, setOpenLog] = useState<"revert" | "correction" | null>(null);
   const [selectedItem, setSelectedItem] = useState<WorkflowItem | null>(null);
@@ -1299,6 +1327,38 @@ function LiveOrderWorkflow({
   const [pendingReferenceIds, setPendingReferenceIds] = useState<Set<string>>(() => new Set());
   const [referenceSaving, setReferenceSaving] = useState(false);
   const [referenceError, setReferenceError] = useState("");
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [pauseError, setPauseError] = useState<string | null>(null);
+
+  const orderTimePauses = order.timePauses ?? [];
+  const showPauseControl =
+    !readOnly &&
+    canShowOrderTimeTrackingPauseControl(order.status, order.timeTrackingPausedAt);
+
+  async function toggleTimeTrackingPause() {
+    if (!onReload) return;
+    setPauseBusy(true);
+    setPauseError(null);
+    try {
+      const action = order.timeTrackingPausedAt
+        ? "resume_time_tracking"
+        : "pause_time_tracking";
+      const res = await fetch(`/api/orders/${order.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data.error === "string" ? data.error : "Request failed");
+      }
+      onReload();
+    } catch (e) {
+      setPauseError(e instanceof Error ? e.message : "Request failed");
+    } finally {
+      setPauseBusy(false);
+    }
+  }
 
   const displayItems = filtersActive ? items : order.workflowItems;
   const referenceCount = order.workflowItems.filter((item) => item.isReference).length;
@@ -1453,14 +1513,40 @@ function LiveOrderWorkflow({
             <div className="flex flex-wrap items-center gap-2">
               <div className="lw-category-title">{categoryTitle}</div>
               {order.isPriority && <StatusBadge status="priority" />}
+              {order.timeTrackingPausedAt && <StatusBadge status="paused" />}
             </div>
             <PathWithCopy
               path={order.folderPath}
               className="mt-1"
               pathClassName="text-[var(--lw-text-muted)]"
             />
+            <div className="mt-1 text-sm text-[var(--lw-text-muted)]">
+              Registered {formatDateTime(order.registeredAt)}
+            </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2">
+            {showPauseControl && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={pauseBusy || refreshing}
+                onClick={() => void toggleTimeTrackingPause()}
+                className="gap-1.5"
+              >
+                {order.timeTrackingPausedAt ? (
+                  <>
+                    <Play className="h-3.5 w-3.5" />
+                    {pauseBusy ? "Resuming…" : "Resume"}
+                  </>
+                ) : (
+                  <>
+                    <Pause className="h-3.5 w-3.5" />
+                    {pauseBusy ? "Pausing…" : "Pause"}
+                  </>
+                )}
+              </Button>
+            )}
             <OrderTargetBadges order={order} />
             <StatusBadge
               status={
@@ -1475,6 +1561,11 @@ function LiveOrderWorkflow({
             />
           </div>
         </div>
+        {pauseError && (
+          <p className="mt-2 text-sm text-red-600" role="alert">
+            {pauseError}
+          </p>
+        )}
 
         {/* Progress */}
         <div className="mt-3 flex items-center gap-3">
@@ -1662,7 +1753,7 @@ function LiveOrderWorkflow({
                       : item.designerName ?? "—";
                   const isSelected = selectedItem?.id === item.id;
                   const isPreviewOpen = previewItem?.id === item.id;
-                  const ageMs = itemAgeMs(item);
+                  const ageMs = itemAgeMs(item, orderTimePauses);
                   const displayFileName = getWorkflowItemDisplayFileName(item);
                   const displayPath = getWorkflowItemDisplayPath(item);
                   const isRef = Boolean(item.isReference);
@@ -1865,6 +1956,7 @@ function LiveOrderWorkflow({
               item={selectedItem}
               items={displayItems}
               selectedIdx={selectedIdx}
+              timePauses={orderTimePauses}
               onClose={closeDrawer}
               onNavigate={navigateDrawer}
               onOpenFullTimeline={() => setShowFullTimeline(true)}
@@ -2093,6 +2185,7 @@ function LiveFileDetailDrawer({
   item,
   items,
   selectedIdx,
+  timePauses = [],
   onClose,
   onNavigate,
   onOpenFullTimeline,
@@ -2100,6 +2193,7 @@ function LiveFileDetailDrawer({
   item: WorkflowItem;
   items: WorkflowItem[];
   selectedIdx: number;
+  timePauses?: { pausedAt: string; resumedAt: string | null }[];
   onClose: () => void;
   onNavigate: (dir: "prev" | "next") => void;
   onOpenFullTimeline: () => void;
@@ -2137,7 +2231,7 @@ function LiveFileDetailDrawer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, onNavigate]);
 
-  const ageMs = itemAgeMs(item);
+  const ageMs = itemAgeMs(item, timePauses);
   const displayFileName = getWorkflowItemDisplayFileName(item);
   const filePath =
     timeline?.currentPath ??

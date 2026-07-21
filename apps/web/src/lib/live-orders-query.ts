@@ -49,6 +49,10 @@ export const liveCategoryOrderInclude = {
   shift: { select: { id: true, name: true } },
   assignedDesigners: true,
   assignedQcs: true,
+  timePauses: {
+    select: { pausedAt: true, resumedAt: true },
+    orderBy: { pausedAt: "asc" as const },
+  },
   workflowItems: {
     select: liveWorkflowItemSelect,
     orderBy: { baseName: "asc" as const },
@@ -147,6 +151,7 @@ export async function fetchAllLiveMainOrders() {
       clientName: order.clientName,
       finalDoneRootPath: null,
       status: order.status,
+      registeredAt: order.registeredAt,
       readyToUploadAt: order.readyToUploadAt,
       categoryOrders: [normalized],
     });

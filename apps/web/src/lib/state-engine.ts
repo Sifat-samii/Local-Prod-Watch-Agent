@@ -106,6 +106,7 @@ import {
   computeQcDurationSeconds,
   latestImageFileData,
 } from "./workflow-transitions";
+import { loadOrderTimePauses } from "./order-time-pause";
 import { ensureFinalDoneDeliveryFolders } from "./designer-folders";
 import { createFileFlagWithIssue, ensureIssueForFlag } from "./issue-lifecycle";
 import { updateWorkflowItemWithFacts } from "./phase2-facts";
@@ -1611,7 +1612,8 @@ export async function processReadyToDeliverPaste(
   const { item: matchItem, qcName, qcInProgressAt, recoveredFromRevert } = match;
   if (matchItem.isReference) return;
   const qcStartAt = qcInProgressAt ?? matchItem.qcInProgressAt ?? matchItem.inQcAt;
-  const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt);
+  const pauses = await loadOrderTimePauses(orderId);
+  const qcDurationSeconds = computeQcDurationSeconds(qcStartAt, occurredAt, pauses);
 
   await updateWorkflowItemWithFacts(
     matchItem,

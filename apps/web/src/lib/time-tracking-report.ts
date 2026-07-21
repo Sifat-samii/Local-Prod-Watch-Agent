@@ -8,6 +8,7 @@ import {
 } from "./performance-report";
 import type { ShiftWindow } from "./shift-window";
 import { computeQcDurationSeconds } from "./workflow-transitions";
+import type { TimePauseInterval } from "./order-time-pause";
 import { getDesignerFolderFromPath } from "./folder-utils";
 import {
   buildCategoryTimeReport,
@@ -199,13 +200,15 @@ type SelectedWorkflowItem = Prisma.WorkflowItemGetPayload<{ select: typeof workf
 function mapWorkflowItem(
   item: SelectedWorkflowItem,
   fallbackShiftId: string | null,
-  orderFolderPath: string
+  orderFolderPath: string,
+  pauses: TimePauseInterval[] = []
 ): TimeTrackingItemInput {
   const inferredQcDuration =
     item.qcDurationSeconds ??
     computeQcDurationSeconds(
       item.qcInProgressAt ?? item.inQcAt,
-      item.completedAt ?? item.finalQcAt ?? item.finalQcCompletedAt
+      item.completedAt ?? item.finalQcAt ?? item.finalQcCompletedAt,
+      pauses
     );
   const eventAt = (eventType: string, at: Date | null) => {
     if (!at) return null;
@@ -399,6 +402,10 @@ function resolveOrderTarget(order: {
 const timeReportOrderInclude = {
   assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
   assignedQcs: { select: { id: true } },
+  timePauses: {
+    select: { pausedAt: true, resumedAt: true },
+    orderBy: { pausedAt: "asc" as const },
+  },
   workflowItems: {
     where: { isReference: false },
     select: workflowItemSelect,
@@ -425,6 +432,10 @@ export async function getCategoryTimeReport(
     include: {
       assignedDesigners: { select: { designerName: true }, orderBy: { assignedAt: "asc" } },
       assignedQcs: { select: { id: true } },
+      timePauses: {
+        select: { pausedAt: true, resumedAt: true },
+        orderBy: { pausedAt: "asc" },
+      },
       mainOrder: {
         select: {
           id: true,
@@ -448,7 +459,7 @@ export async function getCategoryTimeReport(
   });
 
   const items = workflowItems
-    .map((item) => mapWorkflowItem(item, order.shiftId, order.folderPath))
+    .map((item) => mapWorkflowItem(item, order.shiftId, order.folderPath, order.timePauses))
     .filter((item) => itemMatchesWindows(item, resolvedFilters.windows));
   const target = resolveOrderTarget({
     avgEditMinutes: order.avgEditMinutes,
@@ -493,7 +504,7 @@ function buildMainOrderReport(
       qcMinutesPerImage: order.qcMinutesPerImage,
     }),
     items: order.workflowItems.map((item) =>
-      mapWorkflowItem(item, order.shiftId, order.folderPath)
+      mapWorkflowItem(item, order.shiftId, order.folderPath, order.timePauses)
     ),
   }));
 

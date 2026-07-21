@@ -171,6 +171,50 @@ export async function PATCH(
       }
     }
 
+    if (body.action === "pause_time_tracking" || body.action === "resume_time_tracking") {
+      const requestId = req.headers.get("x-request-id") ?? randomUUID();
+      try {
+        const {
+          pauseOrderTimeTracking,
+          resumeOrderTimeTracking,
+        } = await import("@/lib/order-time-pause");
+        const updated =
+          body.action === "pause_time_tracking"
+            ? await pauseOrderTimeTracking({
+                orderId: id,
+                actorUserId: session.id,
+                actorName: session.username,
+                requestId,
+                reason: typeof body.reason === "string" ? body.reason : null,
+              })
+            : await resumeOrderTimeTracking({
+                orderId: id,
+                actorUserId: session.id,
+                actorName: session.username,
+                requestId,
+                reason: typeof body.reason === "string" ? body.reason : null,
+              });
+        publishEvent("order_updated", {
+          orderId: id,
+          timeTrackingPausedAt: updated.timeTrackingPausedAt,
+        });
+        return NextResponse.json({ ok: true, order: updated });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Error";
+        if (msg === "Order not found") {
+          return NextResponse.json({ error: "Not found" }, { status: 404 });
+        }
+        if (
+          msg.includes("already paused") ||
+          msg.includes("not paused") ||
+          msg.includes("not eligible")
+        ) {
+          return NextResponse.json({ error: msg }, { status: 400 });
+        }
+        throw err;
+      }
+    }
+
     if (body.action !== "ready_to_upload") {
       return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
     }

@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { getExtension, isImageFile } from "./folder-utils";
 import { recordCorrectionResubmit } from "./correction-workflow";
 import { prisma } from "./db";
+import { effectiveElapsedMs, loadOrderTimePauses, type TimePauseInterval } from "./order-time-pause";
 import { WRONG_FOLDER_CLEAR_FIELDS } from "./wrong-folder-recovery";
 import { updateWorkflowItemWithFacts } from "./phase2-facts";
 
@@ -22,24 +23,28 @@ export function latestImageFileData(fileName: string): {
 export function computeEditDurationSeconds(
   inProgressAt: Date | null | undefined,
   claimedAt: Date | null | undefined,
-  occurredAt: Date
+  occurredAt: Date,
+  pauses: TimePauseInterval[] = []
 ): { editDurationSeconds: number | null; durationInferred: boolean } {
   const startedAt = inProgressAt ?? claimedAt;
   if (!startedAt) {
     return { editDurationSeconds: null, durationInferred: true };
   }
   return {
-    editDurationSeconds: Math.max(0, Math.floor((occurredAt.getTime() - startedAt.getTime()) / 1000)),
+    editDurationSeconds: Math.floor(
+      effectiveElapsedMs(startedAt, occurredAt, pauses) / 1000
+    ),
     durationInferred: false,
   };
 }
 
 export function computeQcDurationSeconds(
   qcInProgressAt: Date | null | undefined,
-  completedAt: Date | null | undefined
+  completedAt: Date | null | undefined,
+  pauses: TimePauseInterval[] = []
 ): number | null {
   if (!qcInProgressAt || !completedAt) return null;
-  return Math.max(0, Math.floor((completedAt.getTime() - qcInProgressAt.getTime()) / 1000));
+  return Math.floor(effectiveElapsedMs(qcInProgressAt, completedAt, pauses) / 1000);
 }
 
 export async function backfillMissingQcDurationSecondsForOrders(orderIds: string[]): Promise<number> {
@@ -257,10 +262,12 @@ export async function applyNeedQcSubmitTransition(
 
   await recordCorrectionResubmit(item.id, options.occurredAt);
 
+  const pauses = await loadOrderTimePauses(item.orderId);
   const { editDurationSeconds, durationInferred } = computeEditDurationSeconds(
     item.inProgressAt,
     item.claimedAt,
-    options.occurredAt
+    options.occurredAt,
+    pauses
   );
   await updateWorkflowItemWithFacts(
     item,
