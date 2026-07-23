@@ -5,7 +5,7 @@ import { PerformanceReportPage } from "@/components/performance/performance-repo
 export default function AdminPerformancePage() {
   return (
     <Suspense fallback={<LoadingState message="Loading shift performance…" />}>
-      <PerformanceReportPage title="Shift Performance" filterMode="url" useCharts />
+      <PerformanceReportPage title="Performance" filterMode="url" />
     </Suspense>
   );
 }

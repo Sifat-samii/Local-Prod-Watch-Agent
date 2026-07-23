@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import { canMainOrderReadyToUpload, enrichMainOrder, recalculateMainOrderStatus } from "@/lib/main-order";
 import { computeCategoryDisplayStatus } from "@/lib/order-progress";
@@ -13,7 +14,7 @@ export async function PATCH(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(OPERATOR_ROLES);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     if (body.action !== "ready_to_upload") {
@@ -93,7 +94,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const { id } = await params;
     await recalculateMainOrderStatus(id);
     const mainOrder = await prisma.mainOrder.findUnique({

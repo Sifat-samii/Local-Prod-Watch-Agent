@@ -14,7 +14,7 @@ export type EmployeeRecord = {
 };
 
 export type AssignmentRole = "designer" | "qc";
-export type EmployeeLoginRole = "admin" | "shift_incharge";
+export type EmployeeLoginRole = "admin" | "shift_incharge" | "employee" | "accounts";
 
 export const LOGIN_ADMIN_EMPLOYEES: EmployeeRecord[] = [
   { name: "Sifat Sami", employeeId: "2061", designation: "Project Coordinator" },
@@ -169,6 +169,8 @@ export const EMPLOYEE_SEED_DATA: EmployeeRecord[] = [
   { name: "Md. Abu Kawsar Labib", employeeId: "1489", designation: "Graphic Designer" },
   { name: "Sujon Mia", employeeId: "1490", designation: "Sr. Graphic Designer" },
   { name: "Md. Shaheen Alam", employeeId: "1491", designation: "Graphic Designer" },
+  { name: "Reazul Saoud", employeeId: "1492", designation: "Graphic Designer" },
+  { name: "Abu Sayem", employeeId: "2057", designation: "Deputy Manager" },
 ];
 
 const SEEDED_EMPLOYEES_BY_ID = new Map(
@@ -193,11 +195,17 @@ const SPECIAL_ACCESS_DESIGNATIONS = new Set([
 ]);
 
 const ADMIN_LOGIN_DESIGNATIONS = new Set([
-  "assistant production manager",
-  "shift operation manager",
   "project coordinator",
   "boss",
 ]);
+
+const SHIFT_INCHARGE_LOGIN_DESIGNATIONS = new Set([
+  "shift incharge",
+  "assistant production manager",
+  "shift operation manager",
+]);
+
+const ACCOUNTS_LOGIN_DESIGNATIONS = new Set(["accounts", "deputy manager"]);
 
 export function normalizeEmployeeText(value: string): string {
   return value
@@ -346,7 +354,9 @@ export function isSpecialAccessDesignation(designation: string): boolean {
 export function getLoginRoleForDesignation(designation: string): EmployeeLoginRole | null {
   const normalized = normalizeEmployeeText(designation);
   if (ADMIN_LOGIN_DESIGNATIONS.has(normalized)) return "admin";
-  if (normalized === "shift incharge") return "shift_incharge";
+  if (SHIFT_INCHARGE_LOGIN_DESIGNATIONS.has(normalized)) return "shift_incharge";
+  if (ACCOUNTS_LOGIN_DESIGNATIONS.has(normalized)) return "accounts";
+  if (isDesignerDesignation(designation) || isQcDesignation(designation)) return "employee";
   return null;
 }
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { FLOOR_LEAD_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import { importWeeklyShiftRoster } from "@/lib/weekly-shift-roster-import";
 import { publishEvent } from "@/lib/realtime";
@@ -7,7 +8,7 @@ import { randomUUID } from "node:crypto";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(FLOOR_LEAD_ROLES);
 
     const formData = await req.formData();
     const file = formData.get("file");

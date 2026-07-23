@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { getCategoryOverviewDetail, getOrdersOverview } from "@/lib/order-overview";
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
 
     const orderId = req.nextUrl.searchParams.get("orderId");
 

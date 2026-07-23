@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import { buildWorkflowItemTimeline } from "@/lib/workflow-item-timeline";
 
@@ -8,7 +9,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const { id } = await params;
 
     const item = await prisma.workflowItem.findUnique({
@@ -21,6 +22,8 @@ export async function GET(
         completedFileName: true,
         rawRelativePath: true,
         status: true,
+        designerName: true,
+        qcName: true,
         hasFinalQc: true,
         finalQcAt: true,
         finalQcCompletedAt: true,

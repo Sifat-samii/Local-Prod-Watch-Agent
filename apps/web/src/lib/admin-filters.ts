@@ -1,7 +1,9 @@
 import { getShifts, getCurrentShift } from "./analytics";
 import { formatWorkDate, type ShiftWindow } from "./shift-window";
 import {
+  ALL_SHIFTS_ID,
   defaultShiftIdForNow,
+  resolveAllShiftsWindow,
   resolveShiftWindow,
 } from "./performance-report";
 import type { ShiftInfo } from "./performance";
@@ -23,6 +25,10 @@ export type ParsedAdminFilters = {
 
 const WORK_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+export function isAllShiftsFilter(shiftId: string | null | undefined): boolean {
+  return shiftId === ALL_SHIFTS_ID || shiftId === "";
+}
+
 export function isValidWorkDate(value: string): boolean {
   if (!WORK_DATE_RE.test(value)) return false;
   const [year, month, day] = value.split("-").map(Number);
@@ -42,7 +48,8 @@ export function readAdminFilterSearchParams(
       workDate: input.get("workDate") ?? undefined,
       fromDate: input.get("fromDate") ?? undefined,
       toDate: input.get("toDate") ?? undefined,
-      shiftId: input.get("shiftId") ?? undefined,
+      // Preserve empty string so All (shiftId=) is distinct from missing (default current).
+      shiftId: input.has("shiftId") ? (input.get("shiftId") ?? "") : undefined,
     };
   }
   return {
@@ -68,7 +75,12 @@ export function parseAdminFilters(
 
   if (shifts.length === 0) {
     return {
-      filters: { workDate: formatWorkDate(now), shiftId: "", fromDate: formatWorkDate(now), toDate: formatWorkDate(now) },
+      filters: {
+        workDate: formatWorkDate(now),
+        shiftId: "",
+        fromDate: formatWorkDate(now),
+        toDate: formatWorkDate(now),
+      },
       shiftWindow: null,
       shifts,
       currentShiftId,
@@ -76,10 +88,17 @@ export function parseAdminFilters(
     };
   }
 
-  const shiftId =
-    raw.shiftId && shifts.some((s) => s.id === raw.shiftId)
-      ? raw.shiftId
-      : currentShiftId ?? shifts[0]!.id;
+  const rawShiftId = raw.shiftId;
+  let shiftId: string;
+  if (rawShiftId === undefined) {
+    shiftId = currentShiftId ?? shifts[0]!.id;
+  } else if (isAllShiftsFilter(rawShiftId)) {
+    shiftId = ALL_SHIFTS_ID;
+  } else if (shifts.some((s) => s.id === rawShiftId)) {
+    shiftId = rawShiftId;
+  } else {
+    shiftId = currentShiftId ?? shifts[0]!.id;
+  }
 
   const requestedFromDate = raw.fromDate?.trim() || raw.workDate?.trim();
   const requestedToDate = raw.toDate?.trim() || requestedFromDate;
@@ -109,26 +128,35 @@ export function parseAdminFilters(
   }
 
   if (!workDate) {
-    const referenceWindow = resolveShiftWindow(shifts, shiftId, { reference: now });
+    const referenceWindow = resolveShiftWindow(
+      shifts,
+      shiftId === ALL_SHIFTS_ID ? shifts[0]!.id : shiftId,
+      { reference: now }
+    );
     workDate = referenceWindow?.workDate ?? formatWorkDate(now);
   }
-  const from = requestedFromDate ?? workDate;
-  const to = requestedToDate ?? from;
+  const from = requestedFromDate || workDate;
+  const to = requestedToDate || from;
   const [normalizedFromDate, normalizedToDate] = from <= to ? [from, to] : [to, from];
 
-  const shiftWindow = resolveShiftWindow(shifts, shiftId, {
-    workDate: normalizedFromDate,
-    reference: now,
-  });
-  const endWindow =
-    normalizedToDate === normalizedFromDate
-      ? shiftWindow
-      : resolveShiftWindow(shifts, shiftId, {
-          workDate: normalizedToDate,
-          reference: now,
-        });
-  if (shiftWindow && endWindow) {
-    shiftWindow.windowEnd = endWindow.windowEnd;
+  let shiftWindow: ShiftWindow | null;
+  if (shiftId === ALL_SHIFTS_ID) {
+    shiftWindow = resolveAllShiftsWindow(shifts, normalizedFromDate, normalizedToDate);
+  } else {
+    shiftWindow = resolveShiftWindow(shifts, shiftId, {
+      workDate: normalizedFromDate,
+      reference: now,
+    });
+    const endWindow =
+      normalizedToDate === normalizedFromDate
+        ? shiftWindow
+        : resolveShiftWindow(shifts, shiftId, {
+            workDate: normalizedToDate,
+            reference: now,
+          });
+    if (shiftWindow && endWindow) {
+      shiftWindow.windowEnd = endWindow.windowEnd;
+    }
   }
 
   return {
@@ -162,6 +190,6 @@ export function adminFiltersToSearchParams(filters: AdminFilterParams): URLSearc
   params.set("workDate", filters.workDate);
   params.set("fromDate", filters.fromDate ?? filters.workDate);
   params.set("toDate", filters.toDate ?? filters.fromDate ?? filters.workDate);
-  params.set("shiftId", filters.shiftId);
+  params.set("shiftId", filters.shiftId || ALL_SHIFTS_ID);
   return params;
 }

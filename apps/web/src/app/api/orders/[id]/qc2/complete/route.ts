@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { FLOOR_LEAD_ROLES } from "@/lib/role-access";
 import { completeOrderQc2 } from "@/lib/qc2-complete";
 
 export async function POST(
@@ -7,7 +8,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(FLOOR_LEAD_ROLES);
     const { id } = await params;
     const result = await completeOrderQc2(id, { triggeredById: session.id });
 

@@ -60,6 +60,11 @@ export function recordSuccessfulLogin(key: string): void {
   attempts.delete(key);
 }
 
+/** Clears all in-memory login blocks (used after rebuilds / CEP floor recovery). */
+export function clearAllLoginRateLimits(): void {
+  attempts.clear();
+}
+
 export function resetLoginRateLimitsForTests(): void {
   attempts.clear();
 }

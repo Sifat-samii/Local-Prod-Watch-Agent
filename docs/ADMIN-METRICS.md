@@ -122,6 +122,21 @@ Derived from `evaluateEditingPaceStatus` in `performance.ts`:
 
 Current and future Admin analytics must reuse these definitions. Phase 1A adds contracts and DTO metadata while preserving existing calculations and legacy response fields.
 
+## Employee performance table
+
+Used by `/admin/performance` and `/shift-incharge/performance` via `GET /api/performance/employees`.
+
+| Column | Formula |
+|--------|---------|
+| Orders assigned | Distinct `orderId` from `OrderAssignedDesigner` / `OrderAssignedQc` with `assignedAt` in `[windowStart, windowEnd)` |
+| Assigned files | Designer: `inProgressAt` in window; QC: `qcInProgressAt` (fallback `inQcAt`) in window; dual-role employees sum both |
+| Files completed | Designer: `needQcAt` in window; QC: `completedAt` in window and `isQcCompletedItem`; dual-role employees sum both |
+| Working time | Σ `editDurationSeconds` (designer completions) + Σ `qcDurationSeconds` (QC completions) |
+| Standard target | Σ target seconds for those same completions when a target exists (production target for designer, QC target for QC); missing targets contribute 0 |
+| Total gap | Σ `(actualSeconds − targetSeconds)` when a target exists; missing targets contribute 0 |
+
+Population: every active `Employee`. Elapsed durations are not attended productive time.
+
 ## Unsupported metrics
 
 The following remain unavailable and must not be estimated or displayed as zero: first-pass approval, QC1 escape, productive/attended time, SLA compliance, capacity requirement, quality-adjusted output, and agent uptime history. They require append-only attempts, attended-time facts, contractual due dates, governed staffing inputs, defect taxonomy, or durable health history that does not currently exist.

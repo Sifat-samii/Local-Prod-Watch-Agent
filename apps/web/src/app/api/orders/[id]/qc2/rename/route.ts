@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { FLOOR_LEAD_ROLES } from "@/lib/role-access";
 import { renameFinalDoneFiles, type Qc2RenameMode, type Qc2RenameRequestItem } from "@/lib/qc2-rename";
 
 export async function POST(
@@ -7,7 +8,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(FLOOR_LEAD_ROLES);
     const { id } = await params;
     const body = await req.json().catch(() => ({}));
     const mode: Qc2RenameMode = body.mode === "execute" ? "execute" : "dry_run";

@@ -59,10 +59,11 @@ packages/shared-types/ Shared enums and AgentEventPayload
 
 | Role | Routes |
 |------|--------|
-| shift_incharge | `/shift-incharge/shift-dashboard` (default), `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/qc2`, `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/hourly` |
+| shift_incharge | `/shift-incharge/shift-dashboard` (default), `/shift-incharge/production`, `/shift-incharge/orders`, `/shift-incharge/qc2`, `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/performance` |
+| accounts | `/shift-incharge/shift-dashboard` (default), `/shift-incharge/production`, `/admin/orders` (view-only), `/shift-incharge/clients`, `/shift-incharge/time-tracking`, `/shift-incharge/performance` — no SI Orders, no QC2 |
 | admin | `/admin/overview` (default), `/admin/shift-dashboard`, `/admin/workflow`, `/admin/orders`, `/admin/issues`, `/admin/qc2`, `/admin/performance`, `/admin/employees`, `/admin/roster`, `/admin/overtime`, `/admin/clients`, `/admin/time-tracking` |
 
-Post-login redirect: shift_incharge → `/shift-incharge/shift-dashboard`; admin → `/admin/overview`. Route constants live in `apps/web/src/lib/dashboard-routes.ts`.
+Post-login redirect: shift_incharge / accounts → `/shift-incharge/shift-dashboard`; admin → `/admin/overview`. Route constants live in `apps/web/src/lib/dashboard-routes.ts`.
 
 `/shift-incharge/production` is Live Workflow only. Order creation and registered-order assignment live in `/shift-incharge/orders`. Legacy `/shift-incharge/shift` redirects to Shift Dashboard. Legacy `/admin/shifts` redirects to `/admin/performance`.
 

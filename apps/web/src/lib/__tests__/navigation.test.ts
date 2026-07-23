@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACCOUNTS_LINKS,
   ADMIN_NAVIGATION_GROUPS,
   SHIFT_INCHARGE_LINKS,
+  getAccountsNavLinks,
   getAdminNavigationGroups,
   getNavLinks,
   getShiftInchargeNavLinks,
   isAdminNavItemActive,
   pathMatchesNavigationTarget,
 } from "@/lib/navigation";
+import { homeForRole } from "@/lib/dashboard-routes";
 
 const CURRENT_ADMIN_ROUTES = [
   "/admin/overview",
@@ -15,14 +18,13 @@ const CURRENT_ADMIN_ROUTES = [
   "/admin/workflow",
   "/admin/orders",
   "/admin/issues",
-  "/admin/qc2",
   "/admin/performance",
   "/admin/employees",
-  "/admin/roster",
-  "/admin/overtime",
   "/admin/clients",
   "/admin/time-tracking",
 ];
+
+const HIDDEN_ADMIN_ROUTES = ["/admin/roster", "/admin/overtime"];
 
 describe("Admin navigation manifest", () => {
   it("contains every current Admin destination exactly once and no future pages", () => {
@@ -32,6 +34,8 @@ describe("Admin navigation manifest", () => {
 
     expect(routes).toEqual(CURRENT_ADMIN_ROUTES);
     expect(new Set(routes).size).toBe(routes.length);
+    expect(routes).not.toContain("/admin/qc2");
+    expect(routes.some((href) => HIDDEN_ADMIN_ROUTES.includes(href))).toBe(false);
   });
 
   it("keeps group and item identifiers unique", () => {
@@ -41,14 +45,18 @@ describe("Admin navigation manifest", () => {
 
     expect(new Set(groupIds).size).toBe(groupIds.length);
     expect(new Set(itemIds).size).toBe(itemIds.length);
+    expect(groupIds).not.toContain("delivery");
   });
 
   it("exposes only current items with permission metadata", () => {
     const items = ADMIN_NAVIGATION_GROUPS.flatMap((group) => group.items);
+    const visible = items.filter((item) => item.visibility === "current");
+    const hidden = items.filter((item) => item.visibility === "hidden");
 
-    expect(items.every((item) => item.visibility === "current")).toBe(true);
-    expect(items.every((item) => item.permission.startsWith("admin."))).toBe(true);
+    expect(visible.every((item) => item.permission.startsWith("admin."))).toBe(true);
     expect(items.every((item) => item.activeMatch === "prefix" || item.activeMatch === "exact")).toBe(true);
+    expect(hidden.map((item) => item.href)).toEqual(HIDDEN_ADMIN_ROUTES);
+    expect(ADMIN_NAVIGATION_GROUPS.map((group) => group.id)).not.toContain("delivery");
   });
 
   it("does not expose Admin groups to Shift Incharge", () => {
@@ -89,11 +97,32 @@ describe("Shift Incharge navigation contract", () => {
       { href: "/shift-incharge/qc2", label: "QC2", icon: "packageCheck" },
       { href: "/shift-incharge/clients", label: "Clients", icon: "building2" },
       { href: "/shift-incharge/time-tracking", label: "Time", icon: "timer" },
-      { href: "/shift-incharge/hourly", label: "Performance", icon: "clock" },
+      { href: "/shift-incharge/performance", label: "Performance", icon: "clock" },
     ];
 
     expect(SHIFT_INCHARGE_LINKS).toEqual(expected);
     expect(getShiftInchargeNavLinks()).toEqual(expected);
     expect(getNavLinks("shift_incharge")).toEqual(expected);
+  });
+});
+
+describe("Accounts navigation contract", () => {
+  it("exposes SI pages minus SI Orders/QC2, plus Admin Orders", () => {
+    const expected = [
+      { href: "/shift-incharge/shift-dashboard", label: "Dashboard", icon: "layoutDashboard" },
+      { href: "/shift-incharge/production", label: "Workflow", icon: "clipboardList" },
+      { href: "/admin/orders", label: "Orders", icon: "package" },
+      { href: "/shift-incharge/clients", label: "Clients", icon: "building2" },
+      { href: "/shift-incharge/time-tracking", label: "Time", icon: "timer" },
+      { href: "/shift-incharge/performance", label: "Performance", icon: "clock" },
+    ];
+
+    expect(ACCOUNTS_LINKS).toEqual(expected);
+    expect(getAccountsNavLinks()).toEqual(expected);
+    expect(getNavLinks("accounts")).toEqual(expected);
+    expect(homeForRole("accounts")).toBe("/shift-incharge/shift-dashboard");
+    expect(ACCOUNTS_LINKS.some((link) => /qc2/i.test(link.href) || /qc2/i.test(link.label))).toBe(
+      false
+    );
   });
 });

@@ -123,16 +123,16 @@ export function AdminFilterBar({
               <button
                 type="button"
                 onClick={() => {
-                  setLocalShift("");
-                  applyFilters({ shiftId: "" });
+                  setLocalShift("all");
+                  applyFilters({ shiftId: "all" });
                 }}
                 className={cn(
                   "h-9 rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                  !localShift
+                  localShift === "all" || !localShift
                     ? "border-primary/40 bg-primary-muted text-primary"
                     : "border-border/60 bg-card text-muted-foreground hover:text-foreground"
                 )}
-                aria-pressed={!localShift}
+                aria-pressed={localShift === "all" || !localShift}
               >
                 All
               </button>

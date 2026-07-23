@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import {
   reconcileAllOrdersFromDisk,
@@ -12,7 +13,7 @@ import { runTrackedReconciliation } from "@/lib/reconciliation-history";
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(OPERATOR_ROLES);
 
     let orderId: string | undefined;
     let orderIds: string[] | undefined;

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import {
   computeClientOrderStats,
@@ -12,7 +13,7 @@ import { randomUUID } from "node:crypto";
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const search = req.nextUrl.searchParams.get("search")?.trim().toLowerCase();
 
     const clients = await prisma.client.findMany({
@@ -65,7 +66,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(OPERATOR_ROLES);
     const body = await req.json();
     const input = validateCreateClientInput(body);
 

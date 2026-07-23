@@ -70,6 +70,8 @@ describe("middleware env status", () => {
 describe("middleware policy", () => {
   const adminSession = { role: "admin" as const };
   const shiftSession = { role: "shift_incharge" as const };
+  const employeeSession = { role: "employee" as const };
+  const accountsSession = { role: "accounts" as const };
 
   it("allows login and auth employee routes without a cookie", () => {
     expect(isPublicPath("/login")).toBe(true);
@@ -203,6 +205,75 @@ describe("middleware policy", () => {
         sameOriginUnsafeRequest: false,
       })
     ).toEqual({ type: "redirect", pathname: "/admin/overview" });
+
+    expect(
+      resolveMiddlewareAction({
+        pathname: "/employee/dashboard",
+        method: "GET",
+        hasSessionCookie: true,
+        session: employeeSession,
+        sameOriginUnsafeRequest: false,
+      })
+    ).toEqual({ type: "next" });
+
+    expect(
+      resolveMiddlewareAction({
+        pathname: "/admin/overview",
+        method: "GET",
+        hasSessionCookie: true,
+        session: employeeSession,
+        sameOriginUnsafeRequest: false,
+      })
+    ).toEqual({ type: "redirect", pathname: "/employee/dashboard" });
+
+    expect(
+      resolveMiddlewareAction({
+        pathname: "/employee/tasks",
+        method: "GET",
+        hasSessionCookie: true,
+        session: shiftSession,
+        sameOriginUnsafeRequest: false,
+      })
+    ).toEqual({ type: "redirect", pathname: "/shift-incharge/shift-dashboard" });
+  });
+
+  it("allows Accounts on SI pages and Admin Orders, blocks SI Orders/QC2 and other admin pages", () => {
+    for (const pathname of [
+      "/shift-incharge/shift-dashboard",
+      "/shift-incharge/production",
+      "/shift-incharge/clients",
+      "/shift-incharge/time-tracking",
+      "/shift-incharge/performance",
+      "/admin/orders",
+    ]) {
+      expect(
+        resolveMiddlewareAction({
+          pathname,
+          method: "GET",
+          hasSessionCookie: true,
+          session: accountsSession,
+          sameOriginUnsafeRequest: false,
+        })
+      ).toEqual({ type: "next" });
+    }
+
+    for (const pathname of [
+      "/shift-incharge/orders",
+      "/shift-incharge/qc2",
+      "/admin/overview",
+      "/admin/qc2",
+      "/admin/workflow",
+    ]) {
+      expect(
+        resolveMiddlewareAction({
+          pathname,
+          method: "GET",
+          hasSessionCookie: true,
+          session: accountsSession,
+          sameOriginUnsafeRequest: false,
+        })
+      ).toEqual({ type: "redirect", pathname: "/shift-incharge/shift-dashboard" });
+    }
   });
 
   it("uses request.url compatible redirect targets", () => {

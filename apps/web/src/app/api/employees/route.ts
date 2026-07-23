@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import {
   canAssignEmployeeAs,
@@ -18,7 +19,7 @@ function parseRole(value: string | null): AssignmentRole | null {
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const role = parseRole(req.nextUrl.searchParams.get("role"));
     const query = req.nextUrl.searchParams.get("q") ?? "";
 

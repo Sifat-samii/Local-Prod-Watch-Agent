@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 
 export async function GET() {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     return NextResponse.json(
       {
         error: "Hourly performance tracking is disabled. Use realtime dashboard data instead.",

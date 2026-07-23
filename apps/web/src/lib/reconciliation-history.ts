@@ -5,6 +5,11 @@ import { withWorkflowFactContext } from "./workflow-fact-context";
 
 type ReconciliationSource = "manual" | "agent" | "qc2" | "system";
 
+/** Interactive tx must cover large createMany batches after busy reconciles. */
+const RECONCILIATION_HISTORY_TX_MAX_WAIT_MS = 10_000;
+const RECONCILIATION_HISTORY_TX_TIMEOUT_MS = 60_000;
+const RECONCILIATION_ITEM_BATCH_SIZE = 500;
+
 type SnapshotRow = {
   id: string;
   orderId: string;
@@ -116,44 +121,50 @@ export async function runTrackedReconciliation<T>(input: {
       };
     });
 
-    await prisma.$transaction(async (tx) => {
-      if (itemRows.length > 0) {
-        await tx.reconciliationRunItem.createMany({
-          data: itemRows,
-          skipDuplicates: true,
+    await prisma.$transaction(
+      async (tx) => {
+        for (let offset = 0; offset < itemRows.length; offset += RECONCILIATION_ITEM_BATCH_SIZE) {
+          await tx.reconciliationRunItem.createMany({
+            data: itemRows.slice(offset, offset + RECONCILIATION_ITEM_BATCH_SIZE),
+            skipDuplicates: true,
+          });
+        }
+        await tx.reconciliationRun.update({
+          where: { id: run.id },
+          data: {
+            status: "completed",
+            completedAt: new Date(),
+            examinedCount: ids.length,
+            changedCount,
+            skippedCount,
+          },
         });
+        await recordAuditEventInTransaction(tx, {
+          eventType: "reconciliation.completed",
+          entityType: "ReconciliationRun",
+          entityId: run.id,
+          actorUserId: input.actorUserId ?? null,
+          actorEmployeeId: input.actorEmployeeId ?? null,
+          actorName: input.actorName ?? null,
+          source: "reconciliation." + input.source,
+          correlationId,
+          requestId: correlationId,
+          reason,
+          result: "succeeded",
+          metadata: {
+            scope: input.scope,
+            orderIds,
+            examinedCount: ids.length,
+            changedCount,
+            skippedCount,
+          },
+        });
+      },
+      {
+        maxWait: RECONCILIATION_HISTORY_TX_MAX_WAIT_MS,
+        timeout: RECONCILIATION_HISTORY_TX_TIMEOUT_MS,
       }
-      await tx.reconciliationRun.update({
-        where: { id: run.id },
-        data: {
-          status: "completed",
-          completedAt: new Date(),
-          examinedCount: ids.length,
-          changedCount,
-          skippedCount,
-        },
-      });
-      await recordAuditEventInTransaction(tx, {
-        eventType: "reconciliation.completed",
-        entityType: "ReconciliationRun",
-        entityId: run.id,
-        actorUserId: input.actorUserId ?? null,
-        actorEmployeeId: input.actorEmployeeId ?? null,
-        actorName: input.actorName ?? null,
-        source: "reconciliation." + input.source,
-        correlationId,
-        requestId: correlationId,
-        reason,
-        result: "succeeded",
-        metadata: {
-          scope: input.scope,
-          orderIds,
-          examinedCount: ids.length,
-          changedCount,
-          skippedCount,
-        },
-      });
-    });
+    );
     return { result, runId: run.id };
   } catch (error) {
     await prisma.reconciliationRun.update({

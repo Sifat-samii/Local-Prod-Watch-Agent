@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import { getActiveRosterGrid } from "@/lib/weekly-shift-roster-import";
 
 export async function GET() {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const grid = await getActiveRosterGrid(prisma);
     if (!grid) {
       return NextResponse.json({ error: "No active shift roster week loaded" }, { status: 404 });

@@ -63,6 +63,7 @@ import { isOutsideOrderTree } from "@/lib/path-utils";
 import { evaluateEditingPaceStatus } from "@/lib/performance";
 import {
   canAssignEmployeeAs,
+  findSeedEmployeeById,
   formatEmployeeAssignment,
   getLoginRoleForDesignation,
   parseEmployeeCsv,
@@ -100,6 +101,7 @@ import {
 import {
   buildWorkflowItemTimeline,
   resolveWorkflowItemCurrentPath,
+  resolveWorkflowItemReadablePath,
 } from "@/lib/workflow-item-timeline";
 import {
   imagePreviewContentType,
@@ -256,14 +258,45 @@ describe("employee-directory", () => {
     expect(resolveEmployeeAssignment(employees, "1060", "designer")).toBe("Md. Saydul Islam_1060");
   });
 
-  it("maps only production managers and shift incharges to login roles", () => {
-    expect(getLoginRoleForDesignation("Assistant Production Manager")).toBe("admin");
-    expect(getLoginRoleForDesignation("Shift Operation Manager")).toBe("admin");
+  it("maps admin, shift incharge, accounts, and employee login roles from designation", () => {
+    expect(getLoginRoleForDesignation("Assistant Production Manager")).toBe("shift_incharge");
+    expect(getLoginRoleForDesignation("Shift Operation Manager")).toBe("shift_incharge");
     expect(getLoginRoleForDesignation("Project Coordinator")).toBe("admin");
     expect(getLoginRoleForDesignation("Boss")).toBe("admin");
     expect(getLoginRoleForDesignation("Shift Incharge")).toBe("shift_incharge");
-    expect(getLoginRoleForDesignation("Graphic Designer")).toBeNull();
-    expect(getLoginRoleForDesignation("QC")).toBeNull();
+    expect(getLoginRoleForDesignation("Accounts")).toBe("accounts");
+    expect(getLoginRoleForDesignation("Deputy Manager")).toBe("accounts");
+    expect(getLoginRoleForDesignation("Graphic Designer")).toBe("employee");
+    expect(getLoginRoleForDesignation("Jr. Graphic Designer")).toBe("employee");
+    expect(getLoginRoleForDesignation("Sr. Graphic Designer")).toBe("employee");
+    expect(getLoginRoleForDesignation("QC")).toBe("employee");
+    expect(getLoginRoleForDesignation("Team Leader")).toBeNull();
+    expect(getLoginRoleForDesignation("Production Trainer")).toBeNull();
+  });
+
+  it("does not allow Deputy Manager designation for designer or QC assignment", () => {
+    expect(
+      canAssignEmployeeAs(
+        { name: "Abu Sayem", employeeId: "2057", designation: "Deputy Manager" },
+        "designer"
+      )
+    ).toBe(false);
+    expect(
+      canAssignEmployeeAs(
+        { name: "Abu Sayem", employeeId: "2057", designation: "Accounts" },
+        "qc"
+      )
+    ).toBe(false);
+  });
+
+  it("includes seeded Accounts employee 2057 as Deputy Manager", () => {
+    expect(findSeedEmployeeById("2057")).toEqual(
+      expect.objectContaining({
+        employeeId: "2057",
+        name: "Abu Sayem",
+        designation: "Deputy Manager",
+      })
+    );
   });
 
   it("parses employee CSV rows and de-duplicates by employee ID", () => {
@@ -1887,6 +1920,42 @@ describe("workflow-item-timeline", () => {
     expect(resolved.fullPath).toBe("D:\\Orders\\CategoryA\\Designer_1001\\photo.jpg");
   });
 
+  it("falls back to designer folder when in_progress has no events/instances", () => {
+    const resolved = resolveWorkflowItemCurrentPath({
+      orderFolderPath: "Z:\\Orders\\Cat",
+      finalDonePath: null,
+      rawRelativePath: "photo.jpg",
+      rawFileName: "photo.jpg",
+      hasFinalQc: false,
+      finalQcFileName: null,
+      fileInstances: [],
+      fileEvents: [],
+      status: "in_progress",
+      designerName: "Md. Sakim Shah_1379",
+    });
+    expect(resolved.fullPath).toBe("Z:\\Orders\\Cat\\Md. Sakim Shah_1379\\photo.jpg");
+    expect(resolved.relativePath).toBe("Md. Sakim Shah_1379/photo.jpg");
+  });
+
+  it("prefers an existing designer path over a stale order-root candidate", () => {
+    const resolved = resolveWorkflowItemReadablePath(
+      {
+        orderFolderPath: "Z:\\Orders\\Cat",
+        finalDonePath: null,
+        rawRelativePath: "photo.jpg",
+        rawFileName: "photo.jpg",
+        hasFinalQc: false,
+        finalQcFileName: null,
+        fileInstances: [],
+        fileEvents: [],
+        status: "in_progress",
+        designerName: "Md. Sakim Shah_1379",
+      },
+      (candidate) => candidate.includes("Md. Sakim Shah_1379")
+    );
+    expect(resolved.fullPath).toBe("Z:\\Orders\\Cat\\Md. Sakim Shah_1379\\photo.jpg");
+  });
+
   it("builds chronological timeline with events and snapshots", () => {
     const timeline = buildWorkflowItemTimeline(baseInput);
     expect(timeline.currentPath).toContain("Designer_1001");
@@ -2025,6 +2094,26 @@ describe("admin-filters", () => {
     expect(parsed.filters.shiftId).toBe("morning");
     expect(parsed.shiftWindow?.workDate).toBe("2026-07-06");
     expect(parsed.shiftWindow?.windowStart.getHours()).toBe(8);
+  });
+
+  it("treats All / empty shiftId as a full multi-shift window", async () => {
+    const { parseAdminFilters } = await import("@/lib/admin-filters");
+    const parsed = parseAdminFilters(
+      { workDate: "2026-07-06", shiftId: "all" },
+      { shifts, now: new Date("2026-07-06T10:00:00"), currentShiftId: "morning" }
+    );
+    expect(parsed.error).toBeUndefined();
+    expect(parsed.filters.shiftId).toBe("all");
+    expect(parsed.shiftWindow?.shift.id).toBe("all");
+    expect(parsed.shiftWindow?.windowEnd.getTime()).toBeGreaterThan(
+      parsed.shiftWindow!.windowStart.getTime()
+    );
+
+    const empty = parseAdminFilters(
+      { workDate: "2026-07-06", shiftId: "" },
+      { shifts, now: new Date("2026-07-06T10:00:00"), currentShiftId: "morning" }
+    );
+    expect(empty.filters.shiftId).toBe("all");
   });
 
   it("rejects invalid work dates", async () => {
@@ -2533,8 +2622,10 @@ describe("workflow-item-preview", () => {
 
   it("maps preview content types and browser support", () => {
     expect(imagePreviewContentType("photo.jpg")).toBe("image/jpeg");
-    expect(imagePreviewContentType("photo.psd")).toBe("application/octet-stream");
+    expect(imagePreviewContentType("photo.psd")).toBe("image/jpeg");
+    expect(imagePreviewContentType("photo.tif")).toBe("image/jpeg");
     expect(isBrowserPreviewableImage("photo.jpg")).toBe(true);
-    expect(isBrowserPreviewableImage("photo.psd")).toBe(false);
+    expect(isBrowserPreviewableImage("photo.psd")).toBe(true);
+    expect(isBrowserPreviewableImage("photo.tiff")).toBe(true);
   });
 });

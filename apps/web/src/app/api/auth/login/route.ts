@@ -4,7 +4,6 @@ import { prisma } from "@/lib/db";
 import {
   findSeedEmployeeById,
   getLoginRoleForDesignation,
-  isDesignerDesignation,
 } from "@/lib/employee-directory";
 import {
   checkLoginRateLimit,
@@ -43,7 +42,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const employee = (await prisma.employee.findUnique({ where: { employeeId } })) ?? findSeedEmployeeById(employeeId);
+  const dbEmployee = await prisma.employee.findUnique({ where: { employeeId } });
+  const employee = dbEmployee ?? findSeedEmployeeById(employeeId);
   if (!employee) {
     const failedLimit = recordFailedLogin(rateLimitKey);
     return NextResponse.json(
@@ -55,8 +55,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (isDesignerDesignation(employee.designation)) {
-    return NextResponse.json({ error: "Designers are not allowed to sign in" }, { status: 403 });
+  if (dbEmployee && dbEmployee.isActive === false) {
+    return NextResponse.json({ error: "This employee account is inactive" }, { status: 403 });
   }
 
   if (!getLoginRoleForDesignation(employee.designation)) {

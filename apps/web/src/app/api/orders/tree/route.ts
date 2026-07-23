@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { validateTrackedDrive } from "@/lib/drive-policy";
 
 type TreeEntry = {
@@ -54,7 +55,7 @@ async function readTree(rootPath: string, dirPath: string, depth = 0): Promise<T
 
 export async function POST(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const { folderPath } = await req.json();
     if (!folderPath) {
       return NextResponse.json({ error: "folderPath required" }, { status: 400 });

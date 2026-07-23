@@ -41,11 +41,12 @@ export type AdminNavItem = AppNavLink & {
   permission: AdminNavigationPermission;
   aliases: readonly AdminNavAlias[];
   activeMatch: NavMatchStrategy;
-  visibility: "current";
+  /** `hidden` keeps the route/page available but out of the sidebar for now. */
+  visibility: "current" | "hidden";
 };
 
 export type AdminNavGroup = {
-  id: "command" | "operations" | "delivery" | "people" | "clients";
+  id: "command" | "operations" | "people" | "clients";
   label: string;
   items: readonly AdminNavItem[];
 };
@@ -62,7 +63,23 @@ export const SHIFT_INCHARGE_LINKS: readonly AppNavLink[] = [
   { href: "/shift-incharge/qc2", label: "QC2", icon: "packageCheck" },
   { href: "/shift-incharge/clients", label: "Clients", icon: "building2" },
   { href: "/shift-incharge/time-tracking", label: "Time", icon: "timer" },
-  { href: "/shift-incharge/hourly", label: "Performance", icon: "clock" },
+  { href: "/shift-incharge/performance", label: "Performance", icon: "clock" },
+];
+
+/** Accounts: SI surfaces minus SI Orders/QC2, plus view-only Admin Orders. */
+export const ACCOUNTS_LINKS: readonly AppNavLink[] = [
+  { href: "/shift-incharge/shift-dashboard", label: "Dashboard", icon: "layoutDashboard" },
+  { href: "/shift-incharge/production", label: "Workflow", icon: "clipboardList" },
+  { href: "/admin/orders", label: "Orders", icon: "package" },
+  { href: "/shift-incharge/clients", label: "Clients", icon: "building2" },
+  { href: "/shift-incharge/time-tracking", label: "Time", icon: "timer" },
+  { href: "/shift-incharge/performance", label: "Performance", icon: "clock" },
+];
+
+export const EMPLOYEE_NAV_LINKS: readonly AppNavLink[] = [
+  { href: "/employee/dashboard", label: "Dashboard", icon: "layoutDashboard" },
+  { href: "/employee/tasks", label: "Tasks", icon: "clipboardList" },
+  { href: "/employee/profile", label: "Profile", icon: "users" },
 ];
 
 /**
@@ -136,22 +153,6 @@ export const ADMIN_NAVIGATION_GROUPS: readonly AdminNavGroup[] = [
     ],
   },
   {
-    id: "delivery",
-    label: "Delivery",
-    items: [
-      {
-        id: "qc2",
-        href: "/admin/qc2",
-        label: "QC2 Final Delivery",
-        icon: "packageCheck",
-        permission: "admin.delivery.manage",
-        aliases: [],
-        activeMatch: "prefix",
-        visibility: "current",
-      },
-    ],
-  },
-  {
     id: "people",
     label: "People",
     items: [
@@ -183,7 +184,7 @@ export const ADMIN_NAVIGATION_GROUPS: readonly AdminNavGroup[] = [
         permission: "admin.people.manage",
         aliases: [],
         activeMatch: "prefix",
-        visibility: "current",
+        visibility: "hidden",
       },
       {
         id: "overtime",
@@ -193,7 +194,7 @@ export const ADMIN_NAVIGATION_GROUPS: readonly AdminNavGroup[] = [
         permission: "admin.people.manage",
         aliases: [],
         activeMatch: "prefix",
-        visibility: "current",
+        visibility: "hidden",
       },
     ],
   },
@@ -260,10 +261,27 @@ export function getShiftInchargeNavLinks(): readonly AppNavLink[] {
   return SHIFT_INCHARGE_LINKS;
 }
 
+export function getAccountsNavLinks(): readonly AppNavLink[] {
+  // Defensive: Accounts must never see QC2 in nav.
+  return ACCOUNTS_LINKS.filter(
+    (link) => !/qc2/i.test(link.href) && !/^qc2$/i.test(link.label)
+  );
+}
+
+export function getEmployeeNavLinks(): readonly AppNavLink[] {
+  return EMPLOYEE_NAV_LINKS;
+}
+
 /** Backward-compatible flat accessor for callers that do not render groups. */
 export function getNavLinks(role: UserRole): readonly AppNavLink[] {
   if (role === "admin") {
     return getAdminNavigationGroups(role).flatMap((group) => group.items);
+  }
+  if (role === "employee") {
+    return EMPLOYEE_NAV_LINKS;
+  }
+  if (role === "accounts") {
+    return getAccountsNavLinks();
   }
   return SHIFT_INCHARGE_LINKS;
 }

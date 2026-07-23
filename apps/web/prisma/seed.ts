@@ -20,12 +20,12 @@ import { importWeeklyShiftRoster } from "../src/lib/weekly-shift-roster-import";
 const prisma = new PrismaClient();
 
 async function seedWeeklyShiftRoster() {
-  const csvPath = path.join(process.cwd(), "prisma", "data", "shift-details-week-29-2026.csv");
+  const csvPath = path.join(process.cwd(), "prisma", "data", "shift-details-week-30-2026.csv");
   try {
     const csv = await fs.readFile(csvPath, "utf8");
     const result = await importWeeklyShiftRoster(prisma, csv, {
       role: "active",
-      sourceFileName: "shift-details-week-29-2026.csv",
+      sourceFileName: "shift-details-week-30-2026.csv",
     });
     return result;
   } catch (error) {

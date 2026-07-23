@@ -7,7 +7,7 @@ import { routeAgentEvent } from "@/lib/event-router";
 import { reconcileOrderFromDisk } from "@/lib/order-reconcile";
 import { backfillMissingQcDurationSecondsForOrder } from "@/lib/workflow-transitions";
 import { registerOrderInventory } from "@/lib/state-engine";
-import { ensureDesignerFolders } from "@/lib/designer-folders";
+import { ensureDesignerFolders, ensureQcFolders } from "@/lib/designer-folders";
 import { normalizeTargetKey } from "@/lib/client-target-times";
 import { deleteTestOrderById } from "@/lib/__tests__/test-db-cleanup";
 import type { AgentEventPayload } from "@production-tracker/shared-types";
@@ -35,7 +35,11 @@ describe("workflow integration", () => {
     }
   });
 
-  async function setupOrder(rawFiles: string[], assigned: string[] = ["Abul Kalam_1474"]) {
+  async function setupOrder(
+    rawFiles: string[],
+    assigned: string[] = ["Abul Kalam_1474"],
+    assignedQcs: string[] = []
+  ) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pt-flow-"));
     for (const fileName of rawFiles) {
       const filePath = path.join(dir, fileName);
@@ -51,6 +55,10 @@ describe("workflow integration", () => {
         status: "not_started",
         shiftId,
         assignedDesigners: { create: assigned.map((designerName) => ({ designerName, shiftId })) },
+        assignedQcs:
+          assignedQcs.length > 0
+            ? { create: assignedQcs.map((qcName) => ({ qcName, shiftId })) }
+            : undefined,
       },
     });
 
@@ -736,6 +744,81 @@ describe("workflow integration", () => {
     expect(updated?.status).toBe("completed");
     expect(updated?.completedAt).toBeTruthy();
     expect(updated?.qcDurationSeconds).not.toBeNull();
+
+    const updatedOrder = await prisma.order.findUnique({ where: { id: order.id } });
+    expect(updatedOrder?.status).toBe("qc_done");
+  });
+
+  it("same employee as designer and QC can complete the full path", async () => {
+    const designer = "Abul Kalam_1474";
+    const qcLabel = "Abul Kalam_1474_QC";
+    const qcFolder = "_CH_Abul Kalam_1474_QC";
+    const { order, dir } = await setupOrder(["photo.jpg"], [designer], [qcLabel]);
+    await ensureDesignerFolders(dir, [designer]);
+    await ensureQcFolders(dir, [qcLabel]);
+
+    const designerFile = path.join(dir, designer, "photo.psd");
+    const needQcFile = path.join(dir, "_Need_QC", "photo.psd");
+    const qcFile = path.join(dir, "_Need_QC", qcFolder, "photo.psd");
+    const readyFile = path.join(dir, "_QC_Done", "photo.psd");
+
+    await fs.mkdir(path.dirname(designerFile), { recursive: true });
+    await fs.writeFile(designerFile, "edited");
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_created",
+        filePath: designerFile,
+        fileName: "photo.psd",
+      })
+    );
+    expect((await item(order.id))?.status).toBe("in_progress");
+    expect((await item(order.id))?.designerName).toBe(designer);
+
+    await fs.mkdir(path.dirname(needQcFile), { recursive: true });
+    await fs.rename(designerFile, needQcFile);
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        fromPath: designerFile,
+        toPath: needQcFile,
+        filePath: needQcFile,
+        fileName: "photo.psd",
+      })
+    );
+    expect((await item(order.id))?.status).toBe("need_qc");
+
+    await fs.mkdir(path.dirname(qcFile), { recursive: true });
+    await fs.rename(needQcFile, qcFile);
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        fromPath: needQcFile,
+        toPath: qcFile,
+        filePath: qcFile,
+        fileName: "photo.psd",
+      })
+    );
+    const inQc = await item(order.id);
+    expect(inQc?.status).toBe("qc_in_progress");
+    expect(inQc?.qcName).toBe(qcFolder);
+    expect(inQc?.designerName).toBe(designer);
+
+    await fs.mkdir(path.dirname(readyFile), { recursive: true });
+    await fs.rename(qcFile, readyFile);
+    await routeAgentEvent(
+      agentEvent(order.id, dir, {
+        eventType: "file_moved",
+        fromPath: qcFile,
+        toPath: readyFile,
+        filePath: readyFile,
+        fileName: "photo.psd",
+      })
+    );
+    const completed = await item(order.id);
+    expect(completed?.status).toBe("completed");
+    expect(completed?.designerName).toBe(designer);
+    expect(completed?.qcName).toBe(qcFolder);
+    expect(completed?.completedAt).toBeTruthy();
 
     const updatedOrder = await prisma.order.findUnique({ where: { id: order.id } });
     expect(updatedOrder?.status).toBe("qc_done");

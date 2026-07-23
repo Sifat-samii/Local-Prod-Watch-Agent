@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { clientNameMatches, getClientOrderStats, validateCreateClientInput } from "@/lib/clients";
 import { normalizeTargetKey } from "@/lib/client-target-times";
 import { prisma } from "@/lib/db";
@@ -11,7 +12,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_req: NextRequest, context: RouteContext) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const { id } = await context.params;
 
     const client = await prisma.client.findUnique({
@@ -102,7 +103,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(OPERATOR_ROLES);
     const { id } = await context.params;
     const body = await req.json();
 

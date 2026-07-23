@@ -45,7 +45,7 @@ flowchart LR
 | QC2 Final Delivery | `/shift-incharge/qc2`, `/admin/qc2` | Per-category Preview/Arrange into `_Final Done`, delivery folder tree with inline rename, pending-arrange badge, last-run info |
 | Time Tracking | `/shift-incharge/time-tracking`, `/admin/time-tracking` | Three-tab variance report (Order files, Production timing, QC timing); admin view adds client rollup |
 | Clients | `/shift-incharge/clients`, `/admin/clients` | Client registry, category timings, linked orders |
-| Performance Report | `/shift-incharge/hourly`, `/admin/performance` | Shift-scoped employee throughput, timing, pace, and quality from workflow state |
+| Performance Report | `/shift-incharge/performance`, `/admin/performance` | Employee table: assignments, completions, elapsed working time, gap vs target |
 | Admin Overview | `/admin/overview` | Executive KPIs, charts, attention queue; default post-login page for admin |
 | Admin Issues | `/admin/issues` | Shift issues, reverts, correction activity, and review queue |
 | Admin Employees | `/admin/employees`, `/admin/employees/[employeeId]` | Employee performance list and detail |

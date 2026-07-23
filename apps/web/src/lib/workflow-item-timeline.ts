@@ -1,6 +1,14 @@
+import fs from "fs";
 import path from "path";
+import {
+  isValidAssignmentFormat,
+  isValidQcAssignmentFormat,
+  toQcCheckFolderName,
+} from "./folder-utils";
 import { formatWorkflowStatusLabel } from "./order-progress";
 import { getWorkflowItemDisplayFileName } from "./workflow-item-display";
+
+const NEED_QC_FOLDER_NAME = "_Need_QC";
 
 export type TimelineEntry = {
   state: string;
@@ -60,6 +68,8 @@ export type WorkflowItemTimelineInput = {
   completedFileName: string | null;
   rawRelativePath: string;
   status: string;
+  designerName?: string | null;
+  qcName?: string | null;
   hasFinalQc: boolean;
   finalQcAt: Date | null;
   finalQcCompletedAt: Date | null;
@@ -80,6 +90,25 @@ export type WorkflowItemTimelineInput = {
   fileInstances: FileInstanceRow[];
   revertLogs: RevertLogRow[];
   correctionLogs: CorrectionLogRow[];
+};
+
+export type WorkflowItemPathResolveInput = {
+  orderFolderPath: string;
+  finalDonePath: string | null;
+  rawRelativePath: string;
+  rawFileName: string;
+  hasFinalQc: boolean;
+  finalQcFileName: string | null;
+  fileInstances: FileInstanceRow[];
+  fileEvents: FileEventRow[];
+  status?: string | null;
+  designerName?: string | null;
+  qcName?: string | null;
+};
+
+export type ResolvedWorkflowItemPath = {
+  fullPath: string | null;
+  relativePath: string | null;
 };
 
 const EVENT_LABELS: Record<string, string> = {
@@ -115,16 +144,27 @@ function normalizeWindowsPath(value: string): string {
   return value.replace(/\//g, path.sep);
 }
 
-export function resolveWorkflowItemCurrentPath(input: {
-  orderFolderPath: string;
-  finalDonePath: string | null;
-  rawRelativePath: string;
-  rawFileName: string;
-  hasFinalQc: boolean;
-  finalQcFileName: string | null;
-  fileInstances: FileInstanceRow[];
-  fileEvents: FileEventRow[];
-}): { fullPath: string | null; relativePath: string | null } {
+function pushUniquePathCandidate(
+  out: ResolvedWorkflowItemPath[],
+  seen: Set<string>,
+  fullPath: string | null,
+  relativePath: string | null
+) {
+  if (!fullPath) return;
+  const key = fullPath.replace(/\//g, "\\").toLowerCase();
+  if (seen.has(key)) return;
+  seen.add(key);
+  out.push({ fullPath, relativePath });
+}
+
+/** Ordered path guesses (events → inventory → active designer/QC folders → order root). */
+export function listWorkflowItemPathCandidates(
+  input: WorkflowItemPathResolveInput
+): ResolvedWorkflowItemPath[] {
+  const out: ResolvedWorkflowItemPath[] = [];
+  const seen = new Set<string>();
+  const fileName = input.rawFileName || path.basename(input.rawRelativePath || "");
+
   const sortedEvents = [...input.fileEvents].sort(
     (a, b) => b.occurredAt.getTime() - a.occurredAt.getTime()
   );
@@ -133,16 +173,18 @@ export function resolveWorkflowItemCurrentPath(input: {
     if (event.eventType === "file_deleted") continue;
     const resolved = eventPath(event);
     if (resolved) {
-      return { fullPath: normalizeWindowsPath(resolved), relativePath: null };
+      pushUniquePathCandidate(out, seen, normalizeWindowsPath(resolved), null);
     }
   }
 
   if (input.hasFinalQc && input.finalDonePath) {
-    const fileName = input.finalQcFileName || input.rawFileName;
-    return {
-      fullPath: path.join(input.finalDonePath, fileName),
-      relativePath: fileName,
-    };
+    const finalName = input.finalQcFileName || input.rawFileName || fileName;
+    pushUniquePathCandidate(
+      out,
+      seen,
+      path.join(input.finalDonePath, finalName),
+      finalName
+    );
   }
 
   const latestInstance = [...input.fileInstances].sort(
@@ -151,20 +193,91 @@ export function resolveWorkflowItemCurrentPath(input: {
 
   if (latestInstance) {
     const rel = latestInstance.relativePath;
-    return {
-      fullPath: path.join(input.orderFolderPath, normalizeWindowsPath(rel)),
-      relativePath: rel,
-    };
+    pushUniquePathCandidate(
+      out,
+      seen,
+      path.join(input.orderFolderPath, normalizeWindowsPath(rel)),
+      rel
+    );
+  }
+
+  // When agent events/instances are missing, active assignments still live under
+  // designer / QC check folders on disk (common after SI assign without a captured move).
+  if (
+    input.status === "in_progress" &&
+    input.designerName &&
+    isValidAssignmentFormat(input.designerName)
+  ) {
+    const rels: string[] = [];
+    if (
+      input.rawRelativePath &&
+      !input.rawRelativePath.split(/[/\\]/).some((part) => part === input.designerName)
+    ) {
+      const nested = path.join(input.designerName, normalizeWindowsPath(input.rawRelativePath));
+      if (nested !== path.join(input.designerName, fileName)) {
+        rels.push(nested);
+      }
+    }
+    if (fileName) {
+      rels.push(path.join(input.designerName, fileName));
+    }
+    for (const rel of rels) {
+      pushUniquePathCandidate(
+        out,
+        seen,
+        path.join(input.orderFolderPath, normalizeWindowsPath(rel)),
+        rel.split(path.sep).join("/")
+      );
+    }
+  }
+
+  if (
+    input.status === "qc_in_progress" &&
+    input.qcName &&
+    isValidQcAssignmentFormat(input.qcName)
+  ) {
+    const checkFolder = toQcCheckFolderName(input.qcName);
+    if (checkFolder && fileName) {
+      const rel = path.join(NEED_QC_FOLDER_NAME, checkFolder, fileName);
+      pushUniquePathCandidate(
+        out,
+        seen,
+        path.join(input.orderFolderPath, normalizeWindowsPath(rel)),
+        rel.split(path.sep).join("/")
+      );
+    }
   }
 
   if (input.rawRelativePath) {
-    return {
-      fullPath: path.join(input.orderFolderPath, normalizeWindowsPath(input.rawRelativePath)),
-      relativePath: input.rawRelativePath,
-    };
+    pushUniquePathCandidate(
+      out,
+      seen,
+      path.join(input.orderFolderPath, normalizeWindowsPath(input.rawRelativePath)),
+      input.rawRelativePath
+    );
   }
 
-  return { fullPath: null, relativePath: null };
+  return out;
+}
+
+export function resolveWorkflowItemCurrentPath(
+  input: WorkflowItemPathResolveInput
+): ResolvedWorkflowItemPath {
+  return listWorkflowItemPathCandidates(input)[0] ?? { fullPath: null, relativePath: null };
+}
+
+/** Prefer a path that exists on disk; fall back to the logical first candidate. */
+export function resolveWorkflowItemReadablePath(
+  input: WorkflowItemPathResolveInput,
+  existsSync: (pathToCheck: string) => boolean = (p) => fs.existsSync(p)
+): ResolvedWorkflowItemPath {
+  const candidates = listWorkflowItemPathCandidates(input);
+  for (const candidate of candidates) {
+    if (candidate.fullPath && existsSync(candidate.fullPath)) {
+      return candidate;
+    }
+  }
+  return candidates[0] ?? { fullPath: null, relativePath: null };
 }
 
 function pushUniqueSnapshot(
@@ -285,7 +398,7 @@ export function buildWorkflowItemTimeline(input: WorkflowItemTimelineInput): Wor
 
   entries.sort((a, b) => new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime());
 
-  const { fullPath, relativePath } = resolveWorkflowItemCurrentPath({
+  const { fullPath, relativePath } = resolveWorkflowItemReadablePath({
     orderFolderPath: input.order.folderPath,
     finalDonePath: input.order.finalDonePath,
     rawRelativePath: input.rawRelativePath,
@@ -294,6 +407,9 @@ export function buildWorkflowItemTimeline(input: WorkflowItemTimelineInput): Wor
     finalQcFileName: input.finalQcFileName,
     fileInstances: input.fileInstances,
     fileEvents: input.fileEvents,
+    status: input.status,
+    designerName: input.designerName,
+    qcName: input.qcName,
   });
 
   return {

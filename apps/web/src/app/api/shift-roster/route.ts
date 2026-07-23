@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { getShiftRosterForDashboard } from "@/lib/shift-roster";
 
 export async function GET() {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const roster = await getShiftRosterForDashboard();
     return NextResponse.json(roster);
   } catch (e) {

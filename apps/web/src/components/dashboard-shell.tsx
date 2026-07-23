@@ -1,6 +1,11 @@
-import { DashboardNav } from "@/components/dashboard-nav";
 import { AdminDashboardShell } from "@/components/admin/shell/admin-dashboard-shell";
-import { getAdminNavigationGroups, getShiftInchargeNavLinks } from "@/lib/navigation";
+import { DashboardNav } from "@/components/dashboard-nav";
+import { EmployeeDashboardShell } from "@/components/employee/employee-dashboard-shell";
+import {
+  getAccountsNavLinks,
+  getAdminNavigationGroups,
+  getShiftInchargeNavLinks,
+} from "@/lib/navigation";
 import type { SessionUser } from "@/lib/session-types";
 
 export function DashboardShell({
@@ -18,13 +23,18 @@ export function DashboardShell({
     );
   }
 
+  if (user.role === "employee") {
+    return <EmployeeDashboardShell user={user}>{children}</EmployeeDashboardShell>;
+  }
+
+  const links = user.role === "accounts" ? getAccountsNavLinks() : getShiftInchargeNavLinks();
+
   return (
     <div className="min-h-screen flex flex-col bg-background">
-      <DashboardNav user={user} links={getShiftInchargeNavLinks()} />
+      <DashboardNav user={user} links={links} />
       <main className="flex-1 overflow-auto">
         <div className="w-full p-4 lg:p-6">{children}</div>
       </main>
     </div>
   );
 }
-

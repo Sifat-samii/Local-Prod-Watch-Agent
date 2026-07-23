@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { getEmployeeStats, getCurrentShift } from "@/lib/analytics";
 import { prisma } from "@/lib/db";
 
 export async function GET() {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const search = "";
     const employees = await getEmployeeStats(search);
 

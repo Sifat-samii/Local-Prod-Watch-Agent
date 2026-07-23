@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { buildPerformanceReport } from "@/lib/performance-report";
 import { resolveAnalyticsRequestContext } from "@/lib/analytics/request-context";
 import { buildAnalyticsResponseMetadata } from "@/lib/analytics/dto";
 
 export async function GET(req: NextRequest) {
   try {
-    const user = await requireSession(["shift_incharge", "admin"]);
+    const user = await requireSession(OPERATOR_ROLES);
     const resolved = await resolveAnalyticsRequestContext({
       searchParams: req.nextUrl.searchParams,
       user,

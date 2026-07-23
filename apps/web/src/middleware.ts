@@ -15,6 +15,7 @@ function toResponse(action: ReturnType<typeof resolveMiddlewareAction>, requestU
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+
   const envStatus = getMiddlewareEnvStatus();
 
   const sessionCookie = req.cookies.get(SESSION_COOKIE_NAME);

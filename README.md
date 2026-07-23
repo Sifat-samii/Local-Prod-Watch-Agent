@@ -18,7 +18,7 @@ The original plan mentioned a .NET watch service. The current MVP uses a Node wa
 
 ## Main Routes
 
-Post-login defaults: **Shift Incharge** → `/shift-incharge/shift-dashboard`; **Admin** → `/admin/overview`.
+Post-login defaults: **Shift Incharge** / **Accounts** → `/shift-incharge/shift-dashboard`; **Admin** → `/admin/overview`.
 
 | Role | Route | Purpose |
 |------|-------|---------|
@@ -28,21 +28,27 @@ Post-login defaults: **Shift Incharge** → `/shift-incharge/shift-dashboard`; *
 | Shift Incharge | `/shift-incharge/qc2` | QC2 Final Delivery — arrange QC-Completed files into `_Final Done`, delivery tree, inline rename |
 | Shift Incharge | `/shift-incharge/time-tracking` | Batch-adjusted production/QC variance vs client targets |
 | Shift Incharge | `/shift-incharge/clients` | Client registry and category target times |
-| Shift Incharge | `/shift-incharge/hourly` | Rolling employee performance report |
+| Shift Incharge | `/shift-incharge/performance` | Employee performance table (assignments, completions, working time, gap) |
+| Accounts | `/shift-incharge/shift-dashboard` | Same SI dashboard (default landing; no SI Orders/QC2) |
+| Accounts | `/shift-incharge/production` | Live Workflow (full write) |
+| Accounts | `/admin/orders` | Admin Orders workspace (view-only) |
+| Accounts | `/shift-incharge/clients` | Client registry and category target times |
+| Accounts | `/shift-incharge/time-tracking` | Time tracking |
+| Accounts | `/shift-incharge/performance` | Employee performance table |
 | Admin | `/admin/overview` | Executive KPIs and attention queue |
 | Admin | `/admin/shift-dashboard` | Same shift dashboard as shift_incharge |
 | Admin | `/admin/workflow` | Read-only Live Workflow investigation |
 | Admin | `/admin/orders` | Order analysis |
 | Admin | `/admin/issues` | Shift issues, reverts, and review queue |
 | Admin | `/admin/qc2` | QC2 Final Delivery — same panel as shift_incharge |
-| Admin | `/admin/performance` | Shift performance analytics and export |
+| Admin | `/admin/performance` | Employee performance table (assignments, completions, working time, gap) |
 | Admin | `/admin/employees` | Employee performance |
 | Admin | `/admin/roster` | Weekly roster import and comparison |
 | Admin | `/admin/overtime` | Overtime sessions, approval, and export |
 | Admin | `/admin/clients` | Client registry |
 | Admin | `/admin/time-tracking` | Time tracking with client rollup |
 
-Legacy redirects: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`; `/admin/shifts` → `/admin/performance`.
+Legacy redirects: `/shift-incharge/shift` → `/shift-incharge/shift-dashboard`; `/shift-incharge/hourly` → `/shift-incharge/performance`; `/admin/shifts` → `/admin/performance`.
 
 ## Quick Start
 
@@ -71,6 +77,7 @@ Open http://localhost:3000.
 - Real employee records from `apps/web/prisma/data/production-department-employees.csv`, with `apps/web/src/lib/employee-directory.ts` as fallback seed data
 - Admin users for Assistant Production Managers and Shift Operation Managers
 - Shift Incharge users for Shift Incharge employees
+- Accounts users for Deputy Manager designation (e.g. Abu Sayem / `2057`)
 - Compatibility users: `Admin 1`, `Admin 2`, `Shift Incharge 1` through `Shift Incharge 6`
 - Password for all seeded users: `password`
 - Client/category target-time rows from `apps/web/prisma/data/client-category-target-times.csv`
@@ -83,6 +90,7 @@ Login uses Employee ID, then auto-fills name and designation from the employee t
 | `1003` | Sakil Khan | admin |
 | `1028` | Raju Ahmed | admin |
 | `1032` | Md. Mizanur Rahman Riyad | shift_incharge |
+| `2057` | Abu Sayem | accounts (Deputy Manager) |
 
 ## Order Registration Workflow
 

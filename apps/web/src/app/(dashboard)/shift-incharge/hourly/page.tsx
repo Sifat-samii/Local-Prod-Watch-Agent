@@ -1,11 +1,6 @@
-import { Suspense } from "react";
-import { LoadingState } from "@/components/ui";
-import { PerformanceReportPage } from "@/components/performance/performance-report-page";
+import { redirect } from "next/navigation";
 
-export default function ShiftInchargeHourlyPage() {
-  return (
-    <Suspense fallback={<LoadingState message="Loading performance report…" />}>
-      <PerformanceReportPage title="Performance Report" filterMode="local" />
-    </Suspense>
-  );
+/** Legacy bookmark: Performance moved off the hourly route. */
+export default function LegacyHourlyRedirect() {
+  redirect("/shift-incharge/performance");
 }

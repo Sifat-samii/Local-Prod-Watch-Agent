@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { validateUpsertCategoryInput } from "@/lib/clients";
 import { upsertClientCategoryTiming } from "@/lib/client-target-times";
 import { prisma } from "@/lib/db";
@@ -11,7 +12,7 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(req: NextRequest, context: RouteContext) {
   try {
-    const session = await requireSession(["shift_incharge", "admin"]);
+    const session = await requireSession(OPERATOR_ROLES);
     const { id } = await context.params;
     const body = await req.json();
 

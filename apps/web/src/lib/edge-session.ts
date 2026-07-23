@@ -43,7 +43,14 @@ export async function verifySessionCookie(
 
   try {
     const parsed = JSON.parse(base64urlToString(payload)) as { role?: string; exp?: number };
-    if (parsed.role !== "admin" && parsed.role !== "shift_incharge") return null;
+    if (
+      parsed.role !== "admin" &&
+      parsed.role !== "shift_incharge" &&
+      parsed.role !== "employee" &&
+      parsed.role !== "accounts"
+    ) {
+      return null;
+    }
     if (typeof parsed.exp !== "number" || parsed.exp <= now) return null;
     return { role: parsed.role };
   } catch {

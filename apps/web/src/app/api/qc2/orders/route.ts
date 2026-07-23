@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { FLOOR_LEAD_ROLES } from "@/lib/role-access";
 import { getQc2OrdersSummary } from "@/lib/qc2-summary";
 
 export async function GET() {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(FLOOR_LEAD_ROLES);
     const mainOrders = await getQc2OrdersSummary();
     return NextResponse.json({ mainOrders });
   } catch (e) {

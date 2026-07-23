@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import {
   approveOvertimeSession,
   endOvertimeSession,
@@ -12,7 +13,7 @@ type RouteContext = { params: Promise<{ sessionId: string }> };
 
 export async function GET(_req: NextRequest, context: RouteContext) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const { sessionId } = await context.params;
     const session = await prisma.overtimeSession.findUnique({
       where: { id: sessionId },
@@ -29,7 +30,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
 
 export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
-    const user = await requireSession(["shift_incharge", "admin"]);
+    const user = await requireSession(OPERATOR_ROLES);
     const { sessionId } = await context.params;
     const body = (await req.json()) as { action?: string; notes?: string };
     const requestId = req.headers.get("x-request-id") ?? randomUUID();
@@ -74,7 +75,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 
 export async function POST(req: NextRequest, context: RouteContext) {
   try {
-    const user = await requireSession(["shift_incharge", "admin"]);
+    const user = await requireSession(OPERATOR_ROLES);
     const { sessionId } = await context.params;
     const body = (await req.json()) as { action?: string };
     if (body.action !== "end") {

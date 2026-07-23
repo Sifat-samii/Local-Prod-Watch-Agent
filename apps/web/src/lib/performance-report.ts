@@ -153,6 +153,8 @@ function average(values: number[]): number | null {
   return roundMinutes(values.reduce((sum, v) => sum + v, 0) / values.length);
 }
 
+export const ALL_SHIFTS_ID = "all";
+
 export function getShiftWindowForWorkDate(shift: ShiftInfo, workDate: string): ShiftWindow {
   const [year, month, day] = workDate.split("-").map(Number);
   const windowStart = new Date(year, month - 1, day, shift.startHour, 0, 0, 0);
@@ -163,11 +165,39 @@ export function getShiftWindowForWorkDate(shift: ShiftInfo, workDate: string): S
   return { shift, windowStart, windowEnd, workDate };
 }
 
+/** Calendar span covering every configured shift from fromDate through toDate. */
+export function resolveAllShiftsWindow(
+  shifts: ShiftInfo[],
+  fromDate: string,
+  toDate: string
+): ShiftWindow | null {
+  if (shifts.length === 0) return null;
+  const startCandidates = shifts.map((shift) => getShiftWindowForWorkDate(shift, fromDate).windowStart);
+  const endCandidates = shifts.map((shift) => getShiftWindowForWorkDate(shift, toDate).windowEnd);
+  const windowStart = new Date(Math.min(...startCandidates.map((d) => d.getTime())));
+  const windowEnd = new Date(Math.max(...endCandidates.map((d) => d.getTime())));
+  return {
+    shift: {
+      id: ALL_SHIFTS_ID,
+      name: "All",
+      startHour: windowStart.getHours(),
+      endHour: windowEnd.getHours(),
+    },
+    windowStart,
+    windowEnd,
+    workDate: fromDate,
+  };
+}
+
 export function resolveShiftWindow(
   shifts: ShiftInfo[],
   shiftId: string,
   options?: { workDate?: string; reference?: Date }
 ): ShiftWindow | null {
+  if (shiftId === ALL_SHIFTS_ID) {
+    const workDate = options?.workDate ?? formatWorkDate(options?.reference ?? new Date());
+    return resolveAllShiftsWindow(shifts, workDate, workDate);
+  }
   const shift = shifts.find((s) => s.id === shiftId) ?? shifts[0];
   if (!shift) return null;
   if (options?.workDate) return getShiftWindowForWorkDate(shift, options.workDate);

@@ -20,8 +20,10 @@ type SessionPayload = SessionUser & {
   exp: number;
 };
 
-function isUserRole(role: string): role is UserRole {
-  return role === "admin" || role === "shift_incharge";
+import { isUserRole } from "@/lib/role-access";
+
+export function getSessionEmployeeId(session: SessionUser): string | null {
+  return employeeIdFromAssignmentLabel(session.username);
 }
 
 function getSessionSecret(): string {
@@ -64,7 +66,14 @@ export function decodeSession(raw: string, now = Date.now()): SessionUser | null
     const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<SessionPayload>;
     if (!parsed.id || !parsed.username || !parsed.role || typeof parsed.exp !== "number") return null;
     if (parsed.exp <= now) return null;
-    return { id: parsed.id, username: parsed.username, role: parsed.role as UserRole };
+    return {
+      id: parsed.id,
+      username: parsed.username,
+      role: parsed.role as UserRole,
+      ...(typeof parsed.designation === "string" && parsed.designation
+        ? { designation: parsed.designation }
+        : {}),
+    };
   } catch {
     return null;
   }
@@ -79,16 +88,30 @@ export async function loginUser(username: string, password: string): Promise<Ses
       .then((users) => users.find((u) => u.username.toLowerCase() === normalizedUsername.toLowerCase()) ?? null));
   if (!user) return null;
 
+  let designation: string | undefined;
   const employeeId = employeeIdFromAssignmentLabel(user.username);
   if (employeeId) {
     const employee = await prisma.employee.findUnique({ where: { employeeId } });
     const role = employee ? getLoginRoleForDesignation(employee.designation) : null;
-    if (!role || user.role !== role) return null;
+    if (!role) return null;
+    if (user.role !== role) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { role },
+      });
+      user.role = role;
+    }
+    designation = employee?.designation;
   }
 
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) return null;
-  return { id: user.id, username: user.username, role: user.role as UserRole };
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role as UserRole,
+    ...(designation ? { designation } : {}),
+  };
 }
 
 export async function loginUserByEmployeeId(employeeId: string, password: string): Promise<SessionUser | null> {
@@ -99,6 +122,7 @@ export async function loginUserByEmployeeId(employeeId: string, password: string
   const seedEmployee = findSeedEmployeeById(normalizedEmployeeId);
   const employee = dbEmployee ?? seedEmployee;
   if (!employee) return null;
+  if (dbEmployee && dbEmployee.isActive === false) return null;
 
   const role = getLoginRoleForDesignation(employee.designation);
   if (!role) return null;
@@ -132,10 +156,20 @@ export async function loginUserByEmployeeId(employeeId: string, password: string
       },
     });
 
-    return { id: createdUser.id, username: createdUser.username, role: createdUser.role as UserRole };
+    return {
+      id: createdUser.id,
+      username: createdUser.username,
+      role: createdUser.role as UserRole,
+      designation: seedEmployee.designation,
+    };
   }
 
-  if (user.role !== role) return null;
+  if (user.role !== role) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { role },
+    });
+  }
 
   const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) return null;
@@ -151,7 +185,12 @@ export async function loginUserByEmployeeId(employeeId: string, password: string
     });
   }
 
-  return { id: user.id, username: user.username, role: user.role as UserRole };
+  return {
+    id: user.id,
+    username: user.username,
+    role,
+    designation: employee.designation,
+  };
 }
 
 export async function setSession(user: SessionUser) {
@@ -173,19 +212,23 @@ export async function validateSessionUser(session: SessionUser): Promise<Session
   if (!user || !isUserRole(user.role)) return null;
 
   const employeeId = employeeIdFromAssignmentLabel(user.username);
+  let designation: string | undefined;
   if (employeeId) {
     const employee = await prisma.employee.findUnique({
       where: { employeeId },
-      select: { designation: true },
+      select: { designation: true, isActive: true },
     });
-    const role = employee ? getLoginRoleForDesignation(employee.designation) : null;
+    if (!employee || employee.isActive === false) return null;
+    const role = getLoginRoleForDesignation(employee.designation);
     if (role !== user.role) return null;
+    designation = employee.designation;
   }
 
   return {
     id: user.id,
     username: user.username,
     role: user.role,
+    ...(designation ? { designation } : {}),
   };
 }
 

@@ -3,7 +3,6 @@ import { prisma } from "@/lib/db";
 import {
   findSeedEmployeeById,
   getLoginRoleForDesignation,
-  isDesignerDesignation,
 } from "@/lib/employee-directory";
 
 export async function GET(req: NextRequest) {
@@ -20,6 +19,7 @@ export async function GET(req: NextRequest) {
         employeeId: true,
         name: true,
         designation: true,
+        isActive: true,
       },
     });
   } catch (error) {
@@ -40,15 +40,18 @@ export async function GET(req: NextRequest) {
   }
 
   const loginRole = getLoginRoleForDesignation(employee.designation);
-  const designer = isDesignerDesignation(employee.designation);
+  const inactive = "isActive" in employee && employee.isActive === false;
+  const canLogin = Boolean(loginRole) && !inactive;
 
   return NextResponse.json({
     employee: {
-      ...employee,
-      canLogin: Boolean(loginRole) && !designer,
+      employeeId: employee.employeeId,
+      name: employee.name,
+      designation: employee.designation,
+      canLogin,
       loginRole,
-      restrictedReason: designer
-        ? "Designers are not allowed to sign in"
+      restrictedReason: inactive
+        ? "This employee account is inactive"
         : loginRole
           ? null
           : "This employee is not allowed to sign in",

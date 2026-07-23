@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { FLOOR_LEAD_ROLES } from "@/lib/role-access";
 import { scanOrderFolder } from "@/lib/state-engine";
 import { validateTrackedDrive } from "@/lib/drive-policy";
 import fs from "fs/promises";
 
 export async function POST(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(FLOOR_LEAD_ROLES);
     const { folderPath } = await req.json();
     if (!folderPath) {
       return NextResponse.json({ error: "folderPath required" }, { status: 400 });

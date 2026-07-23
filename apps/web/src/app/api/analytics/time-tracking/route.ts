@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import {
   getCategoryTimeReport,
   getMainOrderTimeReport,
@@ -12,7 +13,7 @@ import { getShifts } from "@/lib/analytics";
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
 
     const mainOrderId = req.nextUrl.searchParams.get("mainOrderId");
     const orderId = req.nextUrl.searchParams.get("orderId");

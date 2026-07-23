@@ -76,7 +76,15 @@ export function DashboardNav({ user, links }: { user: SessionUser; links: readon
   const pathname = usePathname();
   const router = useRouter();
   const compactNav = links.length > 8;
-  const roleLabel = user.role === "admin" ? "Administrator" : "Shift Incharge";
+  const roleLabel =
+    user.designation?.trim() ||
+    (user.role === "admin"
+      ? "Administrator"
+      : user.role === "accounts"
+        ? "Deputy Manager"
+        : user.role === "employee"
+          ? "Employee"
+          : "Shift Incharge");
   const [currentShift, setCurrentShift] = useState<ShiftDisplayInfo>(() =>
     getCurrentClockShift(new Date())
   );

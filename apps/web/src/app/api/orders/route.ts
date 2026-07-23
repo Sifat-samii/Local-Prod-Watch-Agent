@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import path from "path";
 import fs from "fs/promises";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { prisma } from "@/lib/db";
 import {
   registerOrderInventory,
@@ -185,7 +186,7 @@ async function addQcsToOrder(orderId: string, shiftId: string, rawNames: string[
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const status = req.nextUrl.searchParams.get("status");
     const shape = req.nextUrl.searchParams.get("shape");
     const scope = req.nextUrl.searchParams.get("scope");

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { FLOOR_LEAD_ROLES } from "@/lib/role-access";
 import { getQc2Preflight } from "@/lib/qc2-arrange";
 
 export async function GET(
@@ -7,7 +8,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(FLOOR_LEAD_ROLES);
     const { id } = await params;
     const result = await getQc2Preflight(id);
     if (!result.ok) {

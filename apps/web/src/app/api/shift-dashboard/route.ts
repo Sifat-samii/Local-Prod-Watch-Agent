@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import { buildShiftDashboard, type ShiftDashboardFilter } from "@/lib/shift-dashboard";
 import { readShiftDashboardCache } from "@/lib/shift-dashboard-cache";
 
@@ -17,7 +18,7 @@ const VALID_FILTERS = new Set<ShiftDashboardFilter>([
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const filterParam = req.nextUrl.searchParams.get("filter") ?? "all";
     const filter = VALID_FILTERS.has(filterParam as ShiftDashboardFilter)
       ? (filterParam as ShiftDashboardFilter)

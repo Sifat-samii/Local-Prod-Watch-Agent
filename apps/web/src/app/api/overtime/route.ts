@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireSession } from "@/lib/auth";
+import { OPERATOR_ROLES } from "@/lib/role-access";
 import {
   getOvertimeSessionsForWorkDate,
   serializeOvertimeSession,
@@ -11,7 +12,7 @@ import { getShiftWindow } from "@/lib/shift-window";
 
 export async function GET(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const workDateParam = req.nextUrl.searchParams.get("date");
     const shiftIdParam = req.nextUrl.searchParams.get("shiftId");
 
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    await requireSession(["shift_incharge", "admin"]);
+    await requireSession(OPERATOR_ROLES);
     const body = (await req.json()) as { employeeId?: string; employeeName?: string };
     if (!body.employeeId || !body.employeeName) {
       return NextResponse.json({ error: "employeeId and employeeName required" }, { status: 400 });
